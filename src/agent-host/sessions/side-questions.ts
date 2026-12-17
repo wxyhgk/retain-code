@@ -1,4 +1,6 @@
-// Questions asked beside a session, answered without touching its main thread.
+// Questions asked beside a session, answered without touching its main thread: by its own agent, a
+// fork, a hidden session or another agent. One is answered at a time; later ones wait or are
+// steered into it.
 
 import type {
   LightAgent,
@@ -111,6 +113,17 @@ export class SessionSideQuestions {
       | 'viewers'
     >,
   ) {}
+
+  /** Whether a side question of the session is being answered or waits to be. */
+  hasSideQuestions(sessionId: string): boolean {
+    return this.sideRuns.has(sessionId) || this.sideQueues.has(sessionId)
+  }
+
+  shutdown(): void {
+    for (const run of this.sideRuns.values()) run.controller.abort()
+    this.sideRuns.clear()
+    this.sideQueues.clearAll()
+  }
 
   /** How the agent answers side questions, by what it is known to do. */
   sideRouteOf(agentId: AgentId): SideChatRoute {

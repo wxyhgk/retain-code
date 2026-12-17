@@ -526,7 +526,7 @@ export class SessionStartTool {
     const parentLive =
       this.core.live.get(params.sessionId) ?? (await this.parts.release.revive(params.sessionId))
     // User-initiated delegation resets report pausing so the child's result always returns.
-    this.parts.reports.reportsSent.delete(params.sessionId)
+    this.parts.reports.resumeReports(params.sessionId)
 
     const options = {
       ...this.parts.startOptions.carriedOptions(params.sessionId, params.agentId),

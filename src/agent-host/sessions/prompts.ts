@@ -1,4 +1,6 @@
-// A message on its way to the agent: its attachments, commands and entry in the thread.
+// A message on its way to the agent: its commands, attachments, origin and entry in the thread. The
+// renderer names each attachment by its record's id; the host fills in the rest from the record,
+// and at send time builds what goes to the agent from what it advertised.
 
 import type { AttachmentBytes } from '@shared/agent-host'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
@@ -119,8 +121,8 @@ export class SessionPrompts {
     this.assertRegistered(sessionId)
     await this.parts.subagents.assertSubagentCanPrompt(sessionId)
     this.parts.worktrees.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
-    this.parts.reports.reportsSent.delete(sessionId)
-    this.parts.limits.limitRelayChain.delete(sessionId)
+    this.parts.reports.resumeReports(sessionId)
+    this.parts.limits.endRelayChain(sessionId)
     const revived = await this.parts.release.revive(sessionId)
     if (
       revived.record.origin === 'subagent' &&

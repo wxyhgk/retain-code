@@ -1,4 +1,5 @@
-// Cancelling a turn and the background tasks it left running.
+// Cancelling a turn, the background tasks it left running, and what ends with the agent's process:
+// its tasks, extension UI and pending settings.
 
 import {
   backgroundTaskOutputReadable,

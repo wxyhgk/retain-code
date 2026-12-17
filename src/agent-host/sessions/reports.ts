@@ -1,4 +1,6 @@
-// Telling a routine, a workflow, a parent session or a Bot how a turn ended.
+// Telling a routine, a workflow, a parent session, a Bot or an AutoFix run how a turn ended.
+// Reports to a session are limited until its user writes there again, so sessions cannot wake each
+// other without end.
 
 import type {
   AgentId,
@@ -51,7 +53,7 @@ export class SessionReports {
   // Reports each session got since the user last wrote there; PAUSED once its notice is shown, so
   // a limit raised later lets none through before the user writes. In memory: a restart lets a
   // few more through, which the limit tolerates.
-  readonly reportsSent = new Map<string, number>()
+  private readonly reportsSent = new Map<string, number>()
   /** Turn completion waiters registered by automated PR AutoFix runs, indexed by session id. */
   readonly autoFixTurnWaits = new Map<
     string,
@@ -62,7 +64,7 @@ export class SessionReports {
   /** Active headless AutoFix sessions whose out-of-scope permission requests auto-deny instead of hanging. */
   readonly autoFixSessions = new Set<string>()
   /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
-  readonly reportsOwed = new Map<string, number>()
+  private readonly reportsOwed = new Map<string, number>()
 
   constructor(
     private readonly deps: Pick<
@@ -95,6 +97,31 @@ export class SessionReports {
       | 'viewers'
     >,
   ) {}
+
+  /** The user acted in the session: its count of reports starts over, and paused ones come again. */
+  resumeReports(sessionId: string): void {
+    this.reportsSent.delete(sessionId)
+  }
+
+  /** Whether a turn that ended still has to report to the session. */
+  awaitsReport(sessionId: string): boolean {
+    return (this.reportsOwed.get(sessionId) ?? 0) > 0
+  }
+
+  /** Whether the session is a headless AutoFix run, with nobody to answer its requests. */
+  isAutoFix(sessionId: string): boolean {
+    return this.autoFixSessions.has(sessionId)
+  }
+
+  shutdown(): void {
+    for (const timer of this.autoFixTurnTimers.values()) clearTimeout(timer)
+    this.autoFixTurnTimers.clear()
+    for (const resolve of this.autoFixTurnWaits.values()) {
+      resolve({ ok: false, error: 'Host shutting down' })
+    }
+    this.autoFixTurnWaits.clear()
+    this.autoFixSessions.clear()
+  }
 
   /** A session's workflow suggestions changed, which its count of what waits includes. */
   cardsChanged(sessionId: string): void {

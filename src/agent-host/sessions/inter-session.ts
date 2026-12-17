@@ -1,4 +1,6 @@
-// Messages sessions send each other, and how they reach a session at work.
+// Messages and reports sessions send each other. They wait in a channel of their own, beside the
+// user's queue and not held by its pause, and reach a session as a new turn or steered into the
+// running one. Reports that arrive together go as one.
 
 import {
   samePendingInterSessionTasks,
@@ -20,7 +22,7 @@ import { combineReportTexts, type ToolDelivery } from '../session-tools'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { canSend } from './records'
-import { knownUsed, opensWithSlash, steerRequeueContent } from './thread-entries'
+import { knownUsed, steerRequeueContent } from './thread-entries'
 import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
@@ -317,12 +319,9 @@ export class InterSessionMessages {
     const fromWaiting = live.thread.session.waitingBackground === true
     const wireContent = this.interSessionWireContent(batch)
     const resolved = await this.parts.prompts.resolveAttachments(live, wireContent)
-    const botContext =
-      live.record.origin === 'bot_main' &&
-      !opensWithSlash(resolved.wire) &&
-      this.parts.botContext.dirtyBotContextSessions.has(live.id)
-        ? await this.parts.botContext.botMainContextFor(live.id, live.record)
-        : null
+    const botContext = this.parts.botContext.steerNeedsBotContext(live, resolved.wire)
+      ? await this.parts.botContext.botMainContextFor(live.id, live.record)
+      : null
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.parts.waits.emitWaitingTurnEnd(live, live.turn, this.core.now())
@@ -336,7 +335,7 @@ export class InterSessionMessages {
       ...(requeueContent ? { requeueContent } : {}),
     })
     if (outcome === 'promptRequired') return 'promptRequired'
-    if (botContext) this.parts.botContext.dirtyBotContextSessions.delete(live.id)
+    if (botContext) this.parts.botContext.botContextSent(live.id)
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)

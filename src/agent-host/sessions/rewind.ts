@@ -349,7 +349,7 @@ export class SessionRewind {
         return at >= 0 && canEditAt(live!.thread, at)
       }
       if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
-      this.parts.limits.limitRelayChain.delete(sessionId)
+      this.parts.limits.endRelayChain(sessionId)
       await this.stopForRewind(live)
       if (
         !this.parts.switching.isLiveCurrent(sessionId, live) ||
@@ -445,8 +445,7 @@ export class SessionRewind {
         ...(stowed ? { lastTurn: stowed } : {}),
       }
       delete live.record.lastTurn
-      this.parts.limits.clearContinueTimer(live.id)
-      this.parts.limits.continueRetries.delete(live.id)
+      this.parts.limits.clearContinue(live.id)
       live.setAside = [...aside, ...(live.setAside ?? [])].sort((a, b) => a.pos - b.pos)
       live.setAsideDirty = true
       if (aside[0]) live.cutAt = Math.min(live.cutAt ?? aside[0].pos, aside[0].pos)

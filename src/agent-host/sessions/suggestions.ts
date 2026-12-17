@@ -1,4 +1,6 @@
-// The suggested next message.
+// The suggested next message: which sessions get one, and how, by what the agent can do. It comes
+// from the agent itself, a tool call or hidden marker in the turn, a sample, or a fork asked after
+// the turn ended.
 
 import { limitLevel, limitsForModel } from '@shared/plan-limits'
 import { decideForkSuggestion } from '@shared/prompt-suggestions'
@@ -415,5 +417,10 @@ export class SessionSuggestions {
     this.suggestRuns.delete(sessionId)
     run.abort()
     return true
+  }
+
+  shutdown(): void {
+    for (const run of this.suggestRuns.values()) run.abort()
+    this.suggestRuns.clear()
   }
 }

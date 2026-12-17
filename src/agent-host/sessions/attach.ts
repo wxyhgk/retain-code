@@ -816,7 +816,7 @@ export class SessionAttach {
   }
 
   dropLive(live: Live, options?: { unload?: boolean }): void {
-    this.parts.botContext.dirtyBotContextSessions.delete(live.id)
+    this.parts.botContext.forget(live.id)
     this.parts.botAccess.forget(live.id)
     this.parts.suggestions.stopSuggesting(live.id)
     // 兜底结算并清理任何残留的 Bot 目标授权卡片与定时器，防止绕过 closeOne 的路径遗留未决状态。

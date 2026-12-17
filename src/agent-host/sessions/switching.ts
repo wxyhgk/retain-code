@@ -1,4 +1,6 @@
-// Moving a session to another model, provider or agent, with its conversation carried over.
+// Moving a session to another model, provider or agent, with its conversation carried over. Also
+// the locks that keep such a move, a rewind, a branch switch and a teardown of one session apart,
+// which other parts ask before they act on it.
 
 import {
   harnessOf,
@@ -385,8 +387,8 @@ export class SessionSwitching {
     this.parts.worktrees.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     if (!this.deps.agents.has(agentId)) throw invalidParams(t('agent.unknown', { agent: agentId }))
     this.deps.agents.assertEnabled(agentId)
-    this.parts.reports.reportsSent.delete(sessionId)
-    this.parts.limits.limitRelayChain.delete(sessionId)
+    this.parts.reports.resumeReports(sessionId)
+    this.parts.limits.endRelayChain(sessionId)
     const hydrated = this.parts.prompts.hydrate(params.content)
     const live = await this.parts.release.revive(sessionId)
     if (live.closing || live.removing || this.core.live.get(sessionId) !== live) {
@@ -541,8 +543,7 @@ export class SessionSwitching {
       delete record.carried
       delete record.noRewind
       delete record.cancelledLimit
-      this.parts.limits.clearContinueTimer(live.id)
-      this.parts.limits.continueRetries.delete(live.id)
+      this.parts.limits.clearContinue(live.id)
       // A takeover whose turn never went keeps its line in the thread, now for this agent.
       const pending = record.carry
       const entryId =

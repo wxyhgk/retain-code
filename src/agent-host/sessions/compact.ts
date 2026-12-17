@@ -1,4 +1,5 @@
-// Compacting a context that is about to overflow.
+// Compacting a context that is about to overflow: when Kettu sends `/compact` itself, as a turn or
+// steered into a waiting one, and the notice for when that cannot help.
 
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -19,11 +20,9 @@ export class SessionCompact {
       SessionParts,
       | 'botAccess'
       | 'checkpoints'
-      | 'interSession'
       | 'queue'
       | 'reports'
       | 'suggestions'
-      | 'switching'
       | 'turns'
       | 'waits'
       | 'worktrees'
@@ -37,29 +36,6 @@ export class SessionCompact {
       live.workRequests.size +
       live.lateCards.size
     return Math.max(0, this.parts.botAccess.waitingCountOf(live) - nonBlocking)
-  }
-
-  /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
-  canAutoSteer(live: Live): boolean {
-    return (
-      !live.autoSteering &&
-      !live.wakingInterruptible &&
-      !live.deliveringInterSession &&
-      !this.parts.switching.hasActiveTransition(live) &&
-      !this.parts.switching.isTeardownPending(live.id) &&
-      live.pendingModelSwitch === null &&
-      live.pendingProviderSwitch === null &&
-      live.applyingPendingSwitch === null &&
-      live.thread.session.waitingBackground === true &&
-      live.thread.session.status === 'running' &&
-      live.turn !== null &&
-      !live.turn.ended &&
-      !live.turn.autoCompact &&
-      !this.parts.interSession.hasActiveCompaction(live) &&
-      live.connection !== null &&
-      this.blockingWaitingCount(live) === 0 &&
-      this.deps.agents.status(live.record.agentId).capabilities.steering
-    )
   }
 
   /** Whether Kettu may run an automatic `/compact` turn to recover from context overflow. */

@@ -1,5 +1,7 @@
-// The sessions that were running when the last host stopped: told at startup, resumed on request,
-// or on their own after an update.
+// The sessions that were running when the last host stopped. While sessions run they are kept in
+// `running-sessions.json`, so the next launch can tell an update, a restart or a crash cut them
+// off, mark them, and resume them on request or, where the settings allow, on their own, a few at a
+// time.
 
 import type { BusySession } from '@shared/host-control'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -72,7 +74,7 @@ function interruptedResumePrompt(interrupted: SessionInterrupted): string {
 
 export class SessionRecovery {
   /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
-  previousRunning: RunningSessionsFile | null = null
+  private previousRunning: RunningSessionsFile | null = null
   /** Last running-session snapshot state to avoid redundant disk writes without JSON stringify. */
   private lastRunningSnapshot: {
     gracefulShutdown: boolean
@@ -158,6 +160,20 @@ export class SessionRecovery {
         waitingForUser,
         ...(waitingBackground ? { waitingBackground: true } : {}),
       }))
+  }
+
+  /** Takes what the last host left running, for `reconcileInterruptedOnStartup` to go through. */
+  setPreviousRunning(previous: RunningSessionsFile | null): void {
+    this.previousRunning = previous
+  }
+
+  /** Comes first in a clean exit, before `core.stopped` is set and the threads are stored. */
+  shutdown(): void {
+    this.syncRunningSnapshot({ gracefulShutdown: true })
+    this.stopRunningHeartbeat()
+    this.updateAutoResumeQueue.length = 0
+    this.updateAutoResuming.clear()
+    this.updateAutoResumeLaunching.clear()
   }
 
   stopRunningHeartbeat(): void {
@@ -380,7 +396,7 @@ export class SessionRecovery {
     try {
       const interrupted = record.interrupted
       if (!interrupted) return { resumed: false }
-      this.parts.reports.reportsSent.delete(sessionId)
+      this.parts.reports.resumeReports(sessionId)
       const live = await this.parts.release.revive(sessionId)
       if (!live.record.interrupted) return { resumed: false }
       if (
@@ -751,7 +767,7 @@ export class SessionRecovery {
         return
       }
 
-      this.parts.reports.reportsSent.delete(sessionId)
+      this.parts.reports.resumeReports(sessionId)
       delete live.record.cancelledLimit
       const promptText =
         interrupted.reason === 'update'

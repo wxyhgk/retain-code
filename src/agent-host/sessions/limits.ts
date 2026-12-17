@@ -1,5 +1,6 @@
-// What happens when a turn runs into a plan's limit: the switch to a backup and the continuation
-// after the limit resets.
+// What happens when a turn runs into a plan's limit: the switch to a backup account, or the
+// continuation once the limit resets. The timers are in memory; `lastTurn.continuesAt` in the
+// record says when, so a restart plans them again.
 
 import type { AgentStatus, LastTurnLimit, PlanLimit } from '@shared/agent-host'
 import { isWorktreeUnreadable } from '@shared/git'
@@ -77,9 +78,9 @@ export class SessionLimits {
   /** How many times a continuation re-armed because its window still read reached. */
   readonly continueRetries = new Map<string, number>()
   /** 会话当前正在执行限额自动切号接力的并发防重入锁。 */
-  readonly autoSwitchingLimit = new Set<string>()
+  private readonly autoSwitchingLimit = new Set<string>()
   /** 当前连续限额接力链中已尝试过的账号集合（防 A -> B -> A 循环互切）。 */
-  readonly limitRelayChain = new Map<string, Set<AgentId>>()
+  private readonly limitRelayChain = new Map<string, Set<AgentId>>()
 
   constructor(
     private readonly deps: Pick<
@@ -580,8 +581,7 @@ export class SessionLimits {
         if (record.origin !== 'subagent' && !this.core.isArchived(record)) {
           turn.continuesAt = null
         }
-        this.clearContinueTimer(record.id)
-        this.continueRetries.delete(record.id)
+        this.clearContinue(record.id)
         return
       }
       // 限额窗口已变更（进入新周期或切换到其他窗口）：清除旧取消态，按常规流程评估自动继续。
@@ -594,8 +594,7 @@ export class SessionLimits {
     ) {
       if (record.origin === 'bot_work') {
         turn.continuesAt = null
-        this.clearContinueTimer(record.id)
-        this.continueRetries.delete(record.id)
+        this.clearContinue(record.id)
       }
       return
     }
@@ -668,7 +667,34 @@ export class SessionLimits {
     return true
   }
 
-  clearContinueTimer(sessionId: string): void {
+  /**
+   * Clears a session's planned continuation and how often it was tried, as something else takes
+   * over. What the last turn's record says of it stays; `dropContinue` changes that too.
+   */
+  clearContinue(sessionId: string): void {
+    this.clearContinueTimer(sessionId)
+    this.continueRetries.delete(sessionId)
+  }
+
+  /** The accounts tried so far count no more: the next limit may switch to any of them. */
+  endRelayChain(sessionId: string): void {
+    this.limitRelayChain.delete(sessionId)
+  }
+
+  forget(sessionId: string): void {
+    this.clearContinue(sessionId)
+    this.limitRelayChain.delete(sessionId)
+    this.autoSwitchingLimit.delete(sessionId)
+  }
+
+  shutdown(): void {
+    for (const timer of this.continues.values()) clearTimeout(timer)
+    this.continues.clear()
+    this.continueDue.clear()
+    this.continueRetries.clear()
+  }
+
+  private clearContinueTimer(sessionId: string): void {
     const timer = this.continues.get(sessionId)
     if (timer !== undefined) {
       clearTimeout(timer)
@@ -801,8 +827,7 @@ export class SessionLimits {
    * it will not carry on by itself.
    */
   dropContinue(sessionId: string): void {
-    this.clearContinueTimer(sessionId)
-    this.continueRetries.delete(sessionId)
+    this.clearContinue(sessionId)
     const live = this.core.live.get(sessionId)
     const record = live?.record ?? this.core.records.get(sessionId)
     if (!record?.lastTurn || record.lastTurn.continuesAt == null) return
@@ -850,8 +875,7 @@ export class SessionLimits {
     for (const record of this.core.records.values()) {
       if (record.lastTurn?.continuesAt == null) continue
       record.lastTurn = { ...record.lastTurn, continuesAt: null }
-      this.clearContinueTimer(record.id)
-      this.continueRetries.delete(record.id)
+      this.clearContinue(record.id)
       const live = this.core.live.get(record.id)
       if (live) this.core.persist(live)
       else changed = true

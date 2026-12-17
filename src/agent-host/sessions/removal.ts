@@ -674,10 +674,7 @@ export class SessionRemoval {
       const all = [...this.core.descendants(sessionId), record]
       for (const item of all) {
         await this.parts.decisions.withdrawSessionDecisions(item.id)
-        this.parts.limits.clearContinueTimer(item.id)
-        this.parts.limits.continueRetries.delete(item.id)
-        this.parts.limits.limitRelayChain.delete(item.id)
-        this.parts.limits.autoSwitchingLimit.delete(item.id)
+        this.parts.limits.forget(item.id)
       }
       await this.closeAll(all, false)
       const deletingByItem = new Map<

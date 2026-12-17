@@ -332,7 +332,7 @@ export class SessionEffects {
       live.compactedSinceBaseline = true
       // 压缩完成后标记 Bot 主对话上下文为脏，确保下一轮自动重新注入角色、记忆目录与活跃工作摘要，防止失忆。
       if (live.record.origin === 'bot_main') {
-        this.parts.botContext.dirtyBotContextSessions.add(live.id)
+        this.parts.botContext.markBotContextDirty(live.id)
       }
       // Compaction rebuilds the context prefix, so drop the frozen snapshot to refresh on reconnect.
       if (this.parts.promptPrefixes.clearPromptPrefix(live.record)) {

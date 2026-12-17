@@ -1,4 +1,6 @@
-// Messages sent while a turn runs: queued, steered into it, taken back or sent next.
+// The queue: Kettu's own, for every agent, since ACP has none. One turn runs at a time, and the
+// oldest waiting prompt goes when a turn ends normally. A waiting prompt can also be steered into
+// the running turn, sent next, or taken back, with a while to undo that.
 
 import type {
   FromChannel,
@@ -122,7 +124,7 @@ export class SessionQueue {
     const language = options?.language
     const channel = options?.channel
     if (!kettu && !from) {
-      this.parts.reports.reportsSent.delete(sessionId)
+      this.parts.reports.resumeReports(sessionId)
       const active = this.core.live.get(sessionId)
       // 收到新的用户人工输入时取消本轮结束保持已读的预约，确保后续回复正常提醒用户。
       if (active?.turn && !active.turn.ended) active.turn.markReadOnEnd = false
@@ -218,7 +220,7 @@ export class SessionQueue {
       }
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
-      if (queue.length === 0 && !queuePaused && this.parts.compact.canAutoSteer(live)) {
+      if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
         return await this.tryAutoSteer(live, item, portId, language)
       }
       if (!kettu && !from) {
@@ -270,6 +272,29 @@ export class SessionQueue {
   appendQuotedChannelBlock(wire: PromptBlock[], channel: FromChannel | undefined): PromptBlock[] {
     if (!channel?.quoted) return wire
     return [...wire, { type: 'text', text: quotedDataBlock(channel.quoted) }]
+  }
+
+  /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
+  canAutoSteer(live: Live): boolean {
+    return (
+      !live.autoSteering &&
+      !live.wakingInterruptible &&
+      !live.deliveringInterSession &&
+      !this.parts.switching.hasActiveTransition(live) &&
+      !this.parts.switching.isTeardownPending(live.id) &&
+      live.pendingModelSwitch === null &&
+      live.pendingProviderSwitch === null &&
+      live.applyingPendingSwitch === null &&
+      live.thread.session.waitingBackground === true &&
+      live.thread.session.status === 'running' &&
+      live.turn !== null &&
+      !live.turn.ended &&
+      !live.turn.autoCompact &&
+      !this.parts.interSession.hasActiveCompaction(live) &&
+      live.connection !== null &&
+      this.parts.compact.blockingWaitingCount(live) === 0 &&
+      this.deps.agents.status(live.record.agentId).capabilities.steering
+    )
   }
 
   /**
@@ -337,12 +362,9 @@ export class SessionQueue {
       const botMentionGuidance = mentionHandles
         ? await this.parts.botContext.botMentionGuidanceFor(live, mentionHandles)
         : null
-      const botContext =
-        live.record.origin === 'bot_main' &&
-        !opensWithSlash(resolved.wire) &&
-        this.parts.botContext.dirtyBotContextSessions.has(live.id)
-          ? await this.parts.botContext.botMainContextFor(live.id, live.record)
-          : null
+      const botContext = this.parts.botContext.steerNeedsBotContext(live, resolved.wire)
+        ? await this.parts.botContext.botMainContextFor(live.id, live.record)
+        : null
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
@@ -363,7 +385,7 @@ export class SessionQueue {
         requeueContent ? { requeueContent } : undefined,
       )
       if (outcome === 'promptRequired') return queueAtFront()
-      if (botContext) this.parts.botContext.dirtyBotContextSessions.delete(live.id)
+      if (botContext) this.parts.botContext.botContextSent(live.id)
       const now = this.core.now()
       // A follow-up sent while idle waiting on background work begins a new turn rather than
       // steering mid-reply, so it is emitted as a normal user entry (not `steered: true`).
@@ -644,6 +666,12 @@ export class SessionQueue {
     if (ids.length > 0) await this.deps.attachments?.release(ids)
   }
 
+  shutdown(): void {
+    for (const sessionId of [...this.unqueuedUndo.keys()]) {
+      void this.discardHeldUnqueued(sessionId)
+    }
+  }
+
   /**
    * Sends a queued prompt into the running turn through `_session/steering`. When the agent
    * answers that no turn is running, the turn is ending: the prompt stays first in the queue.
@@ -710,12 +738,9 @@ export class SessionQueue {
           ? await this.parts.botContext.botMentionGuidanceFor(live, mentionHandles)
           : null
         if (!stillQueued()) return 'cancelled'
-        const botContext =
-          live.record.origin === 'bot_main' &&
-          !opensWithSlash(resolved.wire) &&
-          this.parts.botContext.dirtyBotContextSessions.has(live.id)
-            ? await this.parts.botContext.botMainContextFor(live.id, live.record)
-            : null
+        const botContext = this.parts.botContext.steerNeedsBotContext(live, resolved.wire)
+          ? await this.parts.botContext.botMainContextFor(live.id, live.record)
+          : null
         if (!stillQueued()) return 'cancelled'
         const liveMeta = live.kettuQueued.get(itemId)
         if (liveMeta?.due && !liveMeta.due()) {
@@ -759,7 +784,7 @@ export class SessionQueue {
           }
           return 'promptRequired'
         }
-        if (botContext) this.parts.botContext.dirtyBotContextSessions.delete(live.id)
+        if (botContext) this.parts.botContext.botContextSent(live.id)
         const now = this.core.now()
         const steered: ThreadEntry = {
           kind: 'user',
@@ -940,7 +965,7 @@ export class SessionQueue {
       !this.parts.interSession.shouldPrioritizeUserQueueOverInterSession(live)
     ) {
       this.parts.interSession.scheduleInterSessionDelivery(live, true)
-    } else if (this.parts.compact.canAutoSteer(live)) {
+    } else if (this.canAutoSteer(live)) {
       void this.parts.waits.drainWaitingQueue(live)
     }
     this.core.persist(live)

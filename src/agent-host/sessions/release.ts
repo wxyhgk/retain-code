@@ -111,8 +111,7 @@ export class SessionRelease {
     // 未发送的 problem_report 草稿卡同样保活会话，避免用户切走后丢失草稿。
     if (this.parts.activity.hasOpenProblemReport(live)) return 'problem report'
     if (this.parts.context.isReading(live.id)) return 'context'
-    if (this.parts.sideChat.sideRuns.has(live.id) || this.parts.sideChat.sideQueues.has(live.id))
-      return 'side question'
+    if (this.parts.sideChat.hasSideQuestions(live.id)) return 'side question'
     const [first] = this.parts.activity.workingSubagents(live)
     if (first) return first.waiting ? 'subagent waiting' : 'subagent'
     if (this.deps.botMainHasActiveWork?.(live.id)) return 'bot work'

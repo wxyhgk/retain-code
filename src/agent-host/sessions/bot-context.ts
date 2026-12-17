@@ -1,4 +1,5 @@
-// What a Bot's main chat tells its agent about the Bot and the Bots a message mentions.
+// What a Bot's sessions tell their agent about the Bot, when the main chat has to be told again,
+// and what a user's message says of the Bots it mentions.
 
 import {
   buildBotMentionGuidance,
@@ -7,13 +8,15 @@ import {
   type BotMentionTarget,
 } from '@shared/bots'
 import type { UserContent } from '@shared/thread'
+import type { PromptBlock } from '../connection'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
+import { opensWithSlash } from './thread-entries'
 
 export class BotContext {
   /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
-  readonly dirtyBotContextSessions = new Set<string>()
+  private readonly dirtyBotContextSessions = new Set<string>()
 
   constructor(
     private readonly deps: Pick<
@@ -30,6 +33,27 @@ export class BotContext {
   /** Marks a Bot main session so its next turn injects refreshed hidden Bot context on the wire. */
   markBotContextDirty(sessionId: string): void {
     this.dirtyBotContextSessions.add(sessionId)
+  }
+
+  /** Whether the session's next prompt has to carry its Bot context again. */
+  needsBotContext(sessionId: string): boolean {
+    return this.dirtyBotContextSessions.has(sessionId)
+  }
+
+  /** Whether a Bot's main chat needs its context again with `wire`, steered into a running turn. */
+  steerNeedsBotContext(live: Live, wire: readonly PromptBlock[]): boolean {
+    return (
+      live.record.origin === 'bot_main' && !opensWithSlash(wire) && this.needsBotContext(live.id)
+    )
+  }
+
+  /** The session's agent has the current Bot context: its next prompt needs none. */
+  botContextSent(sessionId: string): void {
+    this.dirtyBotContextSessions.delete(sessionId)
+  }
+
+  forget(sessionId: string): void {
+    this.dirtyBotContextSessions.delete(sessionId)
   }
 
   /** Reads the hidden Bot block for a Bot's chat or work session, if any. */

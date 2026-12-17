@@ -1,4 +1,5 @@
-// The models an agent offers, kept fresh and shared between its sessions.
+// The models an agent offers, read again at most once a minute, in a hidden session where that is
+// safe, and shared with the other sessions the same list holds for.
 
 import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
 import { pathKey } from '../../node/paths'

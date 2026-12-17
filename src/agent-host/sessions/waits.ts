@@ -1,4 +1,6 @@
-// Turns that wait: for background work to finish, or for an agent that has gone silent.
+// Turns that wait. A prompt can stay open while background work runs: the reply ends for the user,
+// and queued messages are steered in. A Bot's wake-up turn whose agent has gone silent is given up
+// and tried again.
 
 import type { StopReason } from '@shared/thread'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -396,7 +398,7 @@ export class SessionWaits {
         live.pendingInterSession.length > 0 ||
         (!live.thread.session.queuePaused &&
           live.thread.session.queue.length > 0 &&
-          this.parts.compact.canAutoSteer(live))
+          this.parts.queue.canAutoSteer(live))
       const reply =
         turn !== null &&
         !turn.notifiedByWait &&
@@ -482,7 +484,7 @@ export class SessionWaits {
    * follow-ups are not trapped behind an open prompt.
    */
   async drainWaitingQueue(live: Live): Promise<void> {
-    if (live.autoSteering || !this.parts.compact.canAutoSteer(live)) return
+    if (live.autoSteering || !this.parts.queue.canAutoSteer(live)) return
     const { queue, queuePaused } = live.thread.session
     if (queuePaused || queue.length === 0) return
     // Drop Kettu's own messages that are no longer due, mirroring drainQueue.

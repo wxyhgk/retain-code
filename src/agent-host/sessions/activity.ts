@@ -83,8 +83,7 @@ export class SessionActivityState {
     if (this.parts.botAccess.waitingCountOf(live) > 0) return true
     if (live.background || live.scheduled > 0 || waitingBackground === true) return true
     if ((background ?? []).some((task) => task.status === 'running')) return true
-    if (this.parts.sideChat.sideRuns.has(live.id) || this.parts.sideChat.sideQueues.has(live.id))
-      return true
+    if (this.parts.sideChat.hasSideQuestions(live.id)) return true
     if (live.record.origin === 'subagent') {
       return live.childRunning
     }
@@ -135,8 +134,7 @@ export class SessionActivityState {
     ) {
       return true
     }
-    if (this.parts.sideChat.sideRuns.has(live.id) || this.parts.sideChat.sideQueues.has(live.id))
-      return true
+    if (this.parts.sideChat.hasSideQuestions(live.id)) return true
     if (live.record.origin === 'subagent') {
       return live.childRunning
     }
@@ -197,11 +195,11 @@ export class SessionActivityState {
   familyBusy(sessionId: string, ownTurn: boolean): boolean {
     const own = this.core.live.get(sessionId)
     if (own && this.workOpen(own, ownTurn)) return true
-    if ((this.parts.reports.reportsOwed.get(sessionId) ?? 0) > 0) return true
+    if (this.parts.reports.awaitsReport(sessionId)) return true
     for (const record of this.parts.stop.cascadeDescendants(sessionId)) {
       // A subagent counts through its parent's report, which knows when one ended unseen.
       if (record.origin === 'subagent') continue
-      if ((this.parts.reports.reportsOwed.get(record.id) ?? 0) > 0) return true
+      if (this.parts.reports.awaitsReport(record.id)) return true
       const live = this.core.live.get(record.id)
       if (live && this.workOpen(live, true)) return true
     }

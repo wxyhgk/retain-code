@@ -1,4 +1,6 @@
-// A turn from its start to its end.
+// A turn from its start to its end: what is sent ahead of and with the prompt, the turns the agent
+// starts by itself, and what a turn that finished, was cancelled or failed leaves behind and starts
+// next.
 
 import type { LastTurn } from '@shared/agent-host'
 import { PROMPT_BYTES } from '@shared/attachments'
@@ -484,8 +486,7 @@ export class SessionTurns {
       save: false,
       touch: false,
     })
-    this.parts.limits.clearContinueTimer(live.id)
-    this.parts.limits.continueRetries.delete(live.id)
+    this.parts.limits.clearContinue(live.id)
     this.parts.limits.tellStepLimit(live.record)
     if (live.record.origin === 'task') {
       this.deps.task?.current?.turnStarted(live.id, { byUser: !byAgent && live.userTurn })
@@ -731,15 +732,15 @@ export class SessionTurns {
           }
           if (turn.entryId) live.record.memorySentAt = turn.entryId
           else delete live.record.memorySentAt
-          this.parts.botContext.dirtyBotContextSessions.delete(live.id)
+          this.parts.botContext.botContextSent(live.id)
           this.core.persist(live)
           const preamble = botMentionGuidance ? `${ahead}\n\n${botMentionGuidance}` : ahead
           wire = [{ type: 'text', text: `${preamble}\n\n` }, ...carried]
         } else {
-          if (!slash && this.parts.botContext.dirtyBotContextSessions.has(live.id)) {
+          if (!slash && this.parts.botContext.needsBotContext(live.id)) {
             const botContext = await this.parts.botContext.botMainContextFor(live.id, live.record)
             if (cancelledBeforePrompt()) return
-            this.parts.botContext.dirtyBotContextSessions.delete(live.id)
+            this.parts.botContext.botContextSent(live.id)
             if (botContext) {
               wire = [{ type: 'text', text: `${botContext}\n\n` }, ...wire]
             }
@@ -1344,7 +1345,7 @@ export class SessionTurns {
     // When `stop_session` cancelled this turn, preserve an explicit cancelled terminal state even
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
-    if (stopReason !== 'cancelled') this.parts.limits.limitRelayChain.delete(live.id)
+    if (stopReason !== 'cancelled') this.parts.limits.endRelayChain(live.id)
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
     const chosen = live.sendNext && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =

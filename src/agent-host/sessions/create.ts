@@ -101,7 +101,6 @@ export class SessionCreate {
       | 'attach'
       | 'botCopies'
       | 'checkpoints'
-      | 'compact'
       | 'config'
       | 'connection'
       | 'failures'
@@ -858,7 +857,7 @@ export class SessionCreate {
     this.parts.queue.dropStaleKettuPrefix(live)
     const front = live.thread.session.queue[0]
     if (front?.id !== id) return 'queued'
-    if (!live.thread.session.queuePaused && this.parts.compact.canAutoSteer(live)) {
+    if (!live.thread.session.queuePaused && this.parts.queue.canAutoSteer(live)) {
       return await this.parts.queue.wakeQueuedItem(live, id, true)
     }
     if (options?.wakeInterruptible && this.parts.waits.canWakeInterruptible(live)) {

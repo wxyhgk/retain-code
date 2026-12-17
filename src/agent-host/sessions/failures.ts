@@ -522,7 +522,7 @@ export class SessionFailures {
     if (this.core.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noRetry'))
     }
-    this.parts.limits.limitRelayChain.delete(sessionId)
+    this.parts.limits.endRelayChain(sessionId)
     const switchAgent = options?.switchAgent
     if (switchAgent) {
       return this.retryWithSwitchAgent(sessionId, switchAgent, portId, options?.recoverGoneWorktree)
@@ -712,7 +712,7 @@ export class SessionFailures {
       throw invalidParams(t('agent.unknown', { agent: switchAgent.agentId }))
     }
     this.deps.agents.assertEnabled(switchAgent.agentId)
-    this.parts.reports.reportsSent.delete(sessionId)
+    this.parts.reports.resumeReports(sessionId)
 
     const live = this.core.live.get(sessionId) ?? (await this.parts.release.revive(sessionId))
     if (live.opening) await live.opening

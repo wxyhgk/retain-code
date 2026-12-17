@@ -1,4 +1,5 @@
-// A new session that starts from another one's history.
+// A new session that starts from another one's history: the agent's own fork where it can, else a
+// session of its own that is given the conversation up to the chosen reply.
 
 import type { SessionSummary } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'

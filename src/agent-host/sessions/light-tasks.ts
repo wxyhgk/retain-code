@@ -1,4 +1,5 @@
-// Small tasks for the lightweight model, and what titles are written from.
+// Small tasks for the lightweight model and the agents it falls back to, what titles are written
+// from, the manager's calls that set titles, and the task details a workflow step's session shows.
 
 import { threadEntries, type AgentId, type ThreadEntry } from '@shared/thread'
 import {

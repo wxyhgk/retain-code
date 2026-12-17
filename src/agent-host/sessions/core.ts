@@ -215,9 +215,9 @@ export class SessionCore {
     this.parts.summaries.startRevisions(file.sessions)
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
     await this.parts.promptPrefixes.migrateAndSweepPromptPrefixes()
-    this.parts.recovery.previousRunning = this.deps.runningSessions
-      ? await this.deps.runningSessions.load()
-      : null
+    this.parts.recovery.setPreviousRunning(
+      this.deps.runningSessions ? await this.deps.runningSessions.load() : null,
+    )
     this.parts.prepared.returned = (await this.deps.returned.load()).messages
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
