@@ -45,11 +45,11 @@ interface BotTargetWait {
 
 export class SessionBotAccess {
   /** 待决的 Bot 目标授权卡片等待者，按 `${sessionId}\n${entryId}` 索引避免跨会话冲突。 */
-  readonly botTargetWaits = new Map<string, BotTargetWait>()
+  private readonly botTargetWaits = new Map<string, BotTargetWait>()
   /** 正在将 SQLite 中未结算的历史 `bot_target_access` 卡片写回终态的去重任务表。 */
   private readonly settlingStoredBotTargets = new Map<string, Promise<void>>()
   /** 已排期异步收敛僵尸 `bot_target_access` 卡片的会话集合，避免在 summary 热路径中同步重入。 */
-  readonly staleBotTargetReconciles = new Set<string>()
+  private readonly staleBotTargetReconciles = new Set<string>()
   /** A Bot's SSH server asks that wait for the user, by entry id. */
   private readonly botSshWaits = new Map<string, (answer: BotSshAnswer) => void>()
 

@@ -72,11 +72,11 @@ function formatLimitWindowName(limit: Pick<PlanLimit, 'window' | 'label'>): stri
 
 export class SessionLimits {
   /** The timers that carry sessions on once the window that stopped them resets, by session. */
-  readonly continues = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly continues = new Map<string, ReturnType<typeof setTimeout>>()
   /** Scheduled wake-up timestamps (epoch ms) for active continuation timers, by session. */
-  readonly continueDue = new Map<string, number>()
+  private readonly continueDue = new Map<string, number>()
   /** How many times a continuation re-armed because its window still read reached. */
-  readonly continueRetries = new Map<string, number>()
+  private readonly continueRetries = new Map<string, number>()
   /** 会话当前正在执行限额自动切号接力的并发防重入锁。 */
   private readonly autoSwitchingLimit = new Set<string>()
   /** 当前连续限额接力链中已尝试过的账号集合（防 A -> B -> A 循环互切）。 */

@@ -89,11 +89,11 @@ export class SessionRecovery {
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
   /** Update-interrupted sessions waiting for a startup auto-resume concurrency slot, newest first. */
-  readonly updateAutoResumeQueue: string[] = []
+  private readonly updateAutoResumeQueue: string[] = []
   /** Sessions currently holding a post-update auto-resume concurrency slot (launching or running). */
-  readonly updateAutoResuming = new Set<string>()
+  private readonly updateAutoResuming = new Set<string>()
   /** Sessions currently inside the async revive/attach/send launch phase of post-update auto-resume. */
-  readonly updateAutoResumeLaunching = new Set<string>()
+  private readonly updateAutoResumeLaunching = new Set<string>()
   /** Re-entrancy guard for draining the post-update auto-resume queue. */
   private updateAutoResumeDraining = false
   /** Requests another drain pass when a slot freed mid-drain. */
@@ -176,7 +176,7 @@ export class SessionRecovery {
     this.updateAutoResumeLaunching.clear()
   }
 
-  stopRunningHeartbeat(): void {
+  private stopRunningHeartbeat(): void {
     if (this.runningHeartbeatTimer !== null) {
       clearInterval(this.runningHeartbeatTimer)
       this.runningHeartbeatTimer = null

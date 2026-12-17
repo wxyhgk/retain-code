@@ -40,7 +40,7 @@ function suggestCacheHitRatio(tokens: TokenTotals | null | undefined): number | 
 
 export class SessionSuggestions {
   /** The forks asked for a session's next-message suggestion, one at a time. */
-  readonly suggestRuns = new Map<string, AbortController>()
+  private readonly suggestRuns = new Map<string, AbortController>()
   /** Content-free counters for Antigravity hidden-marker next-message suggestions. */
   private readonly markerSuggestCounts: Record<MarkerSuggestStatus, number> = {
     hit: 0,

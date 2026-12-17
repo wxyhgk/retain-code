@@ -70,7 +70,7 @@ interface HeldUnqueuedPrompt {
 
 export class SessionQueue {
   /** The most recently removed queued prompt per session held during its undo window. */
-  readonly unqueuedUndo = new Map<string, HeldUnqueuedPrompt>()
+  private readonly unqueuedUndo = new Map<string, HeldUnqueuedPrompt>()
 
   constructor(
     private readonly deps: Pick<

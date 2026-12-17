@@ -26,16 +26,16 @@ const FOLLOW_UNFOCUSED_MS = 10_000
 
 export class SessionViewers {
   /** Session id to the ports that get its patches; one no port watches has no entry. */
-  readonly watchers = new Map<string, Set<string>>()
+  private readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
   private readonly unfocusedPorts = new Set<string>()
   /** Looks at the shown Claude Code sessions for a program outside Kettu that holds one. */
-  followTimer: ReturnType<typeof setInterval> | null = null
-  followIntervalMs: number | null = null
+  private followTimer: ReturnType<typeof setInterval> | null = null
+  private followIntervalMs: number | null = null
   private following = false
-  followPending = false
-  followPendingEntered: Set<string> | null = null
+  private followPending = false
+  private followPendingEntered: Set<string> | null = null
 
   constructor(
     private readonly deps: Pick<

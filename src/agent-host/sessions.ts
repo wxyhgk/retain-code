@@ -95,7 +95,6 @@ import type { ProjectMcpOverview } from '@shared/project-mcp-view'
 import type { PermissionScope } from '@shared/routines'
 import type { SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import {
-  harnessOf,
   type AgentId,
   type BotChangeOutcome,
   type BotChannelReplyEntry,
@@ -142,7 +141,6 @@ import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@share
 import type { UpdateResumeFile, UpdateResumeSession } from '@shared/update-resume'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { pathKey } from '../node/paths'
-import { isManagedOmpModeOption } from './acp/omp-access'
 import { hasModelOption } from './agent-options'
 import type { ArtifactWrite } from './artifacts/entries'
 import type { ChatTurnOrigin } from './bots/channel-chats'
@@ -293,7 +291,7 @@ export class SessionManager {
   }
 
   async flush(): Promise<void> {
-    await this.parts.promptPrefixes.promptPrefixes.flush()
+    await this.parts.promptPrefixes.flush()
     await Promise.all([
       this.deps.file.flush(),
       this.deps.runningSessions?.flush(),
@@ -303,52 +301,14 @@ export class SessionManager {
       this.deps.options?.flush(),
       this.deps.prepared?.flush(),
     ])
-    if (this.parts.promptPrefixes.promptPrefixSweepPending) {
+    if (this.parts.promptPrefixes.isSweepPending()) {
       await this.parts.promptPrefixes.sweepPromptPrefixes()
     }
   }
 
   /** Re-localizes cached Kettu-managed OMP mode options on unattached sessions after a locale change. */
   localeChanged(): void {
-    for (const live of this.core.live.values()) {
-      this.parts.pages.refreshLocalizedOmpConfig(live)
-    }
-    for (const [sessionId, ports] of this.parts.viewers.watchers) {
-      if (ports.size === 0 || this.core.live.has(sessionId)) continue
-      const record = this.core.records.get(sessionId)
-      if (!record || harnessOf(record.agentId) !== 'omp') continue
-      void this.parts.checkpoints
-        .readHead(record)
-        .catch(() => null)
-        .then((stored) => {
-          if (
-            this.core.stopped ||
-            !stored ||
-            this.core.live.has(sessionId) ||
-            !this.core.records.has(sessionId)
-          ) {
-            return
-          }
-          const activePorts = this.parts.viewers.watchers.get(sessionId)
-          if (!activePorts || activePorts.size === 0) return
-          const restored = this.deps.agents.restoreConfig(
-            record.agentId,
-            stored.session.config,
-            record,
-          )
-          if (!restored.some((option) => isManagedOmpModeOption(option))) return
-          const seq = (this.parts.attach.seqs.get(sessionId) ?? 0) + 1
-          this.parts.attach.seqs.set(sessionId, seq)
-          this.deps.events.patches(
-            {
-              sessionId,
-              seq,
-              patches: [{ op: 'session.update', changes: { config: restored } }],
-            },
-            [...activePorts],
-          )
-        })
-    }
+    this.parts.pages.localeChanged()
   }
 
   /**
@@ -357,11 +317,7 @@ export class SessionManager {
    * first message not sent yet waits in its queue. No checkpoint follows.
    */
   shutdown(): void {
-    this.parts.recovery.syncRunningSnapshot({ gracefulShutdown: true })
-    this.parts.recovery.stopRunningHeartbeat()
-    this.parts.recovery.updateAutoResumeQueue.length = 0
-    this.parts.recovery.updateAutoResuming.clear()
-    this.parts.recovery.updateAutoResumeLaunching.clear()
+    this.parts.recovery.shutdown()
     this.core.stopped = true
     for (const live of this.core.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
@@ -400,47 +356,16 @@ export class SessionManager {
       this.parts.providers.releaseLiveBridgeLease(live)
       this.parts.checkpoints.checkpoint(live, { afterShutdown: true, final: true })
     }
-    for (const wait of this.parts.botAccess.botTargetWaits.values()) {
-      clearTimeout(wait.timer)
-      wait.resolve({ decision: this.core.now() >= wait.expiresAt ? 'expired' : 'ended' })
-    }
-    this.parts.botAccess.botTargetWaits.clear()
-    this.parts.botAccess.staleBotTargetReconciles.clear()
-    for (const resolve of this.parts.ssh.sshAccessWaits.values()) resolve({ decision: 'ended' })
-    this.parts.ssh.sshAccessWaits.clear()
-    for (const resolve of this.parts.ssh.sshExecWaits.values()) resolve({ decision: 'ended' })
-    this.parts.ssh.sshExecWaits.clear()
-    for (const resolve of this.parts.ssh.sshRolloutWaits.values()) resolve({ decision: 'ended' })
-    this.parts.ssh.sshRolloutWaits.clear()
-    for (const timer of this.parts.reports.autoFixTurnTimers.values()) clearTimeout(timer)
-    this.parts.reports.autoFixTurnTimers.clear()
-    for (const resolve of this.parts.reports.autoFixTurnWaits.values()) {
-      resolve({ ok: false, error: 'Host shutting down' })
-    }
-    this.parts.reports.autoFixTurnWaits.clear()
-    this.parts.reports.autoFixSessions.clear()
-    for (const timer of this.parts.effects.cacheReads.values()) clearTimeout(timer)
-    this.parts.effects.cacheReads.clear()
-    for (const timer of this.parts.limits.continues.values()) clearTimeout(timer)
-    this.parts.limits.continues.clear()
-    this.parts.limits.continueDue.clear()
-    this.parts.limits.continueRetries.clear()
-    for (const sessionId of [...this.parts.queue.unqueuedUndo.keys()]) {
-      void this.parts.queue.discardHeldUnqueued(sessionId)
-    }
-    for (const run of this.parts.sideChat.sideRuns.values()) run.controller.abort()
-    this.parts.sideChat.sideRuns.clear()
-    this.parts.sideChat.sideQueues.clearAll()
-    for (const run of this.parts.suggestions.suggestRuns.values()) run.abort()
-    this.parts.suggestions.suggestRuns.clear()
-    if (this.parts.viewers.followTimer) clearInterval(this.parts.viewers.followTimer)
-    this.parts.viewers.followTimer = null
-    this.parts.viewers.followIntervalMs = null
-    this.parts.viewers.followPending = false
-    this.parts.viewers.followPendingEntered = null
-    if (this.parts.promptPrefixes.promptPrefixSweepTimer)
-      clearTimeout(this.parts.promptPrefixes.promptPrefixSweepTimer)
-    this.parts.promptPrefixes.promptPrefixSweepTimer = null
+    this.parts.botAccess.shutdown()
+    this.parts.ssh.shutdown()
+    this.parts.reports.shutdown()
+    this.parts.effects.shutdown()
+    this.parts.limits.shutdown()
+    this.parts.queue.shutdown()
+    this.parts.sideChat.shutdown()
+    this.parts.suggestions.shutdown()
+    this.parts.viewers.shutdown()
+    this.parts.promptPrefixes.shutdown()
     for (const unsubscribe of this.fileWatchers.splice(0)) unsubscribe()
   }
 

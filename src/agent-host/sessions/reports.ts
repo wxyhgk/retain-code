@@ -55,14 +55,14 @@ export class SessionReports {
   // few more through, which the limit tolerates.
   private readonly reportsSent = new Map<string, number>()
   /** Turn completion waiters registered by automated PR AutoFix runs, indexed by session id. */
-  readonly autoFixTurnWaits = new Map<
+  private readonly autoFixTurnWaits = new Map<
     string,
     (outcome: { ok: boolean; error: string | null }) => void
   >()
   /** Hard timeout handles for headless AutoFix turns so an unresponsive agent cannot wedge a slot. */
-  readonly autoFixTurnTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly autoFixTurnTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Active headless AutoFix sessions whose out-of-scope permission requests auto-deny instead of hanging. */
-  readonly autoFixSessions = new Set<string>()
+  private readonly autoFixSessions = new Set<string>()
   /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
   private readonly reportsOwed = new Map<string, number>()
 

@@ -87,7 +87,7 @@ function reportsTasks(connection: AgentConnection): connection is TaskConnection
 
 export class SessionAttach {
   /** The last `seq` of sessions that are not live, so a reopened session continues it. */
-  readonly seqs = new Map<string, number>()
+  private readonly seqs = new Map<string, number>()
 
   constructor(
     private readonly deps: Pick<

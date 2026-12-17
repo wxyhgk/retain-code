@@ -120,7 +120,7 @@ export class SessionEffects {
   /** In-memory slash command cache used when `deps.options` is omitted (e.g. unit tests). */
   private readonly fallbackCommands = new Map<AgentId, CachedAgentCommands>()
   /** Transcript reads waiting to run, by session id. */
-  readonly cacheReads = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly cacheReads = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(
     private readonly deps: Pick<

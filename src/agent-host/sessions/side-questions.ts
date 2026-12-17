@@ -75,7 +75,7 @@ const cutAnswer = (text: string): string =>
 
 export class SessionSideQuestions {
   /** The side question each session is answering, stopped through its controller. */
-  readonly sideRuns = new Map<
+  private readonly sideRuns = new Map<
     string,
     {
       controller: AbortController
@@ -89,7 +89,7 @@ export class SessionSideQuestions {
     }
   >()
   /** Ephemeral per-session pending side questions waiting behind an active side answer. */
-  readonly sideQueues = new SideChatQueue()
+  private readonly sideQueues = new SideChatQueue()
   /** What the last clear of each session's side chat emptied, for its undo. */
   private readonly sideCleared = new Map<string, SideChatEntry[]>()
 

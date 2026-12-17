@@ -15,11 +15,11 @@ const PROMPT_PREFIX_SWEEP_DELAY_MS = 15_000
 
 export class SessionPromptPrefixes {
   /** Content-addressed external store for frozen prompt prefix payloads. */
-  readonly promptPrefixes: PromptPrefixStore
+  private readonly promptPrefixes: PromptPrefixStore
   /** Debounced GC timer sweeping unreferenced prompt prefix files after drops/archives/deletes. */
-  promptPrefixSweepTimer: ReturnType<typeof setTimeout> | null = null
+  private promptPrefixSweepTimer: ReturnType<typeof setTimeout> | null = null
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
-  promptPrefixSweepPending = false
+  private promptPrefixSweepPending = false
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'diagnostics' | 'file' | 'promptPrefixes'>,

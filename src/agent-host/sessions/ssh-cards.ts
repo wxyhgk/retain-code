@@ -22,11 +22,11 @@ import type { SessionParts } from './parts'
 
 export class SessionSshCards {
   /** Pending Managed SSH access lease cards, indexed by entry id. */
-  readonly sshAccessWaits = new Map<string, (answer: SshAccessAnswer) => void>()
+  private readonly sshAccessWaits = new Map<string, (answer: SshAccessAnswer) => void>()
   /** Pending Managed SSH command execution cards, indexed by entry id. */
-  readonly sshExecWaits = new Map<string, (answer: SshExecAnswer) => void>()
+  private readonly sshExecWaits = new Map<string, (answer: SshExecAnswer) => void>()
   /** Pending Managed SSH canary rollout continuation cards, indexed by entry id. */
-  readonly sshRolloutWaits = new Map<string, (answer: SshRolloutAnswer) => void>()
+  private readonly sshRolloutWaits = new Map<string, (answer: SshRolloutAnswer) => void>()
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'events'>,
