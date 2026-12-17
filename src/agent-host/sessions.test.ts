@@ -64,7 +64,6 @@ import {
   CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS,
   CONTINUE_STAGGER_MS,
   entryHolds,
-  fallbackTitle,
   forkCut,
   forkSlice,
   isolateCopiedEntries,
@@ -75,6 +74,7 @@ import {
   type SessionManagerDeps,
   type SessionTimings,
 } from './sessions'
+import { fallbackTitle } from './session-titles'
 import {
   projectHooksFile,
   projectMcpFile,

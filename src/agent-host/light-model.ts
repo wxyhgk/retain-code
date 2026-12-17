@@ -3,10 +3,11 @@
 // the user's setting says.
 
 import type { LightModel } from '@shared/settings'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, SessionProviderView } from '@shared/thread'
 import { translate, type HostKey } from './i18n'
 import { LocalizedError } from './localized-error'
 import type { ModelPick } from './outline-titles'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { HiddenRuntime } from './reports'
 import { answersForOthers } from './side-chat'
 
@@ -585,4 +586,18 @@ export function formatHiddenLightTargetError(
       }
       return translate({ key: keys.noHiddenAgent })
   }
+}
+
+/** A task for a hidden session of the lightweight model, with the agent to fall back on. */
+export interface LightTask<T> {
+  preferredAgentId: AgentId | null
+  preferredModel?: string | null
+  preferredProvider?: SessionProviderView | null
+  ensureReady?: (agentId: AgentId) => Promise<HiddenRuntime>
+  inspect?: (agentId: AgentId) => ReturnType<typeof inspectLightAgent>
+  run(
+    runtime: HiddenRuntime,
+    target: LightTarget,
+    providerLaunch?: SessionProviderLaunchSpec,
+  ): Promise<T>
 }

@@ -990,3 +990,9 @@ export function mergeReadLimits(
   )
   return [...merged, ...kept]
 }
+
+/** The session's model option, for an agent that names no model per turn. */
+export function modelOf(config: readonly ConfigOption[]): string | null {
+  const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
+  return typeof option?.value === 'string' ? option.value : null
+}

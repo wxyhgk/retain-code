@@ -688,7 +688,7 @@ import {
   type RequestFacts,
 } from './plugin-runtime/hooks'
 import { askingModeForScope, resolvedScopeAnswer, withinResolvedScope } from './routines/scope'
-import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
+import { CONTEXT_REPORT, runReport } from './reports'
 import type { ScratchFolders } from './scratch'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
@@ -727,15 +727,17 @@ import {
 } from './storage'
 import { SUMMARY_RETRY_MS, writeTitles } from './outline-titles'
 import {
-  formatHiddenLightTargetError,
-  formatLightFallbackFrom,
+  isIgnoredCodexTitle,
+  newTitleState,
+  SessionTitles,
+  type TitleState,
+} from './sessions/titles'
+import {
   HiddenLightExecutionError,
   HiddenLightTargetError,
   inspectLightAgent,
   runHiddenLightTask,
-  SESSION_TITLE_ERROR_KEYS,
-  type LightTarget,
-  type PinnedLightFallback,
+  type LightTask,
   type RunHiddenLightTaskResult,
 } from './light-model'
 import {
@@ -782,27 +784,14 @@ import {
   type SessionWorkspace,
 } from './session-workspace'
 import { ToolActivity } from './session-activity'
-import {
-  expectsNonLatinScript,
-  listedTitle,
-  localizeSessionTitle,
-  regenerateSessionTitle,
-  sanitizeSessionTitleConstraints,
-  shouldLocalizeUpstreamTitle,
-  titleConversationContext,
-  titleMessageText,
-  writeBranchSlug,
-  writeSessionTitle,
-  writeStepTitle,
-} from './session-titles'
+import { fallbackTitle, sanitizedTitle, titleMessageText, writeBranchSlug } from './session-titles'
 import {
   addTokenTotals,
-  firstUserMessage,
   isStopReason,
   mergeConfig,
+  modelOf,
   newTurnScope,
   SYNTHETIC_MODE_ID,
-  titleWithoutAhead,
   type MapperEffect,
   type MapperOutput,
   type RequestCache,
@@ -1708,7 +1697,7 @@ interface StartedModeHold {
   ceiling: ModeRank | null
 }
 
-interface Live {
+interface Live extends TitleState {
   id: string
   record: SessionRecord
   /** The library as the agent last attached with it, from `SessionMcp.libraryPrint`. */
@@ -1907,16 +1896,6 @@ interface Live {
   userTurn: boolean
   /** The last turn arrived from an external channel (Telegram/Slack/Feishu/etc., DM or group). */
   channelTurn: boolean
-  /** The message that gave the session its first title, for a written title, and its tries. */
-  titlePrompt: UserContent[] | null
-  /** UI language (BCP 47 tag) of the client that sent `titlePrompt`, or null to use host locale. */
-  titleLanguage: string | null
-  titleWriting: boolean
-  titleFailedAt: number | null
-  /** Whether upstream English title localization has already been attempted for this session. */
-  titleLocalizationAttempted: boolean
-  /** The second read of an agent's listed title, while it may still be writing it. */
-  listedTitleTimer: ReturnType<typeof setTimeout> | null
   /** The values New session chose, set once `session/new` answers, also after a sign-in. */
   startValues: Record<string, string | boolean>
   /** Categories explicitly configured by a Bot so external folder default changes never strip them. */
@@ -2062,7 +2041,6 @@ interface KettuQueuedMeta {
   onDropped?: () => void
 }
 
-const TITLE_LENGTH = 60
 /** Release reason logged when an agent's sign-in or account changes. */
 const ACCOUNT_CHANGED_REASON = 'account changed'
 const PI_PERMISSION_MODES_CHANGED_REASON = 'pi permission modes changed'
@@ -2438,7 +2416,6 @@ export interface OriginTarget {
   requestId: number
 }
 
-/** The first line of the first text, cut to 60 characters: the title until the agent sends one. */
 /**
  * The folder a session works in: its worktree's when it has one, else its project's. A worktree
  * that was removed or did not read is never swapped for the project's folder.
@@ -2493,29 +2470,6 @@ async function isFolder(value: string): Promise<boolean> {
   } catch {
     return false
   }
-}
-
-export function fallbackTitle(content: readonly UserContent[]): string | null {
-  for (const item of content) {
-    if (item.type !== 'text') continue
-    const line = stripLegacyBotContext(item.text).trim().split('\n')[0]?.trim() ?? ''
-    if (line === '') continue
-    const chars = Array.from(line)
-    return chars.length > TITLE_LENGTH ? chars.slice(0, TITLE_LENGTH).join('').trimEnd() : line
-  }
-  return null
-}
-
-/** Strips any leading Kettu preamble tag from a stored or agent-supplied session title. */
-function sanitizedTitle(title: string | null): string | null {
-  if (title === null) return null
-  const cleaned = titleWithoutAhead(title)
-  return cleaned === '' ? null : cleaned
-}
-
-/** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
-function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
-  return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
 }
 
 function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {
@@ -3232,13 +3186,6 @@ export class SessionManager {
   /** Sessions whose outline titles are being written, and when the last failed for others. */
   private readonly titling = new Set<string>()
   private readonly summaryFailedAt = new Map<string, number>()
-  /** In-flight manual AI title regenerations, coalesced per session id. */
-  private readonly regeneratingTitles = new Map<
-    string,
-    Promise<{ title: string; agent?: string; fallbackFrom?: string }>
-  >()
-  /** Monotonic per-session counter bumped on explicit title mutations to prevent stale AI overwrites. */
-  private readonly titleMutationSeq = new Map<string, number>()
   /** The last `seq` of sessions that are not live, so a reopened session continues it. */
   private readonly seqs = new Map<string, number>()
   private readonly listed = new Map<
@@ -3315,6 +3262,7 @@ export class SessionManager {
   private followPending = false
   private followPendingEntered: Set<string> | null = null
   private readonly timings: SessionTimings
+  private readonly titles: SessionTitles<Live>
   private readonly now: () => number
   private requestCounter = 0
   // A notification outlives the host that asked, so its answer must not fit the next run's ids.
@@ -3389,6 +3337,26 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    this.titles = new SessionTitles<Live>(deps, {
+      now: () => this.now(),
+      stopped: () => this.stopped,
+      listedTitleRetryMs: () => this.timings.listedTitleRetryMs,
+      live: (id) => this.live.get(id),
+      record: (id) => this.records.get(id),
+      recordOf: (id) => this.recordOf(id),
+      title: (id) => this.title(id),
+      isArchived: (record) => this.isArchived(record),
+      workDir,
+      titleEntries: (record, live) => this.titleEntries(record, live),
+      runLightTask: (task) => this.runLightTask(task),
+      update: (live, changes) => this.update(live, changes),
+      persist: (live) => this.persist(live),
+      touch: (id) => this.touch(id),
+      saveRecord: (id) => this.saveRecord(id),
+      saveIndex: (id) => this.saveIndex(id),
+      writeIndexNow: () => this.writeIndexNow(),
+      stepRenamed: (id, title) => deps.task?.current?.stepRenamed?.(id, title),
+    })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
@@ -14477,12 +14445,7 @@ export class SessionManager {
       wakingInterruptible: false,
       userTurn: false,
       channelTurn: false,
-      titlePrompt: null,
-      titleLanguage: null,
-      titleWriting: false,
-      titleFailedAt: null,
-      titleLocalizationAttempted: false,
-      listedTitleTimer: null,
+      ...newTitleState(),
       startValues: {},
       unansweredCancel: null,
       background: false,
@@ -14806,7 +14769,7 @@ export class SessionManager {
       ...(record.customTitle !== undefined ||
       record.titleSource === 'given' ||
       record.titleSource === 'written' ||
-      (record.origin === 'bot_main' && !this.canAutoTitleBotMain(record))
+      (record.origin === 'bot_main' && !this.titles.canAutoTitleBotMain(record))
         ? { titled: true }
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
@@ -16133,7 +16096,7 @@ export class SessionManager {
     if (live.unloadTimer) clearTimeout(live.unloadTimer)
     if (live.contextTimer) clearTimeout(live.contextTimer)
     this.contextRuns.delete(live.id)
-    if (live.listedTitleTimer) clearTimeout(live.listedTitleTimer)
+    this.titles.cancelListedRead(live)
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
@@ -16323,7 +16286,7 @@ export class SessionManager {
       live.record.titleSource === 'given' ||
       live.record.titleSource === 'written' ||
       (live.record.origin === 'bot_main' &&
-        !this.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' }))
+        !this.titles.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' }))
     const hasPendingModel = live.pendingModelSwitch !== null
     let observedRawCommands: readonly SlashCommand[] | null = null
     if (!live.replaying) {
@@ -16570,26 +16533,11 @@ export class SessionManager {
         }
         if (
           live.record.origin === 'bot_main' &&
-          !this.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' })
+          !this.titles.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' })
         ) {
           break
         }
-        if (effect.title === null) {
-          delete live.record.titleSource
-          const fallback = this.firstUserText(live)
-          if (fallback) this.update(live, { title: fallback })
-          live.titlePrompt = null
-          live.titleLanguage = null
-        } else {
-          live.record.titleSource = 'agent'
-          live.titlePrompt = null
-          if (!live.replaying) {
-            if (live.record.origin === 'bot_main') {
-              this.notifyBotChatTitle(live.id, effect.title, 'auto')
-            }
-            this.maybeLocalizeUpstreamTitle(live, effect.title, live.titleLanguage)
-          }
-        }
+        this.titles.agentTitled(live, effect.title, () => this.firstUserText(live))
         this.persist(live)
         break
       }
@@ -17786,7 +17734,7 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    if (params.language !== undefined) live.titleLanguage = params.language
+    this.titles.setLanguage(live, params.language)
     const rawRequestedMode =
       params.bot?.sourceKind === 'main' && typeof options.mode === 'string' ? options.mode : null
     if (params.bot && ownerBotTier !== null) {
@@ -19162,7 +19110,7 @@ export class SessionManager {
     live.used = true
     live.hiddenSince = this.inFront(live.id) ? null : now
     const { prompt } = params
-    if (params.language !== undefined) live.titleLanguage = params.language
+    this.titles.setLanguage(live, params.language)
     const entryId = prompt
       ? this.addPrompt(
           live,
@@ -27433,36 +27381,7 @@ export class SessionManager {
     }
     this.emit(live, [{ op: 'entry.add', entry }], options)
     this.keepOrigin(live, entry)
-    if (
-      live.record.titleSource === undefined &&
-      language !== undefined &&
-      live.titleLanguage === null
-    ) {
-      live.titleLanguage = language
-    }
-    if (live.thread.session.title === null) {
-      const title = fallbackTitle(content)
-      if (title) {
-        this.update(live, { title })
-        // The message a written title comes from, which the turn that starts now sends.
-        if (live.record.titleSource === undefined) {
-          live.titlePrompt = content
-          live.titleLanguage = language ?? live.titleLanguage ?? null
-        }
-      }
-    } else if (
-      live.record.origin === 'bot_main' &&
-      isRealUserPrompt &&
-      !hadRealUserMessage &&
-      live.titlePrompt === null &&
-      this.canAutoTitleBotMain(live.record, { ignoreSetting: true })
-    ) {
-      // Bot 个人对话在创建时已写入首条消息原文作为占位标题；仍记录首条真实用户消息供首轮结束后自动生成短标题。
-      if (titleMessageText(content).trim() !== '') {
-        live.titlePrompt = content
-        live.titleLanguage = language ?? live.titleLanguage ?? null
-      }
-    }
+    this.titles.prompted(live, content, language, isRealUserPrompt && !hadRealUserMessage)
     return entryId
   }
 
@@ -28668,7 +28587,7 @@ export class SessionManager {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
     }
-    if (live.record.origin !== 'bot_main') this.maybeWriteTitle(live)
+    if (live.record.origin !== 'bot_main') this.titles.maybeWriteTitle(live)
     void this.runTurn(live, turn)
   }
 
@@ -28822,76 +28741,6 @@ export class SessionManager {
     this.openTurn(live, this.now(), [], null, null, true)
   }
 
-  /**
-   * 判断 `bot_main` 会话当前是否允许自动生成或同步标题：
-   * 仅放行未归档、非外部渠道（`bot.sourceKind !== 'channel'`）、未手动重命名（`customTitle === undefined`）、
-   * 开启全局「为新会话生成标题」且经 `BotManager` 确认仍为合格个人对话的会话。
-   */
-  private canAutoTitleBotMain(
-    record: SessionRecord,
-    options?: {
-      titleSource?: 'unset' | 'agent' | 'unset-or-agent'
-      ignoreSetting?: boolean
-    },
-  ): boolean {
-    if (record.origin !== 'bot_main') return false
-    if (!options?.ignoreSetting && !this.deps.settings().sessionTitles) return false
-    if (this.isArchived(record)) return false
-    if (record.bot?.sourceKind === 'channel') return false
-    if (record.customTitle !== undefined) return false
-    const expectedSource = options?.titleSource ?? 'unset'
-    if (expectedSource === 'unset' && record.titleSource !== undefined) return false
-    if (expectedSource === 'agent' && record.titleSource !== 'agent') return false
-    if (
-      expectedSource === 'unset-or-agent' &&
-      record.titleSource !== undefined &&
-      record.titleSource !== 'agent'
-    ) {
-      return false
-    }
-    if (
-      this.deps.botChatAutoTitleEligible &&
-      !this.deps.botChatAutoTitleEligible(record.id, record.bot?.botId)
-    ) {
-      return false
-    }
-    return true
-  }
-
-  /** 将 `bot_main` 会话自动生成或同步到的标题清理后通知 `BotManager` 回写 `chat.title`。 */
-  private notifyBotChatTitle(
-    sessionId: string,
-    rawTitle: string,
-    source: 'auto' | 'regenerate',
-  ): void {
-    const clean = sanitizedTitle(rawTitle)?.trim()
-    if (!clean) return
-    this.deps.onBotChatTitleChanged?.(sessionId, clean, source)
-  }
-
-  /**
-   * Starts a written title for the message that gave the session its first title, when a turn of
-   * it starts (or ends for an eligible personal `bot_main` chat): once, and again on a later turn
-   * only after the last try failed 5 minutes ago.
-   */
-  private maybeWriteTitle(live: Live): void {
-    const message = live.titlePrompt
-    if (this.stopped || !message || live.titleWriting) return
-    if (!this.deps.settings().sessionTitles) return
-    const eligible =
-      live.record.origin === 'user'
-        ? live.record.titleSource === undefined && live.record.customTitle === undefined
-        : live.record.origin === 'bot_main' && this.canAutoTitleBotMain(live.record)
-    if (!eligible) return
-    if (titleMessageText(message).trim() === '') return
-    if (live.titleFailedAt !== null && this.now() - live.titleFailedAt < SUMMARY_RETRY_MS) {
-      return
-    }
-    live.titleWriting = true
-    const startSeq = this.titleMutationSeq.get(live.id) ?? 0
-    void this.writeTitle(live, message, live.titleLanguage, startSeq)
-  }
-
   /** Ordered fallback candidates when the preferred or pinned lightweight agent is unavailable. */
   private lightFallbackCandidates(): AgentId[] {
     const ordered: AgentId[] = []
@@ -28904,18 +28753,7 @@ export class SessionManager {
   }
 
   /** Runs a hidden lightweight task with unified pinned-target validation and automatic fallback. */
-  private runLightTask<T>(options: {
-    preferredAgentId: AgentId | null
-    preferredModel?: string | null
-    preferredProvider?: SessionProviderView | null
-    ensureReady?: (agentId: AgentId) => Promise<HiddenRuntime>
-    inspect?: (agentId: AgentId) => ReturnType<typeof inspectLightAgent>
-    run(
-      runtime: HiddenRuntime,
-      target: LightTarget,
-      providerLaunch?: SessionProviderLaunchSpec,
-    ): Promise<T>
-  }): Promise<RunHiddenLightTaskResult<T>> {
+  private runLightTask<T>(options: LightTask<T>): Promise<RunHiddenLightTaskResult<T>> {
     return runHiddenLightTask({
       setting: this.deps.settings().lightModel,
       preferredAgentId: options.preferredAgentId,
@@ -28944,56 +28782,6 @@ export class SessionManager {
         )
       },
     })
-  }
-
-  /** Asks the lightweight model's hidden session for a title and applies it, unless another came meanwhile. */
-  private async writeTitle(
-    live: Live,
-    message: UserContent[],
-    language: string | null,
-    startSeq: number,
-  ): Promise<void> {
-    const { agentId } = live.record
-    try {
-      const runtime = await this.deps.agents.ensureReady(agentId)
-      if (this.stopped) return
-      // Only an agent that titles none has Kettu pay for one; keep titleLanguage so an incoming
-      // upstream English title can still be localized into the sending client's UI language.
-      if (runtime.init.capabilities.ownTitles !== null) {
-        live.titlePrompt = null
-        return
-      }
-      const { value: title } = await this.runLightTask({
-        preferredAgentId: agentId,
-        preferredModel: modelOf(live.thread.session.config),
-        preferredProvider: live.record.provider ?? null,
-        inspect: (id) => {
-          const info = inspectLightAgent(this.deps.agents, id)
-          if (info !== null && id === agentId) {
-            return { ...info, runtimeHiddenSessions: runtime.connection.hiddenSessions }
-          }
-          return info
-        },
-        ensureReady: (id) =>
-          id === agentId ? Promise.resolve(runtime) : this.deps.agents.ensureReady(id),
-        run: async (writer, chosen, providerLaunch) => {
-          if (this.stopped) return null
-          return this.askTitle(writer, chosen.model, message, language, providerLaunch)
-        },
-      })
-      if (this.stopped || title === null) return
-      this.applyWrittenTitle(live, title, startSeq)
-    } catch (error) {
-      live.titleFailedAt = this.now()
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : agentId
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      this.deps.diagnostics.log(
-        'warn',
-        `${this.deps.agents.name(failedId)}: could not title session ${live.id}: ${logText(cause)}`,
-      )
-    } finally {
-      live.titleWriting = false
-    }
   }
 
   /** Updates structured workflow step metadata on a step session without overwriting a user-locked title. */
@@ -29039,406 +28827,55 @@ export class SessionManager {
     this.touch(sessionId)
   }
 
-  /** Uses the same title writer for a requirement and falls back to its source session. */
-  async titleTask(
+  /** A title for a requirement, else the title of its source session. */
+  titleTask(
     sessionId: string | null,
     text: string,
     language?: string,
     preferred?: { agentId: AgentId; model?: string | null },
   ): Promise<string | null> {
-    const live = sessionId ? this.live.get(sessionId) : undefined
-    const source = sessionId ? (live?.record ?? this.records.get(sessionId)) : undefined
-    const message: UserContent[] = [{ type: 'text', text }]
-    const firstLine = fallbackTitle(message)
-    function usableTitle(title: string | null): string | null {
-      return listedTitle(listedTitle(title, text), firstLine)
-    }
-    const preferredAgentId =
-      source?.agentId ?? preferred?.agentId ?? this.deps.settings().defaultAgent
-    const preferredModel = source
-      ? live
-        ? (modelOf(live.thread.session.config) ?? source.model ?? null)
-        : (source.model ?? null)
-      : (preferred?.model ?? null)
-    const preferredProvider = source?.provider ?? null
-    if (this.deps.settings().sessionTitles && firstLine && (source || preferredAgentId)) {
-      try {
-        const { value: title } = await this.runLightTask({
-          preferredAgentId,
-          preferredModel,
-          preferredProvider,
-          run: async (writer, chosen, providerLaunch) =>
-            usableTitle(
-              await this.askTitle(writer, chosen.model, message, language ?? null, providerLaunch),
-            ),
-        })
-        if (title) return title
-      } catch (error) {
-        const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-        this.deps.diagnostics.log('warn', `Could not title a task: ${logText(cause)}`)
-      }
-    }
-    return sessionId ? usableTitle(this.title(sessionId) ?? null) : null
+    return this.titles.titleTask(sessionId, text, language, preferred)
   }
 
-  /** Generates a concise dynamic step title suffix (6-14 CJK chars / 2-5 English words) without prefix. */
-  async titleStep(params: {
-    sessionId?: string | null
-    agentId: AgentId
-    model?: string | null
-    stepName: string
-    summary: string
-    language?: string
-  }): Promise<string | null> {
-    if (!this.deps.settings().sessionTitles) return null
-    const summary = params.summary.trim()
-    if (!summary) return null
-    const live = params.sessionId ? this.live.get(params.sessionId) : undefined
-    const source = params.sessionId
-      ? (live?.record ?? this.records.get(params.sessionId))
-      : undefined
-    const preferredAgentId = source?.agentId ?? params.agentId
-    const preferredModel = source
-      ? live
-        ? (modelOf(live.thread.session.config) ?? source.model ?? null)
-        : (source.model ?? null)
-      : (params.model ?? null)
-    const preferredProvider = source?.provider ?? null
-    try {
-      const { value } = await this.runLightTask({
-        preferredAgentId,
-        preferredModel,
-        preferredProvider,
-        run: async (writer, chosen, providerLaunch) => {
-          await mkdir(this.deps.reportsDir, { recursive: true })
-          return writeStepTitle(writer, {
-            dir: this.deps.reportsDir,
-            model: chosen.model,
-            stepName: params.stepName,
-            summary,
-            language: params.language ?? this.hostTitleLanguage(),
-            log: (line) => this.deps.diagnostics.log('warn', line),
-            ...(providerLaunch ? { providerLaunch } : {}),
-          })
-        },
-      })
-      const cleaned =
-        value
-          ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
-          .trim()
-          .slice(0, 60) || null
-      return cleaned
-    } catch (error) {
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      this.deps.diagnostics.log('warn', `Could not title a workflow step: ${logText(cause)}`)
-      return null
-    }
+  /** A short title for a workflow's step, or null when none could be written. */
+  titleStep(params: Parameters<SessionTitles<Live>['titleStep']>[0]): Promise<string | null> {
+    return this.titles.titleStep(params)
   }
 
-  private hostTitleLanguage(): string {
-    return this.deps.settings().locale ?? 'en'
-  }
-
-  private sessionTitleConstraints(): string {
-    return sanitizeSessionTitleConstraints(this.deps.settings().sessionTitleConstraints)
-  }
-
-  private async askTitle(
-    writer: Parameters<typeof writeSessionTitle>[0],
-    model: LightTarget['model'],
-    message: UserContent[],
-    language?: string | null,
-    providerLaunch?: SessionProviderLaunchSpec,
-  ): Promise<string> {
-    await mkdir(this.deps.reportsDir, { recursive: true })
-    const constraints = this.sessionTitleConstraints()
-    return writeSessionTitle(writer, {
-      dir: this.deps.reportsDir,
-      model,
-      message,
-      language: language ?? this.hostTitleLanguage(),
-      ...(constraints ? { constraints } : {}),
-      log: (line) => this.deps.diagnostics.log('warn', line),
-      ...(providerLaunch ? { providerLaunch } : {}),
-    })
-  }
-
-  /** A title a hidden session wrote, under the user's and over the cut first line. */
-  private applyWrittenTitle(live: Live, title: string, startSeq: number): void {
-    if ((this.titleMutationSeq.get(live.id) ?? 0) !== startSeq) return
-    const current = this.live.get(live.id)
-    const record = current?.record ?? this.records.get(live.id)
-    if (!record || record.customTitle !== undefined || record.titleSource !== undefined) return
-    if (record.origin === 'bot_main' && !this.canAutoTitleBotMain(record)) return
-    this.commitWrittenTitle(live, current, record, title)
-  }
-
-  /**
-   * On-demand asynchronous localization for an English upstream title pushed or listed by an
-   * own-titling agent when the target UI language is non-English. Runs at most once per live
-   * session and never overrides user or explicit given titles.
-   */
-  private maybeLocalizeUpstreamTitle(
-    live: Live,
-    upstreamTitle: string,
-    clientLanguage: string | null,
-  ): void {
-    if (this.stopped || live.replaying || live.titleLocalizationAttempted) return
-    const settings = this.deps.settings()
-    if (!settings.sessionTitles) return
-    if (!(settings.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles))
-      return
-    const eligible =
-      live.record.origin === 'user'
-        ? live.record.customTitle === undefined && live.record.titleSource === 'agent'
-        : live.record.origin === 'bot_main' &&
-          this.canAutoTitleBotMain(live.record, { titleSource: 'agent' })
-    if (!eligible) return
-    const runtime = this.deps.agents.runtime(live.record.agentId)
-    if (!runtime || runtime.init.capabilities.ownTitles === null) return
-    const language = clientLanguage ?? this.hostTitleLanguage()
-    if (!shouldLocalizeUpstreamTitle(upstreamTitle, language)) return
-    live.titleLocalizationAttempted = true
-    const startSeq = this.titleMutationSeq.get(live.id) ?? 0
-    void this.localizeUpstreamTitle(live, upstreamTitle, language, startSeq)
-  }
-
-  /** Asks the configured lightweight model to localize an upstream title, keeping it on failure. */
-  private async localizeUpstreamTitle(
-    live: Live,
-    upstreamTitle: string,
-    language: string,
-    startSeq: number,
-  ): Promise<void> {
-    const { agentId } = live.record
-    try {
-      const { value: localized } = await this.runLightTask({
-        preferredAgentId: agentId,
-        preferredModel: modelOf(live.thread.session.config),
-        preferredProvider: live.record.provider ?? null,
-        run: async (writer, chosen, providerLaunch) => {
-          if (this.stopped) return null
-          await mkdir(this.deps.reportsDir, { recursive: true })
-          const constraints = this.sessionTitleConstraints()
-          return localizeSessionTitle(writer, {
-            dir: this.deps.reportsDir,
-            model: chosen.model,
-            title: upstreamTitle,
-            language,
-            ...(constraints ? { constraints } : {}),
-            log: (line) => this.deps.diagnostics.log('warn', line),
-            ...(providerLaunch ? { providerLaunch } : {}),
-          })
-        },
-      })
-      if (this.stopped || localized === null) return
-      const cleaned = titleWithoutAhead(localized).trim()
-      if (!cleaned) return
-      if (cleaned.toLowerCase() === upstreamTitle.trim().toLowerCase()) return
-      if (expectsNonLatinScript(language) && shouldLocalizeUpstreamTitle(cleaned, language)) return
-      this.applyLocalizedTitle(live, cleaned, startSeq)
-    } catch (error) {
-      if (error instanceof HiddenLightTargetError) {
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not localize title of session ${live.id}: ${error.kind}`,
-        )
-        return
-      }
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : agentId
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      this.deps.diagnostics.log(
-        'warn',
-        `${this.deps.agents.name(failedId)}: could not localize title of session ${live.id}: ${logText(cause)}`,
-      )
-    }
-  }
-
-  /** Applies a localized display title over an upstream agent title, under user and given titles. */
-  private applyLocalizedTitle(live: Live, title: string, startSeq: number): void {
-    if ((this.titleMutationSeq.get(live.id) ?? 0) !== startSeq) return
-    const current = this.live.get(live.id)
-    const record = current?.record ?? this.records.get(live.id)
-    if (!record || record.customTitle !== undefined || record.titleSource !== 'agent') return
-    if (
-      record.origin === 'bot_main' &&
-      !this.canAutoTitleBotMain(record, { titleSource: 'agent' })
-    ) {
-      return
-    }
-    this.commitWrittenTitle(live, current, record, title)
-  }
-
-  private bumpTitleMutation(sessionId: string): number {
-    const next = (this.titleMutationSeq.get(sessionId) ?? 0) + 1
-    this.titleMutationSeq.set(sessionId, next)
-    return next
-  }
-
-  /**
-   * Manually regenerates a session's title with the configured lightweight model from its latest
-   * conversation context without inserting any messages into the main thread. Concurrent calls for
-   * the same session share one in-flight run.
-   */
+  /** Writes a session's title anew from its latest conversation. */
   regenerateTitle(
     sessionId: string,
     language?: string,
   ): Promise<{ title: string; agent?: string; fallbackFrom?: string }> {
-    const existing = this.regeneratingTitles.get(sessionId)
-    if (existing) return existing
-    const run = this.runRegenerateTitle(sessionId, language).finally(() => {
-      if (this.regeneratingTitles.get(sessionId) === run) {
-        this.regeneratingTitles.delete(sessionId)
-      }
-    })
-    this.regeneratingTitles.set(sessionId, run)
-    return run
+    return this.titles.regenerateTitle(sessionId, language)
   }
 
-  private async runRegenerateTitle(
-    sessionId: string,
-    language?: string,
-  ): Promise<{ title: string; agent?: string; fallbackFrom?: string }> {
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.recordOf(sessionId)
-    let entries: ThreadEntry[] = []
+  /** The entries a title is written from: the live thread when it holds them all, else the stored. */
+  private titleEntries(
+    record: SessionRecord,
+    live: Live | undefined,
+  ): ThreadEntry[] | Promise<ThreadEntry[]> {
     if (live && this.leftOut(live) === 0) {
       this.flushPatches(live)
-      entries = threadEntries(live.thread)
-    } else if (this.deps.threads && record.acpSessionId) {
-      // The first turns of a window are read from the store, with what it holds written first.
-      if (live) await this.flushed(live)
-      if (typeof this.deps.threads.titleEntries === 'function') {
-        const stored = await this.deps.threads.titleEntries(record.id).catch(() => null)
-        if (stored && this.isCurrent(record, stored.head)) entries = stored.entries
-      } else {
-        const stored = await this.readThread(record)
-        if (stored) entries = stored.entries.map((item) => item.entry)
-      }
+      return threadEntries(live.thread)
     }
-    const fallbackTitle =
-      record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title)
-    const context = titleConversationContext(entries, {
-      title: fallbackTitle,
-      description: record.description,
-    })
-    if (context === '') {
-      throw new HostError('conflict', t('session.title.noContent'))
-    }
-    const sessionModel = live
-      ? (modelOf(live.thread.session.config) ?? record.model ?? null)
-      : (record.model ?? null)
-    const startSeq = this.titleMutationSeq.get(sessionId) ?? 0
-    let rawTitle: string
-    let usedAgentId: AgentId
-    let fallback: PinnedLightFallback | null
-    try {
-      const result = await this.runLightTask({
-        preferredAgentId: record.agentId,
-        preferredModel: sessionModel,
-        preferredProvider: record.provider ?? null,
-        run: async (writer, chosen, providerLaunch) => {
-          if (this.stopped) throw new HostError('agent_error', t('session.title.noAgent'))
-          await mkdir(this.deps.reportsDir, { recursive: true })
-          const constraints = this.sessionTitleConstraints()
-          return regenerateSessionTitle(writer, {
-            dir: this.deps.reportsDir,
-            model: chosen.model,
-            context,
-            language: language ?? this.hostTitleLanguage(),
-            ...(constraints ? { constraints } : {}),
-            log: (line) => this.deps.diagnostics.log('warn', line),
-            ...(providerLaunch ? { providerLaunch } : {}),
-          })
-        },
-      })
-      rawTitle = result.value
-      usedAgentId = result.target.agentId
-      fallback = result.fallback
-    } catch (error) {
-      if (error instanceof HostError) throw error
-      if (error instanceof HiddenLightTargetError) {
-        throw new HostError(
-          'agent_error',
-          formatHiddenLightTargetError(error, SESSION_TITLE_ERROR_KEYS, (id) =>
-            this.deps.agents.name(id),
-          ),
-        )
-      }
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      const agent = failedId ? this.deps.agents.name(failedId) : ''
-      const reason = cause instanceof Error ? cause.message : String(cause)
-      this.deps.diagnostics.log(
-        'warn',
-        `${agent}: could not regenerate title of session ${sessionId}: ${logText(cause)}`,
-      )
-      throw new HostError('agent_error', t('session.title.failed', { agent, reason }))
-    }
-    const agent = this.deps.agents.name(usedAgentId)
-    const cleaned = titleWithoutAhead(rawTitle).trim()
-    if (!cleaned) {
-      const reason = t('light.noTitle')
-      this.deps.diagnostics.log(
-        'warn',
-        `${agent}: could not regenerate title of session ${sessionId}: its reply held no title`,
-      )
-      throw new HostError('agent_error', t('session.title.failed', { agent, reason }))
-    }
-    const currentLive = this.live.get(sessionId)
-    const currentRecord = currentLive?.record ?? this.records.get(sessionId)
-    if (!currentRecord) throw notFound(t('session.notFound'))
-    // Preserve an explicit rename that happened after regeneration started instead of overwriting it.
-    if ((this.titleMutationSeq.get(sessionId) ?? 0) !== startSeq) {
-      return { title: this.title(sessionId) ?? cleaned }
-    }
-    this.bumpTitleMutation(sessionId)
-    delete currentRecord.customTitle
-    currentRecord.titleSource = 'written'
-    if (currentLive) {
-      currentLive.titlePrompt = null
-      currentLive.titleLanguage = null
-      currentLive.titleLocalizationAttempted = true
-      this.update(currentLive, { title: cleaned })
-      this.persist(currentLive)
-      this.touch(sessionId)
-    } else {
-      currentRecord.title = cleaned
-      this.saveRecord(sessionId)
-    }
-    return {
-      title: cleaned,
-      ...(fallback
-        ? {
-            agent,
-            fallbackFrom: formatLightFallbackFrom(fallback, usedAgentId, (id) =>
-              this.deps.agents.name(id),
-            ),
-          }
-        : {}),
-    }
+    if (!this.deps.threads || !record.acpSessionId) return []
+    return this.storedTitleEntries(this.deps.threads, record, live)
   }
 
-  private commitWrittenTitle(
-    live: Live,
-    current: Live | undefined,
+  private async storedTitleEntries(
+    threads: ThreadStore,
     record: SessionRecord,
-    title: string,
-  ): void {
-    record.titleSource = 'written'
-    if (current) {
-      current.titlePrompt = null
-      current.titleLanguage = null
-      this.update(current, { title })
-      this.persist(current)
-      this.touch(current.id)
-    } else {
-      record.title = title
-      this.saveRecord(live.id)
+    live: Live | undefined,
+  ): Promise<ThreadEntry[]> {
+    // The first turns of a window are read from the store, with what it holds written first.
+    if (live) await this.flushed(live)
+    if (typeof threads.titleEntries === 'function') {
+      const stored = await threads.titleEntries(record.id).catch(() => null)
+      return stored && this.isCurrent(record, stored.head) ? stored.entries : []
     }
-    if (record.origin === 'bot_main') {
-      this.notifyBotChatTitle(live.id, title, 'auto')
-    }
+    const stored = await this.readThread(record)
+    return stored ? stored.entries.map((item) => item.entry) : []
   }
 
   /**
@@ -32792,10 +32229,10 @@ export class SessionManager {
     this.suggestNext(live, turn, stopReason)
     this.followAgentTurn(live)
     // An agent that lists its titles sends none in the thread: the turn's end reads the session's.
-    this.maybeReadListedTitle(live, this.userMessages(live) === 1)
+    this.titles.maybeReadListedTitle(live, this.userMessages(live) === 1)
     if (live.record.origin === 'bot_main' && stopReason !== 'cancelled') {
       // Bot 个人对话延后到首轮结束再触发自动起名，避免与首轮内派发任务改名竞态或白耗额度。
-      this.maybeWriteTitle(live)
+      this.titles.maybeWriteTitle(live)
     }
     this.checkpoint(live)
     this.refreshContext(live, 0, true)
@@ -32858,61 +32295,6 @@ export class SessionManager {
       if (live.thread.byId[id]?.kind === 'user') count++
     }
     return count
-  }
-
-  /** Reads the title an agent lists for the session, unless it has a title of its own already. */
-  private maybeReadListedTitle(live: Live, afterFirstTurn: boolean): void {
-    if (this.stopped || this.live.get(live.id) !== live || live.record.titleSource !== undefined)
-      return
-    if (live.record.origin === 'bot_main' && !this.canAutoTitleBotMain(live.record)) return
-    const runtime = this.deps.agents.runtime(live.record.agentId)
-    if (!runtime || runtime.init.capabilities.ownTitles !== 'listed') return
-    if (!runtime.init.capabilities.listSessions) return
-    void this.readListedTitle(live, afterFirstTurn)
-  }
-
-  private async readListedTitle(live: Live, retry: boolean): Promise<void> {
-    const { agentId, acpSessionId } = live.record
-    const projectPath = workDir(live.record)
-    const connection = live.connection
-    if (!connection) return
-    let title: string | null
-    try {
-      const listed = await connection.listSessions(projectPath, null)
-      const rawListed =
-        listed.sessions.find((item) => item.sessionId === acpSessionId)?.title ?? null
-      title = isIgnoredCodexTitle(agentId, rawListed)
-        ? null
-        : listedTitle(rawListed, firstUserMessage(live.thread))
-    } catch (error) {
-      this.deps.diagnostics.log(
-        'warn',
-        `${this.deps.agents.name(agentId)}: could not read the title of session ${live.id}: ${(error as Error).message}`,
-      )
-      return
-    }
-    if (this.stopped || this.live.get(live.id) !== live || live.record.titleSource !== undefined)
-      return
-    if (live.record.origin === 'bot_main' && !this.canAutoTitleBotMain(live.record)) return
-    if (title !== null) {
-      live.record.titleSource = 'agent'
-      live.titlePrompt = null
-      this.update(live, { title })
-      this.persist(live)
-      this.touch(live.id)
-      if (live.record.origin === 'bot_main') {
-        this.notifyBotChatTitle(live.id, title, 'auto')
-      }
-      this.maybeLocalizeUpstreamTitle(live, title, live.titleLanguage)
-      return
-    }
-    if (!retry) return
-    // OpenCode may still be writing it: one more read, while the session stays live.
-    live.listedTitleTimer = setTimeout(() => {
-      live.listedTitleTimer = null
-      this.maybeReadListedTitle(live, false)
-    }, this.timings.listedTitleRetryMs)
-    live.listedTitleTimer.unref?.()
   }
 
   /**
@@ -39037,37 +38419,7 @@ export class SessionManager {
 
   /** A title of the user's own, kept in the index only, since ACP has no rename. */
   rename(sessionId: string, title: string | null): void {
-    const record = this.recordOf(sessionId)
-    this.bumpTitleMutation(sessionId)
-    const value = title?.trim().replace(/\s+/g, ' ') || null
-    if (value === null) delete record.customTitle
-    else record.customTitle = value
-    if (record.origin === 'task' && record.task) {
-      record.task = {
-        ...record.task,
-        generatedTitle: value,
-        ...(value !== null ? { titleLocked: true } : {}),
-      }
-      if (value === null) delete record.task.titleLocked
-    }
-    const stored = this.records.get(sessionId)
-    if (stored && stored !== record) {
-      if (value === null) delete stored.customTitle
-      else stored.customTitle = value
-      if (record.origin === 'task' && record.task) {
-        stored.task = { ...record.task }
-      }
-    }
-    const live = this.live.get(sessionId)
-    if (live && value !== null) {
-      live.titlePrompt = null
-      live.titleLanguage = null
-    }
-    if (this.records.has(sessionId)) this.saveIndex(sessionId)
-    this.touch(sessionId)
-    if (record.origin === 'task' && record.task) {
-      this.deps.task?.current?.stepRenamed?.(sessionId, value)
-    }
+    this.titles.rename(sessionId, title)
   }
 
   private canProjectPin(
@@ -39817,35 +39169,9 @@ export class SessionManager {
     )
   }
 
-  /**
-   * Sets an agent-given title, which stays over generated ones. For another session, a user's
-   * `customTitle` still wins; when a session renames itself (`ownSession: true`), it updates
-   * `customTitle` directly and flushes the index so the rename persists immediately and cannot be
-   * clobbered by in-flight or late title updates.
-   */
+  /** A title an agent gives a session, its own or another. */
   renameByAgent(sessionId: string, title: string, options?: { ownSession?: boolean }): void {
-    const value = title.trim().replace(/\s+/g, ' ')
-    if (!value) return
-    if (options?.ownSession) {
-      this.rename(sessionId, value)
-      if (this.records.has(sessionId)) this.writeIndexNow()
-      return
-    }
-    const record = this.recordOf(sessionId)
-    if (record.customTitle !== undefined) return
-    this.bumpTitleMutation(sessionId)
-    record.titleSource = 'given'
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.titlePrompt = null
-      live.titleLanguage = null
-      this.update(live, { title: value })
-      this.persist(live)
-      this.touch(sessionId)
-      return
-    }
-    record.title = value
-    this.saveRecord(sessionId)
+    this.titles.renameByAgent(sessionId, title, options)
   }
 
   /** Archives the session when its running turn ends, however it ends; at once when none runs. */
@@ -43746,8 +43072,7 @@ export class SessionManager {
     this.cleanIdleReleased.delete(sessionId)
     this.configQueues.delete(sessionId)
     this.pullRequestsTold.delete(sessionId)
-    this.regeneratingTitles.delete(sessionId)
-    this.titleMutationSeq.delete(sessionId)
+    this.titles.forget(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
@@ -45162,10 +44487,7 @@ export class SessionManager {
         clearTimeout(live.contextTimer)
         live.contextTimer = null
       }
-      if (live.listedTitleTimer) {
-        clearTimeout(live.listedTitleTimer)
-        live.listedTitleTimer = null
-      }
+      this.titles.cancelListedRead(live)
       if (live.interSessionTimer) {
         clearTimeout(live.interSessionTimer)
         live.interSessionTimer = null
@@ -45883,12 +45205,6 @@ function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null): Token
   let sum: TokenTotals | null = null
   for (const { tokens } of models) sum = addTokenTotals(sum, { ...tokens, thought: null })
   return { ...sum!, thought: usage?.thought ?? null }
-}
-
-/** The session's model option, for an agent that names no model per turn. */
-function modelOf(config: readonly ConfigOption[]): string | null {
-  const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
-  return typeof option?.value === 'string' ? option.value : null
 }
 
 /** Returns confirmed token usage for `turnStartUsed`, omitting pending post-compaction zeroes. */

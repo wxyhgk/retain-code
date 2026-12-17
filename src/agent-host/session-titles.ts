@@ -4,6 +4,7 @@
 
 import { normalizeSessionTitleConstraints } from '@shared/settings'
 import {
+  stripLegacyBotContext,
   stripLegacyBotContextFromContent,
   type ThreadEntry,
   type UserContent,
@@ -548,4 +549,25 @@ export function listedTitle(title: string | null, firstMessage: string | null): 
   if (repeatsFirstMessage(value, firstMessage)) return null
   if (isPreambleSummaryTitle(value, firstMessage)) return null
   return value
+}
+
+const TITLE_LENGTH = 60
+
+/** The first line of the first text, cut to 60 characters: the title until the agent sends one. */
+export function fallbackTitle(content: readonly UserContent[]): string | null {
+  for (const item of content) {
+    if (item.type !== 'text') continue
+    const line = stripLegacyBotContext(item.text).trim().split('\n')[0]?.trim() ?? ''
+    if (line === '') continue
+    const chars = Array.from(line)
+    return chars.length > TITLE_LENGTH ? chars.slice(0, TITLE_LENGTH).join('').trimEnd() : line
+  }
+  return null
+}
+
+/** Strips any leading Kettu preamble tag from a stored or agent-supplied session title. */
+export function sanitizedTitle(title: string | null): string | null {
+  if (title === null) return null
+  const cleaned = titleWithoutAhead(title)
+  return cleaned === '' ? null : cleaned
 }
