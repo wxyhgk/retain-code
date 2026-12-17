@@ -1,4 +1,5 @@
-// Cards for SSH access, commands and rollouts.
+// Cards for Managed SSH: access to servers, commands to run, and going on after a canary. Each waits
+// here under its session and entry until it is answered, its time is up or its session ends.
 
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
@@ -15,6 +16,7 @@ import type {
   SshRolloutAnswer,
 } from '../ssh/tools'
 import type { SessionManagerDeps } from './deps'
+import type { Live } from './live'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 
@@ -32,7 +34,7 @@ export class SessionSshCards {
     private readonly parts: Pick<SessionParts, 'activity' | 'permissions'>,
   ) {}
 
-  sshWaitKey(sessionId: string, entryId: string): string {
+  private sshWaitKey(sessionId: string, entryId: string): string {
     return `${sessionId}:${entryId}`
   }
 
@@ -374,7 +376,7 @@ export class SessionSshCards {
     this.core.touch(live.id)
   }
 
-  settleSshAccessWait(sessionId: string, entryId: string, answer: SshAccessAnswer): void {
+  private settleSshAccessWait(sessionId: string, entryId: string, answer: SshAccessAnswer): void {
     const waitKey = this.sshWaitKey(sessionId, entryId)
     const resolve = this.sshAccessWaits.get(waitKey)
     this.sshAccessWaits.delete(waitKey)
@@ -397,7 +399,7 @@ export class SessionSshCards {
     resolve?.(answer)
   }
 
-  settleSshExecWait(sessionId: string, entryId: string, answer: SshExecAnswer): void {
+  private settleSshExecWait(sessionId: string, entryId: string, answer: SshExecAnswer): void {
     const waitKey = this.sshWaitKey(sessionId, entryId)
     const resolve = this.sshExecWaits.get(waitKey)
     this.sshExecWaits.delete(waitKey)
@@ -428,7 +430,7 @@ export class SessionSshCards {
     resolve?.(answer)
   }
 
-  settleSshRolloutWait(sessionId: string, entryId: string, answer: SshRolloutAnswer): void {
+  private settleSshRolloutWait(sessionId: string, entryId: string, answer: SshRolloutAnswer): void {
     const waitKey = this.sshWaitKey(sessionId, entryId)
     const resolve = this.sshRolloutWaits.get(waitKey)
     this.sshRolloutWaits.delete(waitKey)
@@ -457,5 +459,68 @@ export class SessionSshCards {
       this.parts.activity.updateBadge()
     }
     resolve?.(answer)
+  }
+
+  /**
+   * Ends this part's card behind `requestId` with its turn or its session; false for a card of
+   * another part. Managed SSH approval cards wait their own window past a normal turn end so the
+   * user can still approve or deny if the agent ended its turn without retrying a `pending` wait.
+   * Closing, stopping, or detaching the session (`keepNonBlocking === false`) settles them.
+   */
+  endCard(live: Live, requestId: string, entryId: string, keepNonBlocking: boolean): boolean {
+    if (requestId.startsWith('ssh-access:')) {
+      const entry = live.thread.byId[entryId]
+      const expired =
+        entry?.kind === 'ssh_access' &&
+        entry.expiresAt !== null &&
+        this.core.now() >= entry.expiresAt
+      if (
+        keepNonBlocking &&
+        this.sshAccessWaits.has(this.sshWaitKey(live.id, entryId)) &&
+        !expired
+      ) {
+        live.lateCards.add(entryId)
+      } else {
+        this.settleSshAccessWait(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
+      }
+      return true
+    }
+    if (requestId.startsWith('ssh-exec:')) {
+      const entry = live.thread.byId[entryId]
+      const expired =
+        entry?.kind === 'ssh_exec' && entry.expiresAt !== null && this.core.now() >= entry.expiresAt
+      if (keepNonBlocking && this.sshExecWaits.has(this.sshWaitKey(live.id, entryId)) && !expired) {
+        live.lateCards.add(entryId)
+      } else {
+        this.settleSshExecWait(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
+      }
+      return true
+    }
+    if (requestId.startsWith('ssh-rollout:')) {
+      const entry = live.thread.byId[entryId]
+      const expired =
+        entry?.kind === 'ssh_exec' && entry.expiresAt !== null && this.core.now() >= entry.expiresAt
+      if (
+        keepNonBlocking &&
+        this.sshRolloutWaits.has(this.sshWaitKey(live.id, entryId)) &&
+        !expired
+      ) {
+        live.lateCards.add(entryId)
+      } else {
+        this.settleSshRolloutWait(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
+      }
+      return true
+    }
+    return false
+  }
+
+  /** Answers every waiting call as ended, as the host stops. */
+  shutdown(): void {
+    for (const resolve of this.sshAccessWaits.values()) resolve({ decision: 'ended' })
+    this.sshAccessWaits.clear()
+    for (const resolve of this.sshExecWaits.values()) resolve({ decision: 'ended' })
+    this.sshExecWaits.clear()
+    for (const resolve of this.sshRolloutWaits.values()) resolve({ decision: 'ended' })
+    this.sshRolloutWaits.clear()
   }
 }

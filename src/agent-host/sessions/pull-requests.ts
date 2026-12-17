@@ -1,4 +1,5 @@
-// Commits and pull requests that git work in a session leads to.
+// Commits and pull requests that git work in a session leads to: shown in its thread, kept on its
+// record, and told to plugins when one is opened or its state or checks change.
 
 import { GITHUB_PULL_REQUEST_URL } from '@shared/git'
 import { gitPatch } from '../artifacts/entries'
@@ -11,13 +12,18 @@ import type { SessionParts } from './parts'
 
 export class SessionPullRequests {
   /** Each session's pull requests as plugins were last told of them, by url: state and checks. */
-  readonly pullRequestsTold = new Map<string, Map<string, string>>()
+  private readonly pullRequestsTold = new Map<string, Map<string, string>>()
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'git' | 'plugins'>,
     private readonly core: SessionCore,
     private readonly parts: Pick<SessionParts, 'summaries'>,
   ) {}
+
+  /** Drops what is kept for a session that was deleted. */
+  forget(sessionId: string): void {
+    this.pullRequestsTold.delete(sessionId)
+  }
 
   gitEvents(sessionId: string, drafts: readonly GitEventDraft[]): void {
     const live = this.core.live.get(sessionId)

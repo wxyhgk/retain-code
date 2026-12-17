@@ -808,7 +808,7 @@ export class SessionRemoval {
     this.parts.release.idleReleased.delete(sessionId)
     this.parts.release.cleanIdleReleased.delete(sessionId)
     this.parts.config.configQueues.delete(sessionId)
-    this.parts.pullRequests.pullRequestsTold.delete(sessionId)
+    this.parts.pullRequests.forget(sessionId)
     this.parts.titles.forget(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)

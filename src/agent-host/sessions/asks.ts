@@ -1,5 +1,7 @@
-// Cards that ask the user to allow a change a tool wants: a site, a device, a setting, an
-// extension, a routine or a Bot.
+// Cards that ask the user to allow a change a tool wants: a site, a device, a terminal or browser
+// tab, a Marketplace publish, a setting, a Routine, an MCP server, an extension or a Bot. Each card
+// is an entry in the thread and a wait here, which the user's answer, its time or the end of the
+// turn settles; the first answer counts.
 
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import type { BotChangeAction } from '@shared/bots'
@@ -41,7 +43,7 @@ import type { MarketAnswer, MarketAsk } from '../marketplace/publish-tools'
 import type { RoutineAnswer, RoutineAsk } from '../routines/tools'
 import type { SettingsAnswer, SettingsAsk } from '../settings/tools'
 import type { SessionManagerDeps } from './deps'
-import type { OriginTarget } from './live'
+import type { Live, OriginTarget } from './live'
 import { ANSWERS_KEPT } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
@@ -80,7 +82,7 @@ interface OriginRequest {
 
 export class SessionAsks {
   /** Each waiting new origin's session and entry, by `originKey`. */
-  readonly originRequests = new Map<string, OriginRequest>()
+  private readonly originRequests = new Map<string, OriginRequest>()
   /** Each device card's answer, by its entry id, which the waiting tool call takes. */
   private readonly deviceWaits = new Map<string, (answer: DeviceAccessAnswer) => void>()
   private readonly surfaceWaits = new Map<string, (answer: SurfaceAccessAnswer) => void>()
@@ -97,7 +99,7 @@ export class SessionAsks {
   /** Extension install/switch cards that wait for the user, by entry id. */
   private readonly extensionWaits = new Map<string, (answer: ExtensionAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
-  readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
+  private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'events' | 'routine'>,
@@ -184,6 +186,16 @@ export class SessionAsks {
     this.parts.permissions.stopWaiting(live)
     this.core.touch(live.id)
     this.parts.activity.updateBadge()
+  }
+
+  /** A desktop app's page asked its origins; with its port gone no answer can come. */
+  portClosed(portId: string): void {
+    const prefix = `${portId}:`
+    for (const key of [...this.originRequests.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.browserOriginSettled(Number(key.slice(prefix.length)), 'timeout', portId)
+      }
+    }
   }
 
   /**
@@ -351,7 +363,7 @@ export class SessionAsks {
     this.parts.computer.controlNote(sessionId, surface, { event: 'used', name })
   }
 
-  settleSurfaceAccess(
+  private settleSurfaceAccess(
     sessionId: string,
     entryId: string,
     decision: SurfaceAccessAnswer,
@@ -416,7 +428,7 @@ export class SessionAsks {
     if (patches.length > 0) this.core.emit(live, patches)
   }
 
-  settleDeviceAccess(
+  private settleDeviceAccess(
     sessionId: string,
     entryId: string,
     decision: DeviceAccessAnswer,
@@ -549,7 +561,7 @@ export class SessionAsks {
     this.core.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
   }
 
-  settleMarket(
+  private settleMarket(
     sessionId: string,
     entryId: string,
     answer: MarketAnswer,
@@ -822,7 +834,12 @@ export class SessionAsks {
     return entry.restore
   }
 
-  settleMcp(sessionId: string, entryId: string, answer: McpAnswer, device?: FromDevice): void {
+  private settleMcp(
+    sessionId: string,
+    entryId: string,
+    answer: McpAnswer,
+    device?: FromDevice,
+  ): void {
     const resolve = this.mcpWaits.get(entryId)
     this.mcpWaits.delete(entryId)
     const live = this.core.live.get(sessionId)
@@ -996,7 +1013,7 @@ export class SessionAsks {
     return entry.restore
   }
 
-  settleExtension(
+  private settleExtension(
     sessionId: string,
     entryId: string,
     answer: ExtensionAnswer,
@@ -1050,7 +1067,7 @@ export class SessionAsks {
     return entry.items
   }
 
-  settleSettings(
+  private settleSettings(
     sessionId: string,
     entryId: string,
     answer: SettingsAnswer,
@@ -1179,7 +1196,7 @@ export class SessionAsks {
     this.core.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
   }
 
-  settleRoutine(
+  private settleRoutine(
     sessionId: string,
     entryId: string,
     answer: RoutineAnswer,
@@ -1317,7 +1334,12 @@ export class SessionAsks {
     this.core.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
   }
 
-  settleBot(sessionId: string, entryId: string, answer: BotAnswer, device?: FromDevice): void {
+  private settleBot(
+    sessionId: string,
+    entryId: string,
+    answer: BotAnswer,
+    device?: FromDevice,
+  ): void {
     const resolve = this.botWaits.get(entryId)
     this.botWaits.delete(entryId)
     const live = this.core.live.get(sessionId)
@@ -1372,5 +1394,67 @@ export class SessionAsks {
     if (!waiting) throw notFound(t('session.waiting.origin.gone'))
     waiting.answer = { decision, device: device ?? null }
     return { owner: waiting.owner, requestId: waiting.requestId }
+  }
+
+  /**
+   * Ends a card of this part with its turn or its session. `keepNonBlocking` says only the turn
+   * ended, which a publish or Bot card may outlive. One without a prefix of its own is a new
+   * origin's, so this comes after the other parts' cards.
+   */
+  endCard(live: Live, requestId: string, entryId: string, keepNonBlocking: boolean): void {
+    if (requestId.startsWith('device:')) {
+      this.settleDeviceAccess(live.id, entryId, 'timeout')
+      return
+    }
+    if (requestId.startsWith('surface:')) {
+      this.settleSurfaceAccess(live.id, entryId, 'timeout')
+      return
+    }
+    // A publish card waits its own time past the turn; put off when the session closes, it is
+    // kept as a draft, as by Not now.
+    if (requestId.startsWith('market:')) {
+      if (keepNonBlocking) live.lateCards.add(entryId)
+      else this.settleMarket(live.id, entryId, { decision: 'ended' })
+      return
+    }
+    // A settings card ends with its turn, changing nothing.
+    if (requestId.startsWith('settings:')) {
+      this.settleSettings(live.id, entryId, { decision: 'ended' })
+      return
+    }
+    // So does a Routine card.
+    if (requestId.startsWith('routine:')) {
+      this.settleRoutine(live.id, entryId, { decision: 'ended' })
+      return
+    }
+    // And an MCP library card.
+    if (requestId.startsWith('mcp:')) {
+      this.settleMcp(live.id, entryId, { decision: 'ended' })
+      return
+    }
+    // And an extension install/switch card.
+    if (requestId.startsWith('extension:')) {
+      this.settleExtension(live.id, entryId, { decision: 'ended' })
+      return
+    }
+    // A Bot confirmation card waits its own time past the turn; closing or stopping the
+    // session settles it as ended.
+    if (requestId.startsWith('bot:')) {
+      const entry = live.thread.byId[entryId]
+      const expired = entry?.kind === 'bot_change' && this.core.now() >= entry.expiresAt
+      if (keepNonBlocking && this.botWaits.has(entryId) && !expired) {
+        live.lateCards.add(entryId)
+      } else {
+        this.settleBot(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
+      }
+      return
+    }
+    // A new origin still waiting dies with the session's page: its card says it went unanswered.
+    live.origins.delete(requestId)
+    this.originRequests.delete(requestId)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind === 'browser_origin' && entry.decision === null) {
+      this.core.emit(live, [{ op: 'entry.update', id: entryId, changes: { decision: 'timeout' } }])
+    }
   }
 }

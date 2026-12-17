@@ -1,4 +1,5 @@
-// Cards a tool leaves in a thread: report drafts, memory, published tasks and generated forms.
+// Cards a tool leaves in a thread: report drafts, memory, published tasks and generated forms. Of
+// these only a form can hold up its tool's call, until it is sent, dismissed or ended.
 
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import {
@@ -605,7 +606,12 @@ export class SessionCards {
     })
   }
 
-  settleGenUi(sessionId: string, entryId: string, answer: GenUiAnswer, device?: FromDevice): void {
+  private settleGenUi(
+    sessionId: string,
+    entryId: string,
+    answer: GenUiAnswer,
+    device?: FromDevice,
+  ): void {
     const resolve = this.genuiWaits.get(entryId)
     this.genuiWaits.delete(entryId)
     const live = this.core.live.get(sessionId)
@@ -659,5 +665,15 @@ export class SessionCards {
     }
     if (settled && options?.notify !== false) this.core.persist(live)
     return settled
+  }
+
+  /**
+   * Ends an unanswered blocking GenUI card with its turn or its session; false for a card of
+   * another part.
+   */
+  endCard(live: Live, requestId: string, entryId: string): boolean {
+    if (!requestId.startsWith('genui:')) return false
+    this.settleGenUi(live.id, entryId, { kind: 'ended' })
+    return true
   }
 }

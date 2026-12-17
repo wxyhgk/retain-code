@@ -1,4 +1,5 @@
-// A work session of a Bot copied into an ordinary session of the user's.
+// A work session of a Bot copied into an ordinary session of the user's: by the agent's own fork
+// where it has one, else with the conversation carried over as text. The original stays the Bot's.
 
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'

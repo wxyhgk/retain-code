@@ -1,4 +1,5 @@
-// The entries a Bot's work adds to its chat: handoffs, notices, receipts and requests.
+// The entries a Bot's work adds to its chat: handoffs, notices, receipts, channel replies and
+// requests, and how the work reports its delivery and is answered from the chat.
 
 import type {
   BotWorkDeliveryAnswer,

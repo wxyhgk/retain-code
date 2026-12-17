@@ -1,4 +1,5 @@
-// The chats and work sessions of Bots: created, levelled, rebound and deleted.
+// The chats and work sessions of Bots: created, given the level their Bot may work at, rebound to
+// another home and deleted. What a Bot's session is, and what the user may do in it, is asked here.
 
 import type { SessionSummary } from '@shared/agent-host'
 import { ANTIGRAVITY_FULL_ACCESS, isFullAccessMode } from '@shared/agents'

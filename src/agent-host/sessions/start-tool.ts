@@ -1,4 +1,5 @@
-// Sessions started by a tool, a plugin or a Bot, and the work delegated to them.
+// Sessions started by a tool, a plugin or a Bot, and the work delegated to them, each held to the
+// mode its starter may give. A Bot's turn runs in its narrower mode, put back when it ends.
 
 import type {
   AgentStatus,

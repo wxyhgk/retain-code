@@ -1,4 +1,5 @@
-// Sessions that an agent's own tools made, listed and imported.
+// Sessions that an agent's own tools made, listed and imported. Only one the agent lists can be
+// imported; the title, time and folder it was last listed with are remembered for that.
 
 import type { ImportableSession, SessionSummary } from '@shared/agent-host'
 import { harnessOf, type AgentId, type PromptCache } from '@shared/thread'

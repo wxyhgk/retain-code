@@ -1,4 +1,5 @@
-// Questions a session puts to the user's inbox, and the answers delivered back.
+// Questions a session puts to the user: decision cards, whose answer goes out after a moment in
+// which it can be undone, and the cards of the inbox with the answers delivered back.
 
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import {
@@ -45,7 +46,7 @@ import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 
 export class SessionDecisions {
-  readonly decisionWaits = new Map<string, (outcome: DecisionWaitOutcome) => void>()
+  private readonly decisionWaits = new Map<string, (outcome: DecisionWaitOutcome) => void>()
   private readonly decisionDispatches = new Map<
     string,
     {
@@ -819,7 +820,11 @@ export class SessionDecisions {
     })
   }
 
-  settleDecisionWait(sessionId: string, entryId: string, outcome: DecisionWaitOutcome): void {
+  private settleDecisionWait(
+    sessionId: string,
+    entryId: string,
+    outcome: DecisionWaitOutcome,
+  ): void {
     const resolve = this.decisionWaits.get(entryId)
     this.decisionWaits.delete(entryId)
     const live = this.core.live.get(sessionId)
@@ -956,5 +961,19 @@ export class SessionDecisions {
       if (entry?.kind === 'decision' && !entry.blocking) nonBlockingDecisions++
     }
     return Math.max(0, this.parts.botAccess.waitingCountOf(live, now) - nonBlockingDecisions)
+  }
+
+  /**
+   * Stopping or ending a turn cancels only blocking decisions; non-blocking decisions stay
+   * waiting until answered, withdrawn by the agent, or the session is archived/deleted. False for
+   * a card of another part.
+   */
+  endCard(live: Live, requestId: string, entryId: string): boolean {
+    if (!requestId.startsWith('decision:')) return false
+    const entry = live.thread.byId[entryId]
+    const isBlocking =
+      this.decisionWaits.has(entryId) || (entry?.kind === 'decision' && entry.blocking)
+    if (isBlocking) this.settleDecisionWait(live.id, entryId, { kind: 'ended' })
+    return true
   }
 }

@@ -1,4 +1,6 @@
-// Cards that ask whether a Bot may reach a target or an SSH host, and who waits for the answer.
+// Cards that ask whether a Bot may reach a target or an SSH host, and who waits for the answer. A
+// target card whose wait is gone, after a restart say, is settled wherever it turns up. All that
+// waits for the user in a session is counted here too, since such a card does not count.
 
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { minGrantLevel } from '@shared/bot-grants'
@@ -66,7 +68,7 @@ export class SessionBotAccess {
   }
 
   /** 判断某条 `bot_target_access` 卡片是否仍有活跃等待者且尚未超过超时时间。 */
-  isActiveBotTargetWait(live: Live, entryId: string, now = this.core.now()): boolean {
+  private isActiveBotTargetWait(live: Live, entryId: string, now = this.core.now()): boolean {
     const wait = this.botTargetWaits.get(this.botTargetWaitKey(live.id, entryId))
     if (!wait) return false
     const entry = live.thread.byId[entryId]
@@ -152,12 +154,10 @@ export class SessionBotAccess {
   directWaitingCountOf(live: Live, now = this.core.now()): number {
     let mirrored = 0
     for (const requestId of live.apps.keys()) {
-      const req = this.parts.computer.appRequests.get(requestId)
-      if (req && req.sessionId === live.id && req.mirrored) mirrored++
+      if (this.parts.computer.isAppMirrored(live.id, requestId)) mirrored++
     }
     for (const requestId of live.setups.keys()) {
-      const req = this.parts.computer.setupRequests.get(requestId)
-      if (req && req.sessionId === live.id && req.mirrored) mirrored++
+      if (this.parts.computer.isSetupMirrored(live.id, requestId)) mirrored++
     }
     return Math.max(0, this.waitingCountOf(live, now) - live.permissions.size - mirrored)
   }
@@ -179,14 +179,12 @@ export class SessionBotAccess {
   directWaitingIdsOf(live: Live, now = this.core.now()): string[] {
     const directApps: string[] = []
     for (const [requestId, entryId] of live.apps) {
-      const req = this.parts.computer.appRequests.get(requestId)
-      if (req && req.sessionId === live.id && req.mirrored) continue
+      if (this.parts.computer.isAppMirrored(live.id, requestId)) continue
       directApps.push(entryId)
     }
     const directSetups: string[] = []
     for (const [requestId, entryId] of live.setups) {
-      const req = this.parts.computer.setupRequests.get(requestId)
-      if (req && req.sessionId === live.id && req.mirrored) continue
+      if (this.parts.computer.isSetupMirrored(live.id, requestId)) continue
       directSetups.push(entryId)
     }
     return [
@@ -603,7 +601,7 @@ export class SessionBotAccess {
     return this.waitingCountOf(live) - live.workRequests.size > 0
   }
 
-  settleBotTargetAccess(
+  private settleBotTargetAccess(
     sessionId: string,
     entryId: string,
     answer: BotTargetAccessAnswer,
@@ -726,7 +724,7 @@ export class SessionBotAccess {
     this.settleBotSshAccess(sessionId, entryId, { decision, level: allowed }, device)
   }
 
-  settleBotSshAccess(
+  private settleBotSshAccess(
     sessionId: string,
     entryId: string,
     outcome: BotSshAccessOutcome,
@@ -753,5 +751,48 @@ export class SessionBotAccess {
       this.parts.activity.updateBadge()
     }
     resolve?.({ ...outcome, ...(device ? { device } : {}) })
+  }
+
+  /**
+   * Ends this part's card behind `requestId` with its turn or its session; false for a card of
+   * another part. `keepNonBlocking` says only the turn ended, which its cards may outlive.
+   */
+  endCard(live: Live, requestId: string, entryId: string, keepNonBlocking: boolean): boolean {
+    // A Bot target authorization card waits its own time past the turn; closing or stopping the
+    // session settles it as ended without granting access.
+    if (requestId.startsWith('bot-target:')) {
+      if (keepNonBlocking && this.isActiveBotTargetWait(live, entryId)) {
+        live.lateCards.add(entryId)
+      } else {
+        const entry = live.thread.byId[entryId]
+        const decision: 'ended' | 'expired' =
+          entry?.kind === 'bot_target_access' && this.core.now() >= entry.expiresAt
+            ? 'expired'
+            : 'ended'
+        this.settleBotTargetAccess(live.id, entryId, { decision })
+      }
+      return true
+    }
+    if (requestId.startsWith('bot-ssh:')) {
+      if (keepNonBlocking) live.lateCards.add(entryId)
+      else this.settleBotSshAccess(live.id, entryId, { decision: 'ended' })
+      return true
+    }
+    return false
+  }
+
+  /** Forgets the cleanup planned for a session that is let go. */
+  forget(sessionId: string): void {
+    this.staleBotTargetReconciles.delete(sessionId)
+  }
+
+  /** Ends every wait as the host stops; the cards themselves are settled session by session. */
+  shutdown(): void {
+    for (const wait of this.botTargetWaits.values()) {
+      clearTimeout(wait.timer)
+      wait.resolve({ decision: this.core.now() >= wait.expiresAt ? 'expired' : 'ended' })
+    }
+    this.botTargetWaits.clear()
+    this.staleBotTargetReconciles.clear()
   }
 }

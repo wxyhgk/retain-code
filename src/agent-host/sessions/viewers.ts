@@ -462,13 +462,7 @@ export class SessionViewers {
         if (queuedBy === portId) live.queuedBy.delete(itemId)
       }
     }
-    // A desktop app's page asked these; with its port gone no answer can come.
-    const prefix = `${portId}:`
-    for (const key of [...this.parts.asks.originRequests.keys()]) {
-      if (key.startsWith(prefix)) {
-        this.parts.asks.browserOriginSettled(Number(key.slice(prefix.length)), 'timeout', portId)
-      }
-    }
+    this.parts.asks.portClosed(portId)
   }
 
   markViewed(sessionId: string, record: SessionRecord): void {

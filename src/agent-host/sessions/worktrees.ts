@@ -1,4 +1,5 @@
-// The worktrees sessions run in: created, set up, checked, recovered and removed.
+// The worktrees sessions run in: created, set up, checked, recovered and removed. A first message
+// waits for the setup unless the project says not to, and a branch gets its name meanwhile.
 
 import type { SessionSummary } from '@shared/agent-host'
 import {

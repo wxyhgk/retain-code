@@ -1,4 +1,5 @@
-// What the session tools read and change, under the calling session's rights.
+// What the session tools read and change, under the calling session's id and rights: which sessions
+// it sees, the mode it may give or use, and what it may archive once the work there is done.
 
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import {

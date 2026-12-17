@@ -1,4 +1,6 @@
-// Cards for computer control: the apps, the setup and the file access a session asks for.
+// Cards for computer control: a step the user does themselves, the first use of an app, the setup
+// and macOS file access. The computer use service's request ids are tied to their cards here, also
+// to the copy a Bot's main conversation shows for its work session.
 
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import type {
@@ -60,9 +62,9 @@ interface AppRequest {
 
 export class SessionComputerUse {
   /** Each first use of an app that waits, by the computer use service's request id. */
-  readonly appRequests = new Map<number, AppRequest>()
+  private readonly appRequests = new Map<number, AppRequest>()
   /** Each setup that waits, by the computer use service's request id, with who said Not now. */
-  readonly setupRequests = new Map<
+  private readonly setupRequests = new Map<
     number,
     {
       sessionId: string
@@ -72,7 +74,7 @@ export class SessionComputerUse {
     }
   >()
   /** Each blocking macOS file access request that waits, by its service request id. */
-  readonly fileAccessWaitMap = new Map<
+  private readonly fileAccessWaitMap = new Map<
     number,
     { sessionId: string; entryId: string; declinedBy: FromDevice | null }
   >()
@@ -888,5 +890,57 @@ export class SessionComputerUse {
         },
       },
     ])
+  }
+
+  /** Whether the session's app request also shows as a card in its Bot's main conversation. */
+  isAppMirrored(sessionId: string, requestId: number): boolean {
+    const request = this.appRequests.get(requestId)
+    return request?.sessionId === sessionId && request.mirrored !== undefined
+  }
+
+  /** Whether the session's setup also shows as a card in its Bot's main conversation. */
+  isSetupMirrored(sessionId: string, requestId: number): boolean {
+    const request = this.setupRequests.get(requestId)
+    return request?.sessionId === sessionId && request.mirrored !== undefined
+  }
+
+  /** Ends all the session waits for here, with its turn or the session itself. */
+  endRequests(live: Live): void {
+    // A step the agent asked for ends with its turn.
+    if (live.ask) this.controlAskSettled(live.id, 'ended')
+    // So does a first use of an app: the call that asked has no agent left to answer.
+    for (const [requestId, entryId] of [...live.apps]) {
+      live.apps.delete(requestId)
+      this.appRequests.delete(requestId)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'computer_app' && entry.decision === null) {
+        this.core.emit(live, [
+          { op: 'entry.update', id: entryId, changes: { decision: 'timeout' } },
+        ])
+      }
+    }
+    // And a setup: its call has no agent left to go on for.
+    for (const [requestId, entryId] of [...live.setups]) {
+      live.setups.delete(requestId)
+      this.setupRequests.delete(requestId)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'computer_setup' && entry.outcome === null) {
+        this.core.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome: 'timeout' } }])
+      }
+    }
+    // And blocking macOS file access requests: stopping or ending the turn counts as declined.
+    if (live.fileAccessRequests.size > 0) {
+      this.deps.fileAccess?.stopped?.(live.id)
+    }
+    for (const [requestId, entryId] of [...live.fileAccessRequests]) {
+      live.fileAccessRequests.delete(requestId)
+      this.fileAccessWaitMap.delete(requestId)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
+        this.core.emit(live, [
+          { op: 'entry.update', id: entryId, changes: { outcome: 'declined' } },
+        ])
+      }
+    }
   }
 }

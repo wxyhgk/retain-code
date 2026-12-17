@@ -1,4 +1,6 @@
-// An agent's permission requests: answered by the rules, or asked of the user and settled.
+// An agent's permission requests: answered by the rules of a Bot, routine or workflow step, refused
+// by a plugin, or asked of the user and settled here. When a turn or a session ends, everything
+// that waits in it ends here too, each card by the part that asked.
 
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
@@ -62,7 +64,6 @@ export class SessionPermissions {
       | 'botWriteRoots'
       | 'diagnostics'
       | 'events'
-      | 'fileAccess'
       | 'grantBotMcpTool'
       | 'hostId'
       | 'platform'
@@ -1029,197 +1030,16 @@ export class SessionPermissions {
         this.parts.botEntries.settleBotWorkRequestEntry(live.id, requestId, 'withdrawn')
       }
     }
-    // A new origin still waiting dies with the session's page: its card says it went unanswered.
+    // Each card ends in the order it came, by the part that asked; the rest are those of `asks`.
     for (const [requestId, entryId] of [...live.origins]) {
-      if (requestId.startsWith('device:')) {
-        this.parts.asks.settleDeviceAccess(live.id, entryId, 'timeout')
-        continue
-      }
-      if (requestId.startsWith('surface:')) {
-        this.parts.asks.settleSurfaceAccess(live.id, entryId, 'timeout')
-        continue
-      }
-      // A publish card waits its own time past the turn; put off when the session closes, it is
-      // kept as a draft, as by Not now.
-      if (requestId.startsWith('market:')) {
-        if (keepNonBlocking) live.lateCards.add(entryId)
-        else this.parts.asks.settleMarket(live.id, entryId, { decision: 'ended' })
-        continue
-      }
-      // A settings card ends with its turn, changing nothing.
-      if (requestId.startsWith('settings:')) {
-        this.parts.asks.settleSettings(live.id, entryId, { decision: 'ended' })
-        continue
-      }
-      // So does a Routine card.
-      if (requestId.startsWith('routine:')) {
-        this.parts.asks.settleRoutine(live.id, entryId, { decision: 'ended' })
-        continue
-      }
-      // And an MCP library card.
-      if (requestId.startsWith('mcp:')) {
-        this.parts.asks.settleMcp(live.id, entryId, { decision: 'ended' })
-        continue
-      }
-      // And an extension install/switch card.
-      if (requestId.startsWith('extension:')) {
-        this.parts.asks.settleExtension(live.id, entryId, { decision: 'ended' })
-        continue
-      }
-      // A Bot confirmation card waits its own time past the turn; closing or stopping the
-      // session settles it as ended.
-      if (requestId.startsWith('bot:')) {
-        const entry = live.thread.byId[entryId]
-        const expired = entry?.kind === 'bot_change' && this.core.now() >= entry.expiresAt
-        if (keepNonBlocking && this.parts.asks.botWaits.has(entryId) && !expired) {
-          live.lateCards.add(entryId)
-        } else {
-          this.parts.asks.settleBot(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
-        }
-        continue
-      }
-      // A Bot target authorization card waits its own time past the turn; closing or stopping the
-      // session settles it as ended without granting access.
-      if (requestId.startsWith('bot-target:')) {
-        if (keepNonBlocking && this.parts.botAccess.isActiveBotTargetWait(live, entryId)) {
-          live.lateCards.add(entryId)
-        } else {
-          const entry = live.thread.byId[entryId]
-          const decision: 'ended' | 'expired' =
-            entry?.kind === 'bot_target_access' && this.core.now() >= entry.expiresAt
-              ? 'expired'
-              : 'ended'
-          this.parts.botAccess.settleBotTargetAccess(live.id, entryId, { decision })
-        }
-        continue
-      }
-      if (requestId.startsWith('bot-ssh:')) {
-        if (keepNonBlocking) live.lateCards.add(entryId)
-        else this.parts.botAccess.settleBotSshAccess(live.id, entryId, { decision: 'ended' })
-        continue
-      }
-      // End unanswered blocking GenUI cards when the turn finishes.
-      if (requestId.startsWith('genui:')) {
-        this.parts.cards.settleGenUi(live.id, entryId, { kind: 'ended' })
-        continue
-      }
-      // Stopping or ending a turn cancels only blocking decisions; non-blocking decisions stay
-      // waiting until answered, withdrawn by the agent, or the session is archived/deleted.
-      if (requestId.startsWith('decision:')) {
-        const entry = live.thread.byId[entryId]
-        const isBlocking =
-          this.parts.decisions.decisionWaits.has(entryId) ||
-          (entry?.kind === 'decision' && entry.blocking)
-        if (isBlocking) {
-          this.parts.decisions.settleDecisionWait(live.id, entryId, { kind: 'ended' })
-        }
-        continue
-      }
-      // Managed SSH approval cards wait their own window past a normal turn end so the user can
-      // still approve or deny if the agent ended its turn without retrying a `pending` wait.
-      // Closing, stopping, or detaching the session (`keepNonBlocking === false`) settles them.
-      if (requestId.startsWith('ssh-access:')) {
-        const entry = live.thread.byId[entryId]
-        const expired =
-          entry?.kind === 'ssh_access' &&
-          entry.expiresAt !== null &&
-          this.core.now() >= entry.expiresAt
-        if (
-          keepNonBlocking &&
-          this.parts.ssh.sshAccessWaits.has(this.parts.ssh.sshWaitKey(live.id, entryId)) &&
-          !expired
-        ) {
-          live.lateCards.add(entryId)
-        } else {
-          this.parts.ssh.settleSshAccessWait(live.id, entryId, {
-            decision: expired ? 'expired' : 'ended',
-          })
-        }
-        continue
-      }
-      if (requestId.startsWith('ssh-exec:')) {
-        const entry = live.thread.byId[entryId]
-        const expired =
-          entry?.kind === 'ssh_exec' &&
-          entry.expiresAt !== null &&
-          this.core.now() >= entry.expiresAt
-        if (
-          keepNonBlocking &&
-          this.parts.ssh.sshExecWaits.has(this.parts.ssh.sshWaitKey(live.id, entryId)) &&
-          !expired
-        ) {
-          live.lateCards.add(entryId)
-        } else {
-          this.parts.ssh.settleSshExecWait(live.id, entryId, {
-            decision: expired ? 'expired' : 'ended',
-          })
-        }
-        continue
-      }
-      if (requestId.startsWith('ssh-rollout:')) {
-        const entry = live.thread.byId[entryId]
-        const expired =
-          entry?.kind === 'ssh_exec' &&
-          entry.expiresAt !== null &&
-          this.core.now() >= entry.expiresAt
-        if (
-          keepNonBlocking &&
-          this.parts.ssh.sshRolloutWaits.has(this.parts.ssh.sshWaitKey(live.id, entryId)) &&
-          !expired
-        ) {
-          live.lateCards.add(entryId)
-        } else {
-          this.parts.ssh.settleSshRolloutWait(live.id, entryId, {
-            decision: expired ? 'expired' : 'ended',
-          })
-        }
-        continue
-      }
-      live.origins.delete(requestId)
-      this.parts.asks.originRequests.delete(requestId)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'browser_origin' && entry.decision === null) {
-        this.core.emit(live, [
-          { op: 'entry.update', id: entryId, changes: { decision: 'timeout' } },
-        ])
-      }
+      const ended =
+        this.parts.botAccess.endCard(live, requestId, entryId, keepNonBlocking) ||
+        this.parts.cards.endCard(live, requestId, entryId) ||
+        this.parts.decisions.endCard(live, requestId, entryId) ||
+        this.parts.ssh.endCard(live, requestId, entryId, keepNonBlocking)
+      if (!ended) this.parts.asks.endCard(live, requestId, entryId, keepNonBlocking)
     }
-    // A step the agent asked for ends with its turn.
-    if (live.ask) this.parts.computer.controlAskSettled(live.id, 'ended')
-    // So does a first use of an app: the call that asked has no agent left to answer.
-    for (const [requestId, entryId] of [...live.apps]) {
-      live.apps.delete(requestId)
-      this.parts.computer.appRequests.delete(requestId)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'computer_app' && entry.decision === null) {
-        this.core.emit(live, [
-          { op: 'entry.update', id: entryId, changes: { decision: 'timeout' } },
-        ])
-      }
-    }
-    // And a setup: its call has no agent left to go on for.
-    for (const [requestId, entryId] of [...live.setups]) {
-      live.setups.delete(requestId)
-      this.parts.computer.setupRequests.delete(requestId)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'computer_setup' && entry.outcome === null) {
-        this.core.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome: 'timeout' } }])
-      }
-    }
-    // And blocking macOS file access requests: stopping or ending the turn counts as declined.
-    if (live.fileAccessRequests.size > 0) {
-      this.deps.fileAccess?.stopped?.(live.id)
-    }
-    for (const [requestId, entryId] of [...live.fileAccessRequests]) {
-      live.fileAccessRequests.delete(requestId)
-      this.parts.computer.fileAccessWaitMap.delete(requestId)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
-        this.core.emit(live, [
-          { op: 'entry.update', id: entryId, changes: { outcome: 'declined' } },
-        ])
-      }
-    }
+    this.parts.computer.endRequests(live)
     if (!keepNonBlocking) {
       // 兜底收敛未在 origins 中登记的孤儿 bot_target_access 卡片。
       this.parts.botAccess.reconcileBotTargetAccess(live, {
