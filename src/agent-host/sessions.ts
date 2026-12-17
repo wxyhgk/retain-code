@@ -958,15 +958,19 @@ export function isStreamOnlyPatch(patch: Patch): boolean {
   return patch.op === 'entry.appendText' || patch.op === 'entry.appendOutput'
 }
 
-/** 计算待发队列的推送节流模式与间隔：纯流式增量对齐前端 32ms 步进，其余变更维持 `flushMs` 即时响应。 */
+/**
+ * 计算待发队列的推送节流模式与间隔：纯流式增量对齐前端 32ms 步进，其余变更维持 `flushMs` 即时响应。
+ * `from` 之前的补丁已知全部是流式增量，不再重复扫描。
+ */
 export function patchFlushPolicy(
   patches: readonly Patch[],
   timings: Pick<SessionTimings, 'flushMs' | 'streamFlushMs'>,
+  from = 0,
 ): { mode: 'normal' | 'stream'; intervalMs: number } {
-  const streamOnly =
-    timings.streamFlushMs > timings.flushMs &&
-    patches.length > 0 &&
-    patches.every(isStreamOnlyPatch)
+  let streamOnly = timings.streamFlushMs > timings.flushMs && patches.length > 0
+  for (let i = from; streamOnly && i < patches.length; i++) {
+    streamOnly = isStreamOnlyPatch(patches[i]!)
+  }
   return streamOnly
     ? { mode: 'stream', intervalMs: timings.streamFlushMs }
     : { mode: 'normal', intervalMs: timings.flushMs }
@@ -1714,6 +1718,8 @@ interface Live {
   queue: Patch[]
   timer: ReturnType<typeof setTimeout> | null
   timerMode: 'normal' | 'stream' | null
+  /** How much of the queue is known to be streamed text alone, while `timer` waits in `stream`. */
+  streamOnlyUpTo: number
   lastFlushAt: number
   counter: number
   scope: TurnScope
@@ -12746,10 +12752,13 @@ export class SessionManager {
 
   private scheduleFlush(live: Live): void {
     if (live.queue.length === 0) return
-    const { mode, intervalMs } = patchFlushPolicy(live.queue, this.timings)
+    if (live.timer && live.timerMode === 'normal') return
+    const seen = live.timer ? live.streamOnlyUpTo : 0
+    const { mode, intervalMs } = patchFlushPolicy(live.queue, this.timings, seen)
+    live.streamOnlyUpTo = live.queue.length
     if (live.timer) {
       // 若当前挂起的是 32ms 流式定时器，而队列新混入了结构/状态/权限补丁，则立刻升档按 flushMs 重排。
-      if (live.timerMode === 'normal' || live.timerMode === mode) return
+      if (live.timerMode === mode) return
       clearTimeout(live.timer)
       live.timer = null
       live.timerMode = null
@@ -14374,6 +14383,7 @@ export class SessionManager {
       queue: [],
       timer: null,
       timerMode: null,
+      streamOnlyUpTo: 0,
       lastFlushAt: 0,
       counter: 0,
       scope: newTurnScope(),

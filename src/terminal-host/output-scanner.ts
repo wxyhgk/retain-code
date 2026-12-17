@@ -55,13 +55,20 @@ export class OutputScanner {
     this.scanLocalUrl(chunk)
     if (!chunk.includes('\x1b') && !this.carry) return
     const text = this.carry + chunk
-    for (const match of text.matchAll(TITLE)) {
-      // eslint-disable-next-line no-control-regex
-      const title = match[1].replace(/[\x00-\x1f\x7f]/g, '').trim()
-      this.titleValue = title.length > 0 ? title.slice(0, MAX_TITLE) : null
+    // Most output holds colors alone, which none of these match.
+    if (text.includes('\x1b]')) {
+      for (const match of text.matchAll(TITLE)) {
+        // eslint-disable-next-line no-control-regex
+        const title = match[1].replace(/[\x00-\x1f\x7f]/g, '').trim()
+        this.titleValue = title.length > 0 ? title.slice(0, MAX_TITLE) : null
+      }
     }
-    for (const match of text.matchAll(BRACKETED_PASTE)) this.bracketedPasteValue = match[1] === 'h'
-    for (const match of text.matchAll(ALT_SCREEN)) this.alternateScreenValue = match[1] === 'h'
+    if (text.includes('\x1b[?')) {
+      for (const match of text.matchAll(BRACKETED_PASTE)) {
+        this.bracketedPasteValue = match[1] === 'h'
+      }
+      for (const match of text.matchAll(ALT_SCREEN)) this.alternateScreenValue = match[1] === 'h'
+    }
     this.carry = unfinishedTail(text)
   }
 

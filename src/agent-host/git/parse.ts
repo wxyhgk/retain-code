@@ -762,6 +762,45 @@ export function parsePorcelainEntries(output: string): PorcelainEntries {
   return result
 }
 
+const NAMED_PATHS = 200
+const NAMED_PATHS_CHARS = 16 * 1024
+
+/**
+ * Whether git can be asked about exactly these paths, which it gave: few enough for any command
+ * line, and spelled so that they reach it unchanged. Output that was not UTF-8 is decoded with
+ * replacement characters, and git on macOS composes the characters of its arguments.
+ */
+export function canName(paths: readonly string[]): boolean {
+  if (paths.length > NAMED_PATHS) return false
+  let chars = 0
+  for (const path of paths) {
+    chars += path.length
+    if (chars > NAMED_PATHS_CHARS) return false
+    if (path.includes('\ufffd') || path !== path.normalize('NFC')) return false
+  }
+  return true
+}
+
+/**
+ * Pathspecs for what `git status --porcelain=v2 -z` says changed in tracked files, both names of a
+ * rename included, so `git diff HEAD` need not look at the other files. Empty, which is every
+ * file to git, when they cannot all be named.
+ */
+export function changedPathspecs(output: string): string[] {
+  const paths: string[] = []
+  const records = output.split('\0')
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i]!
+    const fields = { '1': 8, '2': 9, u: 10 }[record[0] ?? '']
+    if (fields === undefined) continue
+    const path = fieldsAfter(record, fields)
+    const from = record[0] === '2' ? records[++i] : undefined
+    if (!path || (record[0] === '2' && !from)) return []
+    paths.push(path, ...(from ? [from] : []))
+  }
+  return canName(paths) ? paths.map((path) => `:(top,literal)${path}`) : []
+}
+
 // The rest of a record after `count` space-separated fields; a path may hold spaces.
 function fieldsAfter(record: string, count: number): string | null {
   let at = 0

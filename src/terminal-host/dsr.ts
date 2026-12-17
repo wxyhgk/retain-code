@@ -191,18 +191,23 @@ export class TerminalDsrResponder {
         continue
       }
 
-      // 跳过 UTF-16 高低代理对的低代理项，避免单个宽字符/Emoji 重复推进列位置。
-      if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-        const low = text.charCodeAt(i + 1)
-        if (low >= 0xdc00 && low <= 0xdfff) i++
+      // Printed text: what it moves the cursor by follows from how many characters it has.
+      let printed = 1
+      let last = code
+      for (i++; i < text.length; i++) {
+        const c = text.charCodeAt(i)
+        if (c < 0x20 || c === 0x7f) break
+        // 跳过 UTF-16 高低代理对的低代理项，避免单个宽字符/Emoji 重复推进列位置。
+        if (c >> 10 === 0x37 && last >> 10 === 0x36) {
+          last = 0
+          continue
+        }
+        last = c
+        printed++
       }
-
-      this.col++
-      if (this.col > cols) {
-        this.col = 1
-        this.row = clamp(this.row + 1, 1, rows)
-      }
-      i++
+      const moved = this.col - 1 + printed
+      this.col = (moved % cols) + 1
+      this.row = clamp(this.row + Math.floor(moved / cols), 1, rows)
     }
 
     return replies

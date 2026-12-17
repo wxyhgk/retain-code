@@ -1,7 +1,9 @@
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { DESKTOP_CLIENT, WEB_CLIENT } from '@shared/account-api'
 import { newAccountKey, sealAccountKey } from '@shared/account-key'
 import { Accounts, clientFields, REFRESH_TTL_MS, REUSE_GRACE_MS, type SignUp } from './accounts'
+import { Statements } from './statements'
 
 const KEY = 'k'.repeat(43)
 const OTHER_KEY = 'o'.repeat(43)
@@ -117,5 +119,24 @@ describe("an account's other sign-ins", () => {
     expect(accounts.caller(kept.accessToken)).not.toBeNull()
     await expect(signIn(KEY)).rejects.toThrow()
     expect((await signIn(OTHER_KEY)).sealedKey).toBe(change.sealedKey)
+  })
+})
+
+describe('what a change writes', () => {
+  it('is kept whole or not at all', () => {
+    const db = new DatabaseSync(':memory:')
+    db.exec('CREATE TABLE t (n INTEGER)')
+    const sql = new Statements(db)
+    const add = (n: number) => sql.of('INSERT INTO t VALUES (?)').run(n)
+    expect(() =>
+      sql.together(() => {
+        add(1)
+        throw new Error('no')
+      }),
+    ).toThrow('no')
+    expect(sql.together(() => add(2).changes)).toBe(1)
+    expect(sql.of('SELECT n FROM t').all()).toEqual([{ n: 2 }])
+    expect(sql.of('SELECT n FROM t').all()).toEqual([{ n: 2 }])
+    db.close()
   })
 })

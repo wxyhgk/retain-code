@@ -110,6 +110,7 @@ import { SettingsError } from '../main/settings-schema'
 import { createDaemonAccountAttacher } from './account'
 import { startDaemonAdmin } from './admin'
 import {
+  AlreadyRunning,
   callControl,
   ControlError,
   NotRunning,
@@ -141,7 +142,7 @@ import {
 import { applyDaemonProcessProxy, ownRelayBypassUrls, proxiedFetch } from './proxy'
 import { buildProxyReport } from './proxy-cli'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
-import { keyPath } from './paths'
+import { keyPath, SERVICE_ENV } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
 import { DaemonUpdater } from './remote-updater'
@@ -149,9 +150,6 @@ import { readSshPort, writeSshPort } from './ssh-port'
 import { createStorageCleanupService } from '../main/storage-cleanup'
 
 const log = createLogger('daemon')
-
-/** Set in the service's environment, so the daemon can say it runs as one. */
-export const SERVICE_ENV = 'KETTU_DAEMON_SERVICE'
 
 /** Names the direct connections' port at every start, in place of the one picked on the first. */
 export const DIRECT_PORT_ENV = 'KETTU_DIRECT_PORT'
@@ -193,18 +191,6 @@ export interface DaemonOptions {
   timings?: HostTimings
   /** The account service and relay `kettu serve` runs with this daemon, in place of any named. */
   service?: string
-}
-
-/** Something already listens on the data folder's control socket. */
-export class AlreadyRunning extends Error {
-  constructor(readonly pid: number | null) {
-    super(
-      pid === null
-        ? 'Something already listens on the control socket'
-        : `A Kettu daemon is already running on this data folder (pid ${pid})`,
-    )
-    this.name = 'AlreadyRunning'
-  }
 }
 
 export interface RunningDaemon {

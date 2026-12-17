@@ -8,11 +8,13 @@ import { startHostLog } from '@shared/log/process-log'
 import type { MainToPluginHost, PluginHostToMain } from '@shared/plugin-host'
 import { listenPorts } from '@shared/socket-port'
 import { ownCompileCache } from '../daemon/compile-cache'
+import { trimIdleHeap } from '../daemon/idle-heap'
 import { startPluginHost } from './start'
 
 startHostLog('plugin-host')
 watchLoopStalls()
 ownCompileCache()
+trimIdleHeap()
 startHostInspector()
 
 function send(message: PluginHostToMain): void {

@@ -10,6 +10,7 @@ import { LocalizedError } from '../localized-error'
 import { pathKey } from '../paths'
 import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import {
+  changedPathspecs,
   parseAuthoredLog,
   parseCommitHeader,
   parseNameStatus,
@@ -66,13 +67,23 @@ export async function readChanges(
   cwd: string,
   unborn: boolean,
 ): Promise<PorcelainFiles> {
-  const [status, numbers] = await Promise.all([
-    git(exec, cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
-    unborn
+  const status = await git(exec, cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all'])
+  const porcelain = expectOk('git status', status).stdout
+  const { files, submodules } = parsePorcelainFiles(porcelain)
+  const tracked = files.some((file) => file.status !== 'untracked')
+  const numbers =
+    unborn || !tracked
       ? null
-      : git(exec, cwd, ['diff', '--no-ext-diff', '-z', '-M', '--numstat', 'HEAD', '--']),
-  ])
-  const { files, submodules } = parsePorcelainFiles(expectOk('git status', status).stdout)
+      : await git(exec, cwd, [
+          'diff',
+          '--no-ext-diff',
+          '-z',
+          '-M',
+          '--numstat',
+          'HEAD',
+          '--',
+          ...changedPathspecs(porcelain),
+        ])
   const listed = files.slice(0, CHANGES_LIMIT)
   return {
     files: numbers

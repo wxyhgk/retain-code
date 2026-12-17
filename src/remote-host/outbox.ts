@@ -109,6 +109,13 @@ interface Entry {
   message: ChannelMessage
   /** A JSON message's length as text, or a bytes message's bytes. */
   size: number
+  /**
+   * What it takes of the byte window: its size, or for an answer already written the bytes its
+   * frames came to, which are what is on its way.
+   */
+  window: number
+  /** The message as JSON, kept until it is first written. */
+  text: string | null
   stream: boolean
   /** 调度优先级：高优小消息可在遵守会话顺序前提下越过排队的普通/大块消息。 */
   priority: Priority
@@ -205,17 +212,21 @@ export class Outbox {
     return this.queuedBytes + this.writingBytes + (this.connection?.transport.buffered() ?? 0)
   }
 
-  /** Sends a message after every one before it; rejects when it cannot go, as when too long. */
-  push(message: ChannelMessage, trace?: OutboxTrace): Promise<void> {
+  /**
+   * Sends a message after every one before it; rejects when it cannot go, as when too long. `text`
+   * is its value as JSON, when the caller has it.
+   */
+  push(message: ChannelMessage, trace?: OutboxTrace, text?: string): Promise<void> {
     if (this.closed) return Promise.reject(new Error('The device session ended'))
     let size: number
+    let json: string | undefined
     if (message.kind === 'bytes') {
       size = message.data.length
     } else {
-      const text = JSON.stringify(message.value) as string | undefined
-      if (text === undefined) return Promise.reject(new TypeError('Channel message is not JSON'))
+      json = text ?? (JSON.stringify(message.value) as string | undefined)
+      if (json === undefined) return Promise.reject(new TypeError('Channel message is not JSON'))
       // Checked here, as the channel would, so a message that cannot go never takes a number.
-      size = Buffer.byteLength(text)
+      size = Buffer.byteLength(json)
       if (size > MAX_MESSAGE) {
         return Promise.reject(new RangeError('Channel message is longer than 32 MiB'))
       }
@@ -226,7 +237,7 @@ export class Outbox {
       const connection = this.connection
       if (!connection) return Promise.reject(new Error('The device is not connected'))
       this.writingBytes += size
-      const sent = connection.channel.send(message)
+      const sent = connection.channel.send(message, { text: json })
       sent.then(
         () => {
           this.writingBytes = Math.max(0, this.writingBytes - size)
@@ -249,9 +260,16 @@ export class Outbox {
       this.sending = sent.catch(() => {})
       return sent
     }
-    this.enqueue(
-      entryOf(message, size, trace ?? null, enqueuedAt, aheadBytes, this.limits.smallMessageBytes),
+    const entry = entryOf(
+      message,
+      size,
+      trace ?? null,
+      enqueuedAt,
+      aheadBytes,
+      this.limits.smallMessageBytes,
     )
+    entry.text = json ?? null
+    this.enqueue(entry)
     return Promise.resolve()
   }
 
@@ -271,9 +289,9 @@ export class Outbox {
     let freed = false
     while (done < this.unacked.length && this.unacked[done]!.seq <= received) {
       const entry = this.unacked[done++]!
-      this.unackedBytes = Math.max(0, this.unackedBytes - entry.size)
+      this.unackedBytes = Math.max(0, this.unackedBytes - entry.window)
       if (entry.priority === 'high') {
-        this.unackedHighBytes = Math.max(0, this.unackedHighBytes - entry.size)
+        this.unackedHighBytes = Math.max(0, this.unackedHighBytes - entry.window)
       }
       if (entry.stream) {
         this.streamBytes -= entry.size
@@ -392,6 +410,7 @@ export class Outbox {
       waiting.batch.seq = batch.seq
       for (const patch of batch.patches) waiting.batch.patches.push(patch)
       waiting.size += size
+      waiting.text = null
       waiting.merged += 1
       if (!waiting.trace && trace) waiting.trace = trace
       waiting.priority = classifyPriority(
@@ -466,6 +485,7 @@ export class Outbox {
       entry.message = finished(entry)
       entry.seq = ++this.written
       this.unacked.push(entry)
+      entry.window = entry.size
       this.unackedBytes += entry.size
       if (entry.priority === 'high') this.unackedHighBytes += entry.size
       this.transmit(connection, entry)
@@ -541,7 +561,10 @@ export class Outbox {
     const bytes = entry.size
     this.writingBytes += bytes
     // A channel fails only as its connection ends, and the entry waits for the next one.
-    connection.channel.send(entry.message).then(
+    const text = entry.text ?? undefined
+    entry.text = null
+    const written = (sent: number): void => this.shrinkWindow(entry, sent)
+    connection.channel.send(entry.message, { text, written }).then(
       () => {
         this.writingBytes = Math.max(0, this.writingBytes - bytes)
         if (!entry.recorded && entry.trace) {
@@ -561,6 +584,18 @@ export class Outbox {
         this.writingBytes = Math.max(0, this.writingBytes - bytes)
       },
     )
+  }
+
+  /** An answer is written: the device's window holds its frames from now on, not its JSON. */
+  private shrinkWindow(entry: Entry, sent: number): void {
+    if (!entry.isAnswer || entry.seq <= this.acked || sent >= entry.window) return
+    const freed = entry.window - sent
+    entry.window = sent
+    this.unackedBytes = Math.max(0, this.unackedBytes - freed)
+    if (entry.priority === 'high') {
+      this.unackedHighBytes = Math.max(0, this.unackedHighBytes - freed)
+    }
+    this.pump()
   }
 
   private schedulePace(due: number): void {
@@ -609,6 +644,8 @@ function entryOf(
   return {
     message,
     size,
+    window: size,
+    text: null,
     stream: message.kind === 'bytes',
     priority: classifyPriority(message, size, batch, smallMessageBytes),
     sessionId,

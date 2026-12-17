@@ -284,6 +284,6 @@ function me(accounts: Accounts, caller: Caller) {
   return {
     account: { id: caller.accountId, email: caller.email, name: null, avatarUrl: null },
     subscription: { status: 'none' },
-    usage: { devices: accounts.clients(caller).length, storageBytes: 0 },
+    usage: { devices: accounts.clientCount(caller), storageBytes: 0 },
   }
 }

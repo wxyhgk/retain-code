@@ -52,11 +52,16 @@ export interface ChannelOptions {
 /** 通道发送选项：高优消息（如 ping/pong）可越过尚未开始加密写帧的普通大消息。 */
 export interface ChannelSendOptions {
   priority?: 'high' | 'normal'
+  /** The message's value as JSON, when the caller already has it. */
+  text?: string
+  /** Takes the bytes the message's frames came to, just before `send` resolves. */
+  written?: (bytes: number) => void
 }
 
 interface PendingSend {
   kind: number
   body: Uint8Array
+  written?: (bytes: number) => void
   resolve: () => void
   reject: (error: unknown) => void
 }
@@ -87,9 +92,9 @@ function checkLength(length: number): void {
   if (length > MAX_MESSAGE) throw new RangeError('Channel message is longer than 32 MiB')
 }
 
-function encode(message: ChannelMessage): { kind: number; body: Uint8Array } {
+function encode(message: ChannelMessage, text?: string): { kind: number; body: Uint8Array } {
   if (message.kind === 'json') {
-    const json = JSON.stringify(message.value) as string | undefined
+    const json = text ?? (JSON.stringify(message.value) as string | undefined)
     if (json === undefined) throw new TypeError('Channel message is not JSON')
     const body = new TextEncoder().encode(json)
     checkLength(body.length)
@@ -202,10 +207,10 @@ export class Channel {
    */
   async send(message: ChannelMessage, options?: ChannelSendOptions): Promise<void> {
     if (this.error) throw this.error
-    const { kind, body } = encode(message)
+    const { kind, body } = encode(message, options?.text)
     return new Promise<void>((resolve, reject) => {
       const queue = options?.priority === 'high' ? this.highQueue : this.normalQueue
-      queue.push({ kind, body, resolve, reject })
+      queue.push({ kind, body, written: options?.written, resolve, reject })
       void this.drainSendQueue()
     })
   }
@@ -223,7 +228,8 @@ export class Channel {
           continue
         }
         try {
-          await this.transmit(next.kind, next.body)
+          const bytes = await this.transmit(next.kind, next.body)
+          next.written?.(bytes)
           next.resolve()
         } catch (error) {
           next.reject(error)
@@ -250,20 +256,23 @@ export class Channel {
     return this.receiving
   }
 
-  private async transmit(kind: number, body: Uint8Array): Promise<void> {
+  /** Writes a message's frames, and returns the bytes they came to. */
+  private async transmit(kind: number, body: Uint8Array): Promise<number> {
     if (kind === JSON_KIND && body.length > COMPRESS_OVER) {
       body = await compression.deflate(body)
       kind = DEFLATED_JSON_KIND
     }
     let offset = 0
+    let bytes = 0
     do {
       const payload = body.subarray(offset, offset + MAX_PAYLOAD)
       offset += payload.length
-      await this.writeFrame(kind | (offset < body.length ? MORE : 0), payload)
+      bytes += await this.writeFrame(kind | (offset < body.length ? MORE : 0), payload)
     } while (offset < body.length)
+    return bytes
   }
 
-  private async writeFrame(flags: number, payload: Uint8Array): Promise<void> {
+  private async writeFrame(flags: number, payload: Uint8Array): Promise<number> {
     if (this.error) throw this.error
     const frame = new Uint8Array(paddedSize(HEADER + payload.length))
     this.sentOnKey += frame.length
@@ -283,6 +292,7 @@ export class Channel {
       }
       if (this.error) throw this.error
       this.handlers.write(sealed)
+      return sealed.length
     } catch (error) {
       // The frame's nonce is spent, so the other side could read nothing after it.
       throw this.fail(error)

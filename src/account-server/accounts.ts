@@ -13,6 +13,7 @@ import {
   normalizeDeviceId,
   WEB_CLIENT,
 } from '@shared/account-api'
+import { Statements } from './statements'
 
 export const ACCESS_TTL_MS = 60 * 60_000
 export const REFRESH_TTL_MS = 60 * 24 * 60 * 60_000
@@ -147,11 +148,13 @@ export function clientFields(clientId: string, value: unknown): ClientFields {
 
 export class Accounts {
   private readonly db: DatabaseSync
+  private readonly sql: Statements
   private readonly now: () => number
 
   constructor(private readonly options: AccountsOptions) {
     this.db = new DatabaseSync(options.file)
     this.db.exec(SCHEMA)
+    this.sql = new Statements(this.db)
     this.now = options.now ?? Date.now
   }
 
@@ -168,7 +171,7 @@ export class Accounts {
   }
 
   private count(): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM accounts').get() as Row).n as number
+    return (this.sql.of('SELECT COUNT(*) AS n FROM accounts').get() as Row).n as number
   }
 
   async register(input: {
@@ -198,8 +201,8 @@ export class Accounts {
       throw new Refused(403, 'signup_closed', 'This server takes no new accounts')
     }
     const id = randomUUID()
-    const added = this.db
-      .prepare(
+    const added = this.sql
+      .of(
         `INSERT INTO accounts (id, email, salt, verifier, sealed_key, created_at)
          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`,
       )
@@ -226,7 +229,7 @@ export class Accounts {
   private async checkPassword(email: unknown, key: unknown): Promise<Row> {
     const name = normalizeEmail(email)
     const account = name
-      ? (this.db.prepare('SELECT * FROM accounts WHERE email = ?').get(name) as Row | undefined)
+      ? (this.sql.of('SELECT * FROM accounts WHERE email = ?').get(name) as Row | undefined)
       : undefined
     // An unknown address takes as long as a wrong password, so neither says which it was.
     const salt = (account?.salt as Uint8Array | undefined) ?? randomBytes(16)
@@ -241,8 +244,8 @@ export class Accounts {
 
   /** The sealed account key, for a client about to change the password. */
   sealedKey(caller: Caller): string {
-    const row = this.db
-      .prepare('SELECT sealed_key FROM accounts WHERE id = ?')
+    const row = this.sql
+      .of('SELECT sealed_key FROM accounts WHERE id = ?')
       .get(caller.accountId) as Row
     return row.sealed_key as string
   }
@@ -262,11 +265,11 @@ export class Accounts {
     await this.checkPassword(caller.email, input.key)
     const salt = randomBytes(16)
     const verifier = await verifierOf(input.newKey, salt)
-    this.db
-      .prepare('UPDATE accounts SET salt = ?, verifier = ?, sealed_key = ? WHERE id = ?')
+    this.sql
+      .of('UPDATE accounts SET salt = ?, verifier = ?, sealed_key = ? WHERE id = ?')
       .run(salt, verifier, input.sealedKey, caller.accountId)
-    this.db
-      .prepare(
+    this.sql
+      .of(
         `DELETE FROM families WHERE account_id = ? AND id <> ?
            AND NOT (client_id = ? AND COALESCE(device_id = ?, 0))`,
       )
@@ -276,43 +279,45 @@ export class Accounts {
   private startFamily(accountId: string, clientId: string, client: ClientFields): Tokens {
     const id = randomUUID()
     const now = this.now()
-    this.prune(accountId)
-    // The same installation signing in again replaces its earlier sign-in.
-    if (client.deviceId) {
-      this.db
-        .prepare('DELETE FROM families WHERE account_id = ? AND client_id = ? AND device_id = ?')
-        .run(accountId, clientId, client.deviceId)
-    }
-    this.db
-      .prepare(
-        `INSERT INTO families
+    return this.sql.together(() => {
+      this.prune(accountId)
+      // The same installation signing in again replaces its earlier sign-in.
+      if (client.deviceId) {
+        this.sql
+          .of('DELETE FROM families WHERE account_id = ? AND client_id = ? AND device_id = ?')
+          .run(accountId, clientId, client.deviceId)
+      }
+      this.sql
+        .of(
+          `INSERT INTO families
            (id, account_id, client_id, kind, name, os, arch, version, device_id,
             created_at, last_used_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        accountId,
-        clientId,
-        client.kind,
-        client.name,
-        client.os,
-        client.arch,
-        client.version,
-        client.deviceId,
-        now,
-        now,
-      )
-    return this.issue(id)
+        )
+        .run(
+          id,
+          accountId,
+          clientId,
+          client.kind,
+          client.name,
+          client.os,
+          client.arch,
+          client.version,
+          client.deviceId,
+          now,
+          now,
+        )
+      return this.issue(id)
+    })
   }
 
   /** Drops what has lapsed, and the sign-ins unused longest past the most kept. */
   private prune(accountId: string): void {
     const now = this.now()
-    this.db.prepare('DELETE FROM tokens WHERE expires_at < ?').run(now)
-    this.db.prepare('DELETE FROM families WHERE id NOT IN (SELECT family_id FROM tokens)').run()
-    this.db
-      .prepare(
+    this.sql.of('DELETE FROM tokens WHERE expires_at < ?').run(now)
+    this.sql.of('DELETE FROM families WHERE id NOT IN (SELECT family_id FROM tokens)').run()
+    this.sql
+      .of(
         `DELETE FROM families WHERE id IN (
            SELECT id FROM families WHERE account_id = ?
            ORDER BY last_used_at DESC LIMIT -1 OFFSET ?)`,
@@ -324,12 +329,12 @@ export class Accounts {
     const now = this.now()
     const accessToken = newToken('kat')
     const refreshToken = newToken('krt')
-    const add = this.db.prepare(
+    const add = this.sql.of(
       'INSERT INTO tokens (hash, family_id, kind, expires_at) VALUES (?, ?, ?, ?)',
     )
     add.run(hashOf(accessToken), familyId, 'access', now + ACCESS_TTL_MS)
     add.run(hashOf(refreshToken), familyId, 'refresh', now + REFRESH_TTL_MS)
-    this.db.prepare('UPDATE families SET last_used_at = ? WHERE id = ?').run(now, familyId)
+    this.sql.of('UPDATE families SET last_used_at = ? WHERE id = ?').run(now, familyId)
     return { accessToken, refreshToken, expiresIn: ACCESS_TTL_MS / 1000 }
   }
 
@@ -347,22 +352,24 @@ export class Accounts {
     }
     const usedAt = row.used_at as number | null
     if (usedAt !== null && now - usedAt > REUSE_GRACE_MS) {
-      this.db.prepare('DELETE FROM families WHERE id = ?').run(familyId)
+      this.sql.of('DELETE FROM families WHERE id = ?').run(familyId)
       throw new Refused(400, 'invalid_grant', 'The sign-in was used twice', {
         reason: 'refresh_token_reused',
       })
     }
-    this.db
-      .prepare('UPDATE tokens SET used_at = COALESCE(used_at, ?) WHERE hash = ?')
-      .run(now, hashOf(refreshToken as string))
-    this.db.prepare('DELETE FROM tokens WHERE expires_at < ?').run(now)
-    return this.issue(familyId)
+    return this.sql.together(() => {
+      this.sql
+        .of('UPDATE tokens SET used_at = COALESCE(used_at, ?) WHERE hash = ?')
+        .run(now, hashOf(refreshToken as string))
+      this.sql.of('DELETE FROM tokens WHERE expires_at < ?').run(now)
+      return this.issue(familyId)
+    })
   }
 
   private token(token: unknown, kind: 'access' | 'refresh'): Row | null {
     if (typeof token !== 'string' || token.length > 128) return null
-    const row = this.db
-      .prepare(
+    const row = this.sql
+      .of(
         `SELECT t.family_id, t.expires_at, t.used_at, f.client_id, f.account_id, a.email
          FROM tokens t JOIN families f ON f.id = t.family_id JOIN accounts a ON a.id = f.account_id
          WHERE t.hash = ? AND t.kind = ?`,
@@ -385,7 +392,7 @@ export class Accounts {
 
   /** Whether the sign-in has not ended. */
   alive(familyId: string): boolean {
-    return this.db.prepare('SELECT 1 FROM families WHERE id = ?').get(familyId) !== undefined
+    return this.sql.of('SELECT 1 FROM families WHERE id = ?').get(familyId) !== undefined
   }
 
   /** The sign-in a refresh token belongs to, or null once it ended. */
@@ -395,35 +402,35 @@ export class Accounts {
 
   /** The first account made here, whose computer this one is when it is one. */
   owner(): string | null {
-    const row = this.db.prepare('SELECT id FROM accounts ORDER BY created_at, rowid').get() as
+    const row = this.sql.of('SELECT id FROM accounts ORDER BY created_at, rowid').get() as
       Row | undefined
     return (row?.id as string | undefined) ?? null
   }
 
   has(accountId: string): boolean {
-    return this.db.prepare('SELECT 1 FROM accounts WHERE id = ?').get(accountId) !== undefined
+    return this.sql.of('SELECT 1 FROM accounts WHERE id = ?').get(accountId) !== undefined
   }
 
   /** Ends the sign-in a refresh token belongs to; an unknown one is no error (RFC 7009). */
   revoke(clientId: string, token: unknown): void {
     const row = this.token(token, 'refresh')
     if (row && row.client_id === clientId) {
-      this.db.prepare('DELETE FROM families WHERE id = ?').run(row.family_id as string)
+      this.sql.of('DELETE FROM families WHERE id = ?').run(row.family_id as string)
     }
   }
 
   /** Ends another of the account's sign-ins, as a lost computer's. */
   endFamily(caller: Caller, familyId: string): boolean {
     return (
-      this.db
-        .prepare('DELETE FROM families WHERE id = ? AND account_id = ?')
+      this.sql
+        .of('DELETE FROM families WHERE id = ? AND account_id = ?')
         .run(familyId, caller.accountId).changes > 0
     )
   }
 
   clients(caller: Caller): Record<string, unknown>[] {
-    const rows = this.db
-      .prepare('SELECT * FROM families WHERE account_id = ? ORDER BY last_used_at DESC')
+    const rows = this.sql
+      .of('SELECT * FROM families WHERE account_id = ? ORDER BY last_used_at DESC')
       .all(caller.accountId) as Row[]
     return rows.map((row) => ({
       id: row.id,
@@ -436,11 +443,19 @@ export class Accounts {
     }))
   }
 
+  /** How many sign-ins the caller's account has. */
+  clientCount(caller: Caller): number {
+    const row = this.sql
+      .of('SELECT COUNT(*) AS n FROM families WHERE account_id = ?')
+      .get(caller.accountId) as Row
+    return row.n as number
+  }
+
   updateClient(caller: Caller, patch: Record<string, unknown>): void {
     const text = (value: unknown): string | null =>
       typeof value === 'string' ? normalizeClientField(value) : null
-    this.db
-      .prepare(
+    this.sql
+      .of(
         `UPDATE families SET name = COALESCE(?, name), os = COALESCE(?, os),
            arch = COALESCE(?, arch), version = COALESCE(?, version),
            device_id = COALESCE(?, device_id), last_used_at = ? WHERE id = ?`,
@@ -468,13 +483,13 @@ export class Accounts {
 
   /** The addresses of the accounts, for the command line. */
   emails(): string[] {
-    const rows = this.db.prepare('SELECT email FROM accounts ORDER BY created_at').all() as Row[]
+    const rows = this.sql.of('SELECT email FROM accounts ORDER BY created_at').all() as Row[]
     return rows.map((row) => row.email as string)
   }
 
   /** Deletes an account and its sign-ins, for the command line. */
   remove(email: string): boolean {
-    return this.db.prepare('DELETE FROM accounts WHERE email = ?').run(email).changes > 0
+    return this.sql.of('DELETE FROM accounts WHERE email = ?').run(email).changes > 0
   }
 
   private checkClient(clientId: string): void {

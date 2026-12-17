@@ -47,15 +47,33 @@ function findBuffers(message: unknown): { buffers: ArrayBuffer[]; paths: Path[] 
   return { buffers, paths }
 }
 
+/** Whether `findBuffers` would find any, without the paths, which cost more than the look. */
+function hasBuffer(value: unknown, depth: number): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  if (value instanceof ArrayBuffer) return true
+  if (depth >= MAX_DEPTH || ArrayBuffer.isView(value)) return false
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) if (hasBuffer(value[i], depth + 1)) return true
+    return false
+  }
+  const record = value as Record<string, unknown>
+  for (const key of Object.keys(record)) if (hasBuffer(record[key], depth + 1)) return true
+  return false
+}
+
 /** One message as it goes on the socket. */
 export function encodeMessage(message: unknown): Buffer {
+  const text = JSON.stringify(message)
+  // An ArrayBuffer is `{}` in JSON, so most messages need no look for one.
+  if (!text.includes('{}') || !hasBuffer(message, 0)) {
+    const length = Buffer.byteLength(text)
+    const out = Buffer.allocUnsafe(HEADER_BYTES + length)
+    out.writeUInt32BE(length, 0)
+    out.write(text, HEADER_BYTES, 'utf8')
+    return out
+  }
   const { buffers, paths } = findBuffers(message)
   const header = Buffer.allocUnsafe(HEADER_BYTES)
-  if (buffers.length === 0) {
-    const body = Buffer.from(JSON.stringify(message), 'utf8')
-    header.writeUInt32BE(body.length, 0)
-    return Buffer.concat([header, body])
-  }
   const json = Buffer.from(
     JSON.stringify([message, paths], (_, value) => (value instanceof ArrayBuffer ? null : value)),
     'utf8',
@@ -131,8 +149,8 @@ export function socketPort<Out = unknown>(socket: Socket): PortChannel<Out> {
   let withBuffers = false
   let open = true
   let closed = false
-  let listener: ((data: unknown) => void) | null = null
-  const waiting: unknown[] = []
+  let listener: ((data: unknown, json?: string) => void) | null = null
+  const waiting: [data: unknown, json?: string][] = []
   const closeListeners: (() => void)[] = []
 
   const take = (count: number): Buffer => {
@@ -177,13 +195,15 @@ export function socketPort<Out = unknown>(socket: Socket): PortChannel<Out> {
       const body = take(length)
       length = -1
       let message: unknown
+      let json: string | undefined
       try {
-        message = withBuffers ? decodeWithBuffers(body) : JSON.parse(body.toString('utf8'))
+        if (withBuffers) message = decodeWithBuffers(body)
+        else message = JSON.parse((json = body.toString('utf8')))
       } catch {
         return fail()
       }
-      if (listener) listener(message)
-      else waiting.push(message)
+      if (listener) listener(message, json)
+      else waiting.push([message, json])
       if (!open) return
     }
   })
@@ -197,11 +217,14 @@ export function socketPort<Out = unknown>(socket: Socket): PortChannel<Out> {
 
   return {
     send: (message) => {
-      if (open && socket.writable) socket.write(encodeMessage(message))
+      if (!open || !socket.writable) return
+      const bytes = encodeMessage(message)
+      socket.write(bytes)
+      if ((bytes[0]! & 0x80) === 0) return bytes.length - HEADER_BYTES
     },
     onMessage: (next) => {
       listener = next
-      for (const message of waiting.splice(0)) next(message)
+      for (const [message, json] of waiting.splice(0)) next(message, json)
     },
     onClose: (next) => {
       if (closed) queueMicrotask(next)

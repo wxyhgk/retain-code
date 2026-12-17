@@ -25,6 +25,7 @@ import {
   type InitializeResponse,
   type McpServer as AcpMcpServer,
   type PromptResponse,
+  type SessionNotification,
   type SessionUpdate,
   type Stream,
 } from '@agentclientprotocol/sdk/unstable'
@@ -329,6 +330,7 @@ import {
   sessionMeta,
   type Removal,
 } from './hidden-sessions'
+import { checkedUpdate, inbound, PLAIN_UPDATE } from './inbound'
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
@@ -1108,11 +1110,13 @@ export class AcpConnection implements AgentConnection {
     private readonly transport: AcpTransport,
     private readonly hooks: AcpHooks,
   ) {
+    const updated = ({ sessionId, update }: SessionNotification): void => {
+      this.openAsks.ended(sessionId, update)
+      this.deliver(sessionId, update)
+    }
     const app = client({ name: 'Kettu' })
-      .onNotification(methods.client.session.update, (ctx) => {
-        this.openAsks.ended(ctx.params.sessionId, ctx.params.update)
-        this.deliver(ctx.params.sessionId, ctx.params.update)
-      })
+      .onNotification(PLAIN_UPDATE, checkedUpdate, (ctx) => updated(ctx.params))
+      .onNotification(methods.client.session.update, (ctx) => updated(ctx.params))
       .onRequest(methods.client.session.requestPermission, async (ctx) => {
         const target = this.targets.get(ctx.params.sessionId)
         if (!target) {
@@ -1855,22 +1859,23 @@ export class AcpConnection implements AgentConnection {
   /** Records traffic, and drops update variants the SDK's schema would reject noisily. */
   private tap(stream: Stream): Stream {
     const hooks = this.hooks
-    const readable = stream.readable.pipeThrough(
-      new TransformStream<AnyMessage, AnyMessage>({
-        transform: (message, controller) => {
-          hooks.traffic('in', message)
-          const variant = unknownVariant(message)
-          if (variant) {
-            const sessionId = (message as { params: { sessionId?: unknown } }).params.sessionId
-            hooks.ignored(
-              typeof sessionId === 'string' ? sessionId : null,
-              `session update ${variant}`,
-            )
-            return
-          }
-          controller.enqueue(this.normalizeIncomingMessage(message))
-        },
-      }),
+    const readable = inbound(
+      stream.readable,
+      (message) => {
+        hooks.traffic('in', message)
+        const variant = unknownVariant(message)
+        if (variant) {
+          const sessionId = (message as { params: { sessionId?: unknown } }).params.sessionId
+          hooks.ignored(
+            typeof sessionId === 'string' ? sessionId : null,
+            `session update ${variant}`,
+          )
+          return null
+        }
+        return this.normalizeIncomingMessage(message)
+      },
+      // Antigravity marks its warnings and suggestions by the chunk.
+      () => !this.agy,
     )
     const writer = stream.writable.getWriter()
     const writable = new WritableStream<AnyMessage>({

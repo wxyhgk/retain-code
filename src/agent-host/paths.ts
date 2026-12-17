@@ -95,12 +95,23 @@ export async function canonicalizePath(
   return trimTrailingSeparators(platform === 'win32' ? stripWindowsPrefix(real) : real, platform)
 }
 
+const POSIX_UNSETTLED = /\/(?:\.{0,2}(?:\/|$))/
+
+/**
+ * Whether a POSIX path is absolute and already as `normalize` without a trailing slash leaves it,
+ * as canonical paths are, so the paths compared for every session of a list need no more work.
+ */
+export function isSettledPosixPath(value: string): boolean {
+  return value.startsWith('/') && !POSIX_UNSETTLED.test(value)
+}
+
 /**
  * A key that is equal for two canonical paths naming the same folder. Windows compares
  * case-insensitively, including drive letters and UNC hosts; macOS and Linux compare
  * exactly, because `realpath` already returned the on-disk case.
  */
 export function pathKey(value: string, platform: Platform): string {
+  if (platform !== 'win32' && isSettledPosixPath(value)) return value
   const local = normalizeLocalPath(value, platform)
   const p = api(platform)
   if (platform === 'win32') {

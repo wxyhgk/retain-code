@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import { asciiChunks } from './tools/build/ascii-chunks'
+import { lazyChunks, lazyGroups } from './tools/build/lazy-chunks'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { pageRuntime } from './tools/build/page-runtime'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
@@ -43,6 +44,19 @@ function pluginEngine(): Plugin {
   }
 }
 
+// Large packages that a daemon may run for days without.
+const LAZY = {
+  zod: ['zod', 'zod-to-json-schema'],
+  ssh2: ['ssh2', 'asn1', 'bcrypt-pbkdf', 'tweetnacl', 'safer-buffer'],
+  'css-tree': ['css-tree', 'mdn-data', 'source-map-js'],
+  tldts: ['tldts', 'tldts-core'],
+  yaml: ['yaml'],
+  toml: ['@decimalturn/toml-patch'],
+  jszip: ['jszip', 'pako', 'readable-stream'],
+  mcp: ['@modelcontextprotocol/sdk'],
+  acp: ['@agentclientprotocol/sdk'],
+}
+
 export default defineConfig({
   root,
   resolve: { alias: { '@shared': source('src/shared') } },
@@ -58,6 +72,7 @@ export default defineConfig({
       [protocolBridgeNotice(root)],
     ),
     pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
+    lazyChunks(),
     asciiChunks(),
   ],
   build: {
@@ -66,7 +81,8 @@ export default defineConfig({
     emptyOutDir: true,
     rolldownOptions: {
       input: {
-        main: source('src/daemon/main.ts'),
+        main: source('src/daemon/entry.ts'),
+        cli: source('src/daemon/main.ts'),
         'agent-host': source('src/agent-host/node-main.ts'),
         'terminal-host': source('src/terminal-host/node-main.ts'),
         'device-host': source('src/device-host/node-main.ts'),
@@ -84,6 +100,7 @@ export default defineConfig({
         // V8 keeps the source of what it runs in memory, so the bundles leave out comments and
         // blanks. Names stay, for the stacks in logs and problem reports.
         minify: { compress: false, mangle: false, codegen: { removeWhitespace: true } },
+        codeSplitting: { groups: lazyGroups(LAZY) },
         entryFileNames: '[name].cjs',
         chunkFileNames: 'chunks/[name]-[hash].cjs',
       },

@@ -548,9 +548,14 @@ function allocateUnique(ctx: MapperContext, base: string): string {
   }
 }
 
-function isSuffixed(id: string, base: string): boolean {
-  const prefix = `${base}#`
-  return id.startsWith(prefix) && /^\d+$/.test(id.slice(prefix.length))
+/** Whether `id` is `prefix`, which ends in `#`, and a number, as `allocateUnique` makes them. */
+function isSuffixed(id: string, prefix: string): boolean {
+  // A long thread is searched for one id at a time, and hardly any has a `#` in this place.
+  return (
+    id.charCodeAt(prefix.length - 1) === 35 &&
+    id.startsWith(prefix) &&
+    /^\d+$/.test(id.slice(prefix.length))
+  )
 }
 
 function isOpenTool(entry: ThreadEntry | undefined): entry is ToolEntry {
@@ -587,9 +592,10 @@ export function messageEntryId(
       ctx.scope?.claimed?.add(typed)
       return typed
     }
+    const suffixed = `${typed}#`
     for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
       const candidate = ctx.thread.order[i]!
-      if (!isSuffixed(candidate, typed)) continue
+      if (!isSuffixed(candidate, suffixed)) continue
       const entry = ctx.thread.byId[candidate]
       if (entry && entry.kind === kind && entry.streaming) {
         ctx.scope?.messages?.set(key, candidate)
@@ -622,9 +628,10 @@ export function findMessageEntryId(
     const typed = `${base}#${kind}`
     const typedEntry = ctx.thread.byId[typed]
     if (typedEntry && typedEntry.kind === kind && typedEntry.streaming) return typed
+    const suffixed = `${typed}#`
     for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
       const candidate = ctx.thread.order[i]!
-      if (!isSuffixed(candidate, typed)) continue
+      if (!isSuffixed(candidate, suffixed)) continue
       const entry = ctx.thread.byId[candidate]
       if (entry && entry.kind === kind && entry.streaming) return candidate
     }
@@ -638,9 +645,10 @@ export function findActiveToolEntryId(ctx: MapperContext, toolCallId: string): s
   if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'tool' ? bound : null
   const base = `t:${toolCallId}`
   if (isOpenTool(ctx.thread.byId[base])) return base
+  const suffixed = `${base}#`
   for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
     const id = ctx.thread.order[i]!
-    if (isSuffixed(id, base) && isOpenTool(ctx.thread.byId[id])) return id
+    if (isSuffixed(id, suffixed) && isOpenTool(ctx.thread.byId[id])) return id
   }
   return null
 }
@@ -650,9 +658,10 @@ export function findToolEntryId(ctx: MapperContext, toolCallId: string): string 
   const bound = ctx.scope?.tools?.get(toolCallId)
   if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'tool' ? bound : null
   const base = `t:${toolCallId}`
+  const suffixed = `${base}#`
   for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
     const id = ctx.thread.order[i]!
-    if ((id === base || isSuffixed(id, base)) && ctx.thread.byId[id]?.kind === 'tool') return id
+    if ((id === base || isSuffixed(id, suffixed)) && ctx.thread.byId[id]?.kind === 'tool') return id
   }
   return null
 }
@@ -684,9 +693,10 @@ export function compactionEntryId(ctx: MapperContext, compactionId: string): str
     ctx.scope?.claimed?.add(base)
     return base
   }
+  const suffixed = `${base}#`
   for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
     const id = ctx.thread.order[i]!
-    if (!isSuffixed(id, base)) continue
+    if (!isSuffixed(id, suffixed)) continue
     const entry = ctx.thread.byId[id]
     if (entry?.kind === 'compaction' && entry.status === 'in_progress') {
       ctx.scope?.compactions?.set(compactionId, id)
@@ -725,9 +735,10 @@ export function findPlanEntryId(ctx: MapperContext, planId: string): string | nu
   const bound = ctx.scope?.plans?.get(planId)
   if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'plan' ? bound : null
   const base = `p:${planId}`
+  const suffixed = `${base}#`
   for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
     const id = ctx.thread.order[i]!
-    if ((id === base || isSuffixed(id, base)) && ctx.thread.byId[id]?.kind === 'plan') return id
+    if ((id === base || isSuffixed(id, suffixed)) && ctx.thread.byId[id]?.kind === 'plan') return id
   }
   return null
 }

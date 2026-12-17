@@ -220,7 +220,8 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       child = fork(this.config.modulePath, [], {
         env: this.config.env,
         // Never the daemon's own flags, such as --inspect, which a second process cannot take.
-        execArgv: [],
+        // `trimIdleHeap` collects an idle host's heap; V8's own reducer would do it twice more.
+        execArgv: ['--no-memory-reducer'],
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         // A group of its own, so Ctrl+C in the daemon's terminal reaches the daemon alone, which
         // stops the host in order; without the daemon the host stops when its IPC disconnects.

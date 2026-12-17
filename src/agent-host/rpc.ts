@@ -546,7 +546,9 @@ export class PortHub {
       return
     }
     const arrived = performance.now()
-    const reply = (response: FromPort<HostEvent>): FromPort<HostEvent> | null => {
+    const reply = (
+      response: FromPort<HostEvent>,
+    ): { sent: FromPort<HostEvent>; bytes: number | void } | null => {
       // The page may have gone while the request ran.
       if (!this.ports.has(portId)) return null
       // 读取会话状态类响应发出前，先冲刷对应会话积压的节流补丁，确保客户端看到的 seq 顺序不被打破。
@@ -576,8 +578,7 @@ export class PortHub {
         }
         if (next !== response.result) sent = { ...response, result: next }
       }
-      channel.send(sent)
-      return sent
+      return { sent, bytes: channel.send(sent) }
     }
     const method = message.method
     // Clients from before still ask for these: they learn why instead of taking it for an empty list.
@@ -632,15 +633,16 @@ export class PortHub {
         ? this.throttled(load, device.id, method, message.params, run)
         : { outcome: run(), shared: false }
     const answer = (response: FromPort<HostEvent>): void => {
-      const sent = reply(response)
-      if (!sent || !device) return
+      const replied = reply(response)
+      if (!replied || !device) return
+      const { sent, bytes } = replied
       const done = performance.now()
       withOperation(op, () =>
         logDeviceAnswer(method, {
           device: device.id,
           ms: Math.round(done - arrived),
           waitedMs: Math.round(ran - arrived),
-          bytes: responseBytes(sent),
+          bytes: bytes ?? responseBytes(sent),
           shared,
           ...(sent.type === 'error' ? { error: sent.error.code } : {}),
         }),

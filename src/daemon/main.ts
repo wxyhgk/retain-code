@@ -1,4 +1,4 @@
-// Entry of the `kettu` CLI under Node.js, built into out/daemon/main.cjs beside the hosts' bundles.
+// The `kettu` CLI under Node.js, built into out/daemon/cli.cjs beside the hosts' bundles.
 
 import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
@@ -47,6 +47,7 @@ import { nodeSystemReleaseForRun } from '../main/system-name'
 import { accountLine, login, logout, passwordLogin } from './account'
 import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
 import {
+  AlreadyRunning,
   callControl,
   connectControl,
   ControlError,
@@ -54,7 +55,6 @@ import {
   type ControlClient,
   type DaemonStatus,
 } from './control'
-import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
 import { markDebugRun, unmarkDebugRun } from './debug'
 import { changePort, directReport } from './direct'
 import {
@@ -65,7 +65,6 @@ import {
   pairHostLink,
 } from './host-cli'
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
-import { trimIdleHeap } from './idle-heap'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
@@ -74,7 +73,7 @@ import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
-import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
+import { controlSocketPath, DATA_ENV, dataPath, logFolderPath, SERVICE_ENV } from './paths'
 import { terminalQuestions } from './questions'
 import {
   devicesReport,
@@ -1130,7 +1129,6 @@ async function run(
         prune: true,
       })
       logProcessFailures({ rejections: false })
-      trimIdleHeap()
       const options = {
         dataPath: data,
         controlSocket: socket,
@@ -1139,9 +1137,10 @@ async function run(
         env: process.env,
         debug: command.debug,
       }
+      // No other command needs the daemon's own code, which is most of it.
       const daemon =
         command.kind === 'run'
-          ? await startDaemon(options)
+          ? await (await import('./daemon')).startDaemon(options)
           : await serve(socket, { ...options, listen: command.listen })
       await new Promise<void>((resolve) => {
         const stop = (): void => void daemon.stop().then(resolve)

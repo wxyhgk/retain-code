@@ -96,7 +96,7 @@ export interface ThreadStoreOptions {
   log: LogFn
   /** How long closing waits for the worker to fold the WAL before stopping it. */
   closeTimeoutMs?: number
-  /** Starts the reader with the first session that is read, not at once; the writer reads till then. */
+  /** Starts the reader with the first read that would wait for the writer, which reads till then. */
   readerOnDemand?: boolean
 }
 
@@ -511,9 +511,13 @@ export class ThreadStore {
     return this.readAfter(request, writes)
   }
 
-  /** A read of a session, by the reader after the session's writes in flight. */
+  /**
+   * A read of a session, by the reader after the session's writes in flight. A writer with nothing
+   * else to do reads as fast, so a reader, which takes a worker's memory, starts only with the
+   * first read that would wait for other work.
+   */
   private read<T>(request: Request, sessionId: string): Promise<T> {
-    this.wantReader()
+    if (this.writer.pending.size > 0) this.wantReader()
     return this.readAfter(request, this.writes.get(sessionId))
   }
 

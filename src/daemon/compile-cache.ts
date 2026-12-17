@@ -1,9 +1,14 @@
-// The hosts' compiled code, kept on disk so a host starts without compiling its bundle again.
-// Node.js reads the cache as it starts, from a variable, and checks each entry against its source.
+// The compiled code of the daemon, its hosts and the CLI, kept on disk so none compiles its bundle
+// at each start. Node.js checks each entry against its source; a host gets the folder in a
+// variable, which Node.js reads as it starts.
 
+import { statSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
-import { flushCompileCache } from 'node:module'
+import { enableCompileCache, flushCompileCache } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
+import { version } from '../../package.json'
+import { dataPath } from './paths'
 
 const NODE_ENV = 'NODE_COMPILE_CACHE'
 /** Tells a host that the cache is the daemon's, so one the user set is left to what it starts. */
@@ -11,6 +16,25 @@ const OWN_ENV = 'KETTU_COMPILE_CACHE'
 const FOLDER = 'compile-cache'
 /** Late enough that what starting up compiles is in it. */
 const WRITE_AFTER_MS = 15_000
+
+/**
+ * Turns the cache on for this process, the `kettu` command given. Only the daemon starts one, in a
+ * data folder that is there, and only the folder's owner reads it: what it holds is run as code.
+ */
+export function openCompileCache(command: string | undefined): void {
+  if (process.env[NODE_ENV] || process.env.NODE_DISABLE_COMPILE_CACHE) return
+  try {
+    const { platform, env } = process
+    const data = dataPath({ platform, home: os.homedir(), env, cwd: process.cwd() })
+    const folder = path.join(data, FOLDER, version)
+    const runs = command === 'run' || command === 'serve'
+    if (statSync(runs ? data : folder).uid !== process.getuid?.()) return
+    enableCompileCache(folder)
+    if (runs) setTimeout(flushCompileCache, WRITE_AFTER_MS).unref()
+  } catch {
+    // No folder yet, or none that can be read: the code is compiled, as without a cache.
+  }
+}
 
 /**
  * The variables that give a host the cache of this version of the daemon; none when the user's own

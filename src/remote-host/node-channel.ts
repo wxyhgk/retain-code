@@ -1,7 +1,13 @@
 // Node-native compression and synchronous AES-256-GCM for remote channels. Kept under
 // `src/remote-host/` so browser/web bundles never pull in `node:*` modules.
 
-import { createCipheriv, createDecipheriv, createHash, createHmac } from 'node:crypto'
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  createSecretKey,
+} from 'node:crypto'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { setCompression, type Compression } from '@shared/remote/channel'
 import {
@@ -13,6 +19,8 @@ import {
 
 const AES_256_KEY_LEN = 32
 const AES_GCM_TAG_LEN = 16
+/** Less than half the work of the default level on Kettu's JSON, for output about 4% longer. */
+const DEFLATE_OPTIONS = { level: 3, memLevel: 9 }
 
 function toUint8Array(buf: Buffer): Uint8Array {
   // Detach from Node's shared Buffer pool slabs so callers receive an exact-sized ArrayBuffer.
@@ -23,7 +31,7 @@ function toUint8Array(buf: Buffer): Uint8Array {
 
 /** Raw deflate (RFC 1951) backed by `node:zlib` instead of Web Streams (`Blob` + `Response`). */
 export const nodeCompression: Compression = {
-  deflate: async (body) => toUint8Array(deflateRawSync(body)),
+  deflate: async (body) => toUint8Array(deflateRawSync(body, DEFLATE_OPTIONS)),
   inflate: async (body, limit) => {
     if (limit < 0) return null
     try {
@@ -42,10 +50,11 @@ function nodeAesGcm(key: Uint8Array): AesGcm {
   if (key.length !== AES_256_KEY_LEN) {
     throw new RangeError(`AES-256-GCM key must be ${AES_256_KEY_LEN} bytes`)
   }
-  const raw = Buffer.from(key)
+  // Given raw bytes, each call would make a key object of its own, most of a short frame's cost.
+  const secret = createSecretKey(key)
   return {
     seal: async (nonce, plaintext, ad) => {
-      const cipher = createCipheriv('aes-256-gcm', raw, nonce, {
+      const cipher = createCipheriv('aes-256-gcm', secret, nonce, {
         authTagLength: AES_GCM_TAG_LEN,
       })
       if (ad.length > 0) cipher.setAAD(ad)
@@ -64,7 +73,7 @@ function nodeAesGcm(key: Uint8Array): AesGcm {
       }
       const body = ciphertext.subarray(0, ciphertext.length - AES_GCM_TAG_LEN)
       const tag = ciphertext.subarray(ciphertext.length - AES_GCM_TAG_LEN)
-      const decipher = createDecipheriv('aes-256-gcm', raw, nonce, {
+      const decipher = createDecipheriv('aes-256-gcm', secret, nonce, {
         authTagLength: AES_GCM_TAG_LEN,
       })
       if (ad.length > 0) decipher.setAAD(ad)

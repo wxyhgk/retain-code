@@ -8,6 +8,7 @@ import type { CommitSummary, GitStatus } from '@shared/git'
 import { CommandError, expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import { readGlabConfigFileHosts } from './glab'
 import {
+  changedPathspecs,
   parseConfigEntries,
   parseGithubRemote,
   parseGitlabRemote,
@@ -179,7 +180,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     if (cachedRefs) {
       // 引用纪元与 HEAD/分支/上游计数均未变化，跳过 resolveBaseRef/readBase/readCommits 子进程。
       ;[diffStat, fingerprint] = await Promise.all([
-        hasTrackedChanges ? readShortstat(ctx) : { insertions: 0, deletions: 0 },
+        hasTrackedChanges ? readShortstat(ctx, porcelain) : { insertions: 0, deletions: 0 },
         readFingerprint(ctx, info, porcelain),
       ])
       baseRef = cachedRefs.baseRef
@@ -187,7 +188,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       commits = cachedRefs.commits
     } else {
       ;[diffStat, baseRef, fingerprint] = await Promise.all([
-        hasTrackedChanges ? readShortstat(ctx) : { insertions: 0, deletions: 0 },
+        hasTrackedChanges ? readShortstat(ctx, porcelain) : { insertions: 0, deletions: 0 },
         resolveBaseRef(ctx, remote?.name ?? null),
         readFingerprint(ctx, info, porcelain),
       ])
@@ -449,8 +450,10 @@ async function fileSignature(path: string): Promise<string> {
 
 async function readShortstat(
   ctx: StatusContext,
+  porcelain: string,
 ): Promise<{ insertions: number; deletions: number }> {
-  const result = await git(ctx, ['diff', '--shortstat', '--no-ext-diff', 'HEAD', '--'])
+  const only = changedPathspecs(porcelain)
+  const result = await git(ctx, ['diff', '--shortstat', '--no-ext-diff', 'HEAD', '--', ...only])
   return parseShortstat(expectOk('git diff', result).stdout)
 }
 

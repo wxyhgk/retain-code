@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { isConfigSyncDomain, isValidSyncItemId } from '@shared/config-sync'
 import { Refused } from './accounts'
 import { readBytes, sendJson } from './http'
+import { Statements } from './statements'
 
 const MAX_ITEM_BYTES = 8 * 1024 * 1024
 const QUOTA_BYTES = 64 * 1024 * 1024
@@ -40,6 +41,7 @@ const SCHEMA = `
 
 export class SyncStore {
   private readonly db: DatabaseSync
+  private readonly sql: Statements
 
   /** `file` is the accounts' database, opened by `Accounts` before. */
   constructor(
@@ -48,6 +50,7 @@ export class SyncStore {
   ) {
     this.db = new DatabaseSync(file)
     this.db.exec(SCHEMA)
+    this.sql = new Statements(this.db)
   }
 
   close(): void {
@@ -83,8 +86,8 @@ export class SyncStore {
   }
 
   private vault(accountId: string): { generation: number; revision: number } {
-    const row = this.db
-      .prepare('SELECT generation, revision FROM vaults WHERE account_id = ?')
+    const row = this.sql
+      .of('SELECT generation, revision FROM vaults WHERE account_id = ?')
       .get(accountId) as Row | undefined
     return {
       generation: (row?.generation as number) ?? 1,
@@ -93,8 +96,8 @@ export class SyncStore {
   }
 
   private used(accountId: string): { usedBytes: number; itemCount: number } {
-    const row = this.db
-      .prepare(
+    const row = this.sql
+      .of(
         `SELECT COALESCE(SUM(LENGTH(ciphertext)), 0) AS bytes, COUNT(ciphertext) AS n
          FROM items WHERE account_id = ?`,
       )
@@ -115,8 +118,8 @@ export class SyncStore {
 
   private list(accountId: string, query: URLSearchParams) {
     const { generation, revision } = this.vault(accountId)
-    const rows = this.db
-      .prepare(
+    const rows = this.sql
+      .of(
         `SELECT domain, item_id, schema_version, etag, revision, updated_at, device_id,
                 LENGTH(ciphertext) AS size
          FROM items
@@ -149,8 +152,18 @@ export class SyncStore {
   }
 
   private item(accountId: string, domain: string, itemId: string): Row | undefined {
-    return this.db
-      .prepare('SELECT * FROM items WHERE account_id = ? AND domain = ? AND item_id = ?')
+    return this.sql
+      .of('SELECT * FROM items WHERE account_id = ? AND domain = ? AND item_id = ?')
+      .get(accountId, domain, itemId) as Row | undefined
+  }
+
+  /** What a write compares with: the item without its blob. */
+  private head(accountId: string, domain: string, itemId: string): Row | undefined {
+    return this.sql
+      .of(
+        `SELECT etag, schema_version, LENGTH(ciphertext) AS size
+         FROM items WHERE account_id = ? AND domain = ? AND item_id = ?`,
+      )
       .get(accountId, domain, itemId) as Row | undefined
   }
 
@@ -192,15 +205,15 @@ export class SyncStore {
         serverGeneration: vault.generation,
       })
     }
-    const before = this.item(accountId, domain, itemId)
+    const before = this.head(accountId, domain, itemId)
     if (!before && !ciphertext) throw new Refused(404, 'not_found', 'No such item')
-    const live = before && before.ciphertext !== null
+    const live = before && before.size !== null
     const { 'if-match': match, 'if-none-match': none } = headers
     if (live && ((none === '*' && ciphertext) || (match && match !== before.etag))) {
       throw new Refused(412, 'etag_mismatch', 'The item was changed', { currentEtag: before.etag })
     }
     const { usedBytes } = this.used(accountId)
-    const kept = live ? (before.ciphertext as Uint8Array).byteLength : 0
+    const kept = live ? (before.size as number) : 0
     if (ciphertext && usedBytes - kept + ciphertext.byteLength > QUOTA_BYTES) {
       throw new Refused(507, 'quota_exceeded', 'The vault is full', {
         usedBytes,
@@ -215,41 +228,44 @@ export class SyncStore {
     const etag = `"${digest}-${revision}"`
     const updatedAt = this.now()
     const device = headers['x-sync-device-id']
-    this.setVault(accountId, vault.generation, revision)
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO items (account_id, domain, item_id, schema_version, etag, revision,
+    this.sql.together(() => {
+      this.setVault(accountId, vault.generation, revision)
+      this.sql
+        .of(
+          `INSERT OR REPLACE INTO items (account_id, domain, item_id, schema_version, etag, revision,
            updated_at, ciphertext, device_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        accountId,
-        domain,
-        itemId,
-        Math.trunc(Number(headers['x-sync-schema-version'])) || Number(before?.schema_version ?? 1),
-        etag,
-        revision,
-        updatedAt,
-        ciphertext,
-        typeof device === 'string' ? device.slice(0, 128) : null,
-      )
+        )
+        .run(
+          accountId,
+          domain,
+          itemId,
+          Math.trunc(Number(headers['x-sync-schema-version'])) ||
+            Number(before?.schema_version ?? 1),
+          etag,
+          revision,
+          updatedAt,
+          ciphertext,
+          typeof device === 'string' ? device.slice(0, 128) : null,
+        )
+    })
     return {
       etag,
       revision,
       updatedAt,
       vaultGeneration: vault.generation,
-      usedBytes: this.used(accountId).usedBytes,
+      usedBytes: usedBytes - kept + (ciphertext?.byteLength ?? 0),
     }
   }
 
   private setVault(accountId: string, generation: number, revision: number): void {
-    this.db
-      .prepare('INSERT OR REPLACE INTO vaults (account_id, generation, revision) VALUES (?, ?, ?)')
+    this.sql
+      .of('INSERT OR REPLACE INTO vaults (account_id, generation, revision) VALUES (?, ?, ?)')
       .run(accountId, generation, revision)
   }
 
   private reset(accountId: string) {
     const { generation, revision } = this.vault(accountId)
-    this.db.prepare('DELETE FROM items WHERE account_id = ?').run(accountId)
+    this.sql.of('DELETE FROM items WHERE account_id = ?').run(accountId)
     this.setVault(accountId, generation + 1, revision)
     return { vaultGeneration: generation + 1, usedBytes: 0 }
   }

@@ -517,3 +517,55 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     ])
   })
 })
+
+describe('Outbox 在途窗口', () => {
+  it('已写出的回答按实际帧字节计入窗口，补丁仍按原文计，并原样带上已有的 JSON', async () => {
+    const sent: { text?: string; written?: (bytes: number) => void }[] = []
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlightBytes: 2000, highPriorityReserveBytes: 0 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(
+      {
+        channel: {
+          send: (_message, options) => {
+            sent.push(options ?? {})
+            return Promise.resolve()
+          },
+        },
+        transport: { buffered: () => 0, drained: () => Promise.resolve() },
+      },
+      0,
+    )
+    const answer = (id: number) => ({ type: 'response', id, result: 'x'.repeat(1500) })
+    const json = JSON.stringify(answer(1))
+    await outbox.push({ kind: 'json', value: answer(1) }, undefined, json)
+    await outbox.push({ kind: 'json', value: answer(2) })
+    expect(sent.map((one) => one.text)).toEqual([json])
+    // 压缩后只占窗口一小部分，下一条不必等设备确认。
+    sent[0]!.written!(100)
+    expect(sent).toHaveLength(2)
+    outbox.ack(2)
+
+    const patches = {
+      type: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId: 's',
+          seq: 1,
+          patches: [{ op: 'entry.appendText', id: 'e', text: 'x'.repeat(1500) }],
+        },
+      },
+    }
+    await outbox.push({ kind: 'json', value: patches })
+    await outbox.push({ kind: 'json', value: answer(3) })
+    expect(sent).toHaveLength(3)
+    sent[2]!.written!(100)
+    expect(sent).toHaveLength(3)
+    outbox.ack(3)
+    expect(sent).toHaveLength(4)
+  })
+})

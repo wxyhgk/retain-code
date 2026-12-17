@@ -236,36 +236,33 @@ function extractParsedKey(entry: ParsedKey | PublicKeyEntry): ParsedKey | null {
  * 带公钥指纹过滤的 OpenSSHAgent：仅返回与指定 SHA-256 指纹匹配的密钥，
  * 等价于 OpenSSH `IdentitiesOnly yes`，避免密钥数超过服务器 `MaxAuthTries` 上限。
  */
-class FilteredOpenSSHAgent extends OpenSSHAgent {
-  constructor(
-    socketPath: string,
-    private readonly expectedFingerprint: string,
-  ) {
-    super(socketPath)
-  }
-
-  override getIdentities(cb: IdentityCallback<ParsedKey>): void {
-    super.getIdentities((err, keys) => {
-      if (err) {
-        cb(err)
-        return
-      }
-      const list = Array.isArray(keys) ? keys : []
-      const matched: ParsedKey[] = []
-      for (const entry of list) {
-        const parsed = extractParsedKey(entry)
-        if (!parsed) continue
-        if (formatHostKeyFingerprint(parsed.getPublicSSH()) === this.expectedFingerprint) {
-          matched.push(parsed)
+function filteredOpenSSHAgent(socketPath: string, expectedFingerprint: string): OpenSSHAgent {
+  // Declared here so that ssh2 loads with the first connection, not with the host.
+  class FilteredOpenSSHAgent extends OpenSSHAgent {
+    override getIdentities(cb: IdentityCallback<ParsedKey>): void {
+      super.getIdentities((err, keys) => {
+        if (err) {
+          cb(err)
+          return
         }
-      }
-      if (matched.length === 0) {
-        cb(new SshAgentKeyNotFoundError(this.expectedFingerprint, list.length))
-        return
-      }
-      cb(null, matched)
-    })
+        const list = Array.isArray(keys) ? keys : []
+        const matched: ParsedKey[] = []
+        for (const entry of list) {
+          const parsed = extractParsedKey(entry)
+          if (!parsed) continue
+          if (formatHostKeyFingerprint(parsed.getPublicSSH()) === expectedFingerprint) {
+            matched.push(parsed)
+          }
+        }
+        if (matched.length === 0) {
+          cb(new SshAgentKeyNotFoundError(expectedFingerprint, list.length))
+          return
+        }
+        cb(null, matched)
+      })
+    }
   }
+  return new FilteredOpenSSHAgent(socketPath)
 }
 
 interface ResolvedAuth {
@@ -291,7 +288,7 @@ async function resolveAuth(
       meta.keyFingerprint ??
       (meta.agentPublicKey ? parseSshPublicKeyFilter(meta.agentPublicKey).fingerprint : undefined)
     const agent = pinnedFingerprint
-      ? new FilteredOpenSSHAgent(agentInfo.endpoint, pinnedFingerprint)
+      ? filteredOpenSSHAgent(agentInfo.endpoint, pinnedFingerprint)
       : new OpenSSHAgent(agentInfo.endpoint)
     return {
       connectConfig: { agent, readyTimeout: AGENT_CONNECT_TIMEOUT_MS },

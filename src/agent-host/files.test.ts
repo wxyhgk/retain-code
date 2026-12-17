@@ -343,6 +343,25 @@ describe('FilesService empty folders', () => {
     })
   })
 
+  it('lists the files in untracked folders, whatever the folders are called', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const git = (...args: string[]) => exec('git', args, { cwd: root, timeoutMs: 10_000 })
+    await git('init', '-q')
+    const names = ['[a] b', ':(top)c', '*', 'e\u0301', 'tab\there']
+    for (const name of names) {
+      await mkdir(path.join(root, name))
+      await writeFile(path.join(root, name, 'deep.ts'), '')
+    }
+    await writeFile(path.join(root, 'top.ts'), '')
+    await mkdir(path.join(root, 'nested'))
+    await exec('git', ['init', '-q'], { cwd: path.join(root, 'nested'), timeoutMs: 10_000 })
+    await writeFile(path.join(root, 'nested/in.ts'), '')
+    const all = [...names.map((name) => `${name}/deep.ts`), 'nested/in.ts', 'top.ts']
+    const normal = (paths: string[]) => paths.map((name) => name.normalize('NFC')).sort()
+    expect(normal((await files.list(root)).paths)).toEqual(normal(all))
+  })
+
   it('lists a folder emptied of its tracked files', async () => {
     const exec = createExec(() => process.env).exec
     const { root, files } = await setup(exec)

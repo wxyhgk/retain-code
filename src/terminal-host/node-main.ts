@@ -9,11 +9,13 @@ import type { MainToTerminalHost, TerminalHostToMain } from '@shared/host-contro
 import { identifyPort } from '@shared/remote/device'
 import { listenPorts } from '@shared/socket-port'
 import { ownCompileCache } from '../daemon/compile-cache'
+import { trimIdleHeap } from '../daemon/idle-heap'
 import { startTerminalHost } from './start'
 
 startHostLog('terminal-host')
 watchLoopStalls()
 ownCompileCache()
+trimIdleHeap()
 startHostInspector()
 
 // A port from the socket comes from no window, which main writes as -1.

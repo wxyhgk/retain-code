@@ -4240,6 +4240,9 @@ describe("agy's waiting-on-background detection", () => {
       rawInput: { steps: [] },
     })
 
+    // The turn's answer comes after all of them.
+    agy.end()
+    await turn
     const plansAfterSecond = base
       .entries()
       .filter((entry): entry is Extract<ThreadEntry, { kind: 'plan' }> => entry.kind === 'plan')
@@ -4251,9 +4254,6 @@ describe("agy's waiting-on-background detection", () => {
       { content: 'Run verification', priority: 'medium', status: 'pending' },
     ])
     expect(base.entries().some((entry) => entry.kind === 'tool')).toBe(false)
-
-    agy.end()
-    await turn
     agy.connection.close()
   })
 

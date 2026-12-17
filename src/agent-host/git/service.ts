@@ -43,6 +43,7 @@ import type {
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
+import { isSettledPosixPath } from '../paths'
 import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries } from './branches'
 import { createCoalescer, type Coalescer } from './coalesce'
 import { readCommitContext } from './commit-context'
@@ -157,6 +158,7 @@ export function projectKey(
   projectPath: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
+  if (platform !== 'win32' && isSettledPosixPath(projectPath)) return projectPath
   const path = platform === 'win32' ? win32 : posix
   if (!path.isAbsolute(projectPath))
     throw new Error(`Project path must be absolute: ${projectPath}`)

@@ -42,6 +42,7 @@ import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
 import type { FileHistory } from './file-history'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
+import { canName } from './git/parse'
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
 import { isAbsolutePath, pathKey } from './paths'
@@ -254,6 +255,20 @@ function gitOutput(label: string, result: ExecResult): string | null {
   return result.code === 0 ? result.stdout : null
 }
 
+/** The entries of `git ls-files -z -t --stage --deleted`, and the paths of those deleted. */
+function taggedEntries(output: string): { cached: string[]; gone: string[] } {
+  const cached: string[] = []
+  const gone: string[] = []
+  for (let from = 0; from < output.length;) {
+    let end = output.indexOf('\0', from)
+    if (end < 0) end = output.length
+    if (output[from] === 'R') gone.push(output.slice(output.indexOf('\t', from) + 1, end))
+    else if (end > from) cached.push(output.slice(from + 2, end))
+    from = end + 1
+  }
+  return { cached, gone }
+}
+
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 /** The text of `bytes`, and whether writing it back as UTF-8 gives the same bytes. */
@@ -416,11 +431,11 @@ export class FilesService {
    * Returns null when `root` is not in a git repository or git is unavailable.
    */
   private async listGit(root: string, limit: number, depth: number): Promise<FileList | null> {
-    const [staged, others, deleted, untracked, excluded] = await Promise.all([
-      this.git(root, ['ls-files', '-z', '--stage']),
-      this.git(root, ['ls-files', '-z', '--others', '--exclude-standard']),
-      this.git(root, ['ls-files', '-z', '--deleted']),
-      // Untracked folders, each once as `name/` however much it holds, where empty ones may be.
+    const [known, others, excluded] = await Promise.all([
+      // Tracked files, and those of them gone from disk.
+      this.git(root, ['ls-files', '-z', '-t', '--stage', '--deleted']),
+      // Untracked files, and each untracked folder once as `name/` however much it holds, also
+      // when it is empty.
       this.git(root, ['ls-files', '-z', '--others', '--directory', '--exclude-standard']),
       // An ignored folder once as `name/`, which git does not go into.
       this.git(root, [
@@ -432,25 +447,19 @@ export class FilesService {
         '--exclude-standard',
       ]),
     ])
-    const cached = gitOutput('git ls-files --stage', staged)
+    const listed = gitOutput('git ls-files --stage', known)
     const extra = gitOutput('git ls-files --others', others)
-    const gone = gitOutput('git ls-files --deleted', deleted)
-    const folders = gitOutput('git ls-files --directory', untracked)
     const ignored = gitOutput('git ls-files --ignored', excluded)
-    if (
-      cached === null ||
-      extra === null ||
-      gone === null ||
-      folders === null ||
-      ignored === null
-    ) {
-      return null
-    }
-    const missing = new Set(gone.split('\0'))
+    if (listed === null || extra === null || ignored === null) return null
+    const { cached, gone } = taggedEntries(listed)
+    const untracked = extra.split('\0').filter((entry) => entry !== '')
+    const folders = untracked.filter((entry) => entry.endsWith('/'))
+    const inFolders = folders.length === 0 ? '' : await this.untrackedIn(root, folders)
+    if (inFolders === null) return null
+    const missing = new Set(gone)
     const rawFiles: string[] = []
     const nestedRaw: string[] = []
-    for (const entry of cached.split('\0')) {
-      if (entry === '') continue
+    for (const entry of cached) {
       const tab = entry.indexOf('\t')
       if (tab <= 0) continue
       const filePath = entry.slice(tab + 1)
@@ -463,7 +472,10 @@ export class FilesService {
       }
       rawFiles.push(filePath)
     }
-    for (const entry of extra.split('\0')) {
+    for (const entry of untracked) {
+      if (!entry.endsWith('/') && !missing.has(entry)) rawFiles.push(entry)
+    }
+    for (const entry of inFolders.split('\0')) {
       if (entry === '') continue
       if (entry.endsWith('/')) {
         const prefix = entry.slice(0, -1)
@@ -477,8 +489,8 @@ export class FilesService {
     const ownPaths = sortedUnique(rawFiles)
     const nested = sortedUnique(nestedRaw)
     // A folder whose tracked files are all gone from disk is no untracked folder to git.
-    const emptied = this.foldersWithout(gone.split('\0'), ownPaths)
-    const empty = await this.emptyFolders(root, [...folders.split('\0'), ...emptied])
+    const emptied = this.foldersWithout(gone, ownPaths)
+    const empty = await this.emptyFolders(root, [...folders, ...emptied])
     // Git names the project's own folder when it ignores all of it, so nothing else is listed.
     if (depth === 0 && ignored.split('\0').includes('./')) {
       const truncated = ownPaths.length > limit
@@ -587,6 +599,16 @@ export class FilesService {
       ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
       truncated: truncatedPaths || ownIgnored.truncated || mergedIgnored.truncated,
     }
+  }
+
+  /**
+   * The untracked files in the untracked `folders`, and as `name/` the repositories there, NUL
+   * separated; null when git cannot answer.
+   */
+  private async untrackedIn(root: string, folders: readonly string[]): Promise<string | null> {
+    const args = ['ls-files', '-z', '--others', '--exclude-standard']
+    const only = canName(folders) ? ['--', ...folders.map((folder) => `:(literal)${folder}`)] : []
+    return gitOutput('git ls-files --others', await this.git(root, [...args, ...only]))
   }
 
   /** Merges ignored files and folders from the root and nested repositories under one `limit`. */
@@ -1233,6 +1255,8 @@ export class FilesService {
     // Matching is by line, and git would take a line break as two patterns.
     if (/[\r\n]/.test(query)) return EMPTY_SEARCH
     const result = await this.git(root, [
+      // macOS opens files one at a time, so git's usual eight threads only wait for each other.
+      ...(this.deps.platform === 'darwin' ? ['-c', 'grep.threads=4'] : []),
       'grep',
       '-z',
       '-n',

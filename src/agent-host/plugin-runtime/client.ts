@@ -455,7 +455,9 @@ export class PluginHostClient {
   ): void {
     const { callId, pluginId, name, args } = message
     if (!Number.isSafeInteger(callId)) return
-    const fail = (error: PluginError): void => port.send({ type: 'function-result', callId, error })
+    const fail = (error: PluginError): void => {
+      port.send({ type: 'function-result', callId, error })
+    }
     const functions = this.options.functions
     if (
       !isPluginId(pluginId) ||

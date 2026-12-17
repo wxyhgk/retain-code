@@ -4,8 +4,18 @@
 import { performance } from 'node:perf_hooks'
 import { writeLog } from './process-log'
 
-/** How often the loop is looked at: rarely enough to cost nothing, so only long stalls are sure to show. */
+/** How often the loop is looked at while it has work: so only long stalls are sure to show. */
 const TICK_MS = 200
+/**
+ * How often an idle loop is looked at, so that it can sleep: a request brings the short ticks back
+ * at once, and a longer stall of anything else shows in how busy the loop was since.
+ */
+const IDLE_TICK_MS = 10_000
+/** The loop is idle after this many short ticks in a row with next to nothing to do. */
+const IDLE_AFTER_TICKS = 10
+const IDLE_SHARE = 0.02
+/** Many short turns of the loop may add up to a stall's length; one stall leaves a high mean. */
+const STALL_MEAN_MS = 25
 const STALL_MS = 250
 /** A loop that keeps stalling writes one line per this long, with the rest counted in it. */
 const LINE_EVERY_MS = 10_000
@@ -21,10 +31,13 @@ const running = new Map<symbol, { name: string; startedAt: number }>()
 /** Names of requests that ended since the loop was last looked at. */
 const ended = new Set<string>()
 let watching = false
+/** Brings the short ticks back; does nothing while they run. */
+let wake = (): void => {}
 
 /** Notes that a request runs, under its method's name; call the result once it ends. */
 export function noteRequest(name: string): () => void {
   if (!watching) return () => {}
+  wake()
   const key = Symbol()
   running.set(key, { name, startedAt: performance.now() })
   return () => {
@@ -40,9 +53,21 @@ export function watchLoopStalls(): void {
   let cpu = process.cpuUsage()
   let wroteAt = -Infinity
   let held: { count: number; ms: number; cpuMs: number; requests: Set<string> } | null = null
-  setInterval(() => {
+  let load = performance.eventLoopUtilization()
+  let turns = loopTurns()
+  let quiet = 0
+  let every = TICK_MS
+  const tick = (): void => {
     const now = performance.now()
-    const late = now - last - TICK_MS
+    const since = performance.eventLoopUtilization(load)
+    load = performance.eventLoopUtilization()
+    const turned = Math.max(1, loopTurns() - turns)
+    turns += turned
+    let late = now - last - every
+    // The timer of an idle loop was rarely due during the stall, so the busy time tells instead.
+    if (every === IDLE_TICK_MS && since.active / turned >= STALL_MEAN_MS) {
+      late = Math.max(late, since.active)
+    }
     if (late >= STALL_MS) {
       const used = process.cpuUsage(cpu)
       const cpuMs = (used.user + used.system) / 1000
@@ -70,5 +95,24 @@ export function watchLoopStalls(): void {
     last = now
     cpu = process.cpuUsage()
     ended.clear()
-  }, TICK_MS).unref()
+    // Where the idle time is not counted, as in some Electron processes, the ticks stay short.
+    quiet = since.idle > 0 && since.utilization < IDLE_SHARE && running.size === 0 ? quiet + 1 : 0
+    schedule(quiet >= IDLE_AFTER_TICKS && held === null ? IDLE_TICK_MS : TICK_MS)
+  }
+  const schedule = (ms: number): void => {
+    every = ms
+    timer = setTimeout(tick, ms).unref()
+  }
+  let timer: NodeJS.Timeout
+  schedule(TICK_MS)
+  wake = () => {
+    if (every === TICK_MS) return
+    clearTimeout(timer)
+    quiet = -1
+    tick()
+  }
+}
+
+function loopTurns(): number {
+  return performance.nodeTiming.uvMetricsInfo?.loopCount ?? 0
 }

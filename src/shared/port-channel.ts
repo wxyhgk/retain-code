@@ -3,9 +3,11 @@
 
 /** One client's port to a host, carrying plain JSON values both ways. */
 export interface PortChannel<Out = unknown> {
-  send(message: Out): void
+  /** Returns the message's length as JSON in UTF-8, where the port makes it and it holds no binary. */
+  send(message: Out): number | void
   /** Messages that arrive before a listener is set wait for it. */
-  onMessage(listener: (data: unknown) => void): void
+  /** `json` is what `data` was parsed from, where the port has it, so it can go on as it came. */
+  onMessage(listener: (data: unknown, json?: string) => void): void
   onClose(listener: () => void): void
   close(): void
 }

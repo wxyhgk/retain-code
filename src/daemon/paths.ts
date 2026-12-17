@@ -3,6 +3,9 @@ import path from 'node:path'
 /** Names a data folder in place of the default, for tests and development. */
 export const DATA_ENV = 'KETTU_DAEMON_DATA'
 
+/** Set in the service's environment, so the daemon can say it runs as one. */
+export const SERVICE_ENV = 'KETTU_DAEMON_SERVICE'
+
 export interface DataPathInput {
   platform: NodeJS.Platform
   home: string

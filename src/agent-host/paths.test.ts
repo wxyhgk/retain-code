@@ -8,6 +8,7 @@ import {
   isAbsolutePath,
   isInside,
   normalizeLocalPath,
+  isSettledPosixPath,
   pathKey,
   samePath,
 } from './paths'
@@ -124,6 +125,17 @@ describe('normalizeLocalPath', () => {
 })
 
 describe('pathKey and samePath', () => {
+  it('leaves a POSIX path as it is only when normalizing would', () => {
+    for (const path of ['/a/b', '/a/.b', '/a/..b', '/a/b.', '/a/...', '/中 文/b']) {
+      expect(isSettledPosixPath(path)).toBe(true)
+      expect(pathKey(path, 'darwin')).toBe(path)
+    }
+    for (const path of ['/', '/a/', '/a//b', '/a/./b', '/a/../b', '/a/..', '/a/.', 'a/b', '']) {
+      expect(isSettledPosixPath(path)).toBe(false)
+    }
+    expect(pathKey('/a//b/../c/', 'linux')).toBe('/a/c')
+  })
+
   it('compares Windows paths case-insensitively, including drives and UNC hosts', () => {
     expect(samePath('C:\\Users\\Me\\Repo', 'c:\\users\\me\\repo\\', 'win32')).toBe(true)
     expect(samePath('C:/Users/Me/Repo', 'C:\\Users\\Me\\Repo', 'win32')).toBe(true)

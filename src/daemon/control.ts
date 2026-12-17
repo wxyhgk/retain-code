@@ -354,6 +354,18 @@ export class NotRunning extends Error {
   }
 }
 
+/** Something already listens on the data folder's control socket. */
+export class AlreadyRunning extends Error {
+  constructor(readonly pid: number | null) {
+    super(
+      pid === null
+        ? 'Something already listens on the control socket'
+        : `A Kettu daemon is already running on this data folder (pid ${pid})`,
+    )
+    this.name = 'AlreadyRunning'
+  }
+}
+
 type Request = { type: 'request'; id: number; method: string; params: unknown }
 type Reply =
   | { type: 'response'; id: number; result: unknown }

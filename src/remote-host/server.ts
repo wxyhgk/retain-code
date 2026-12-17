@@ -1605,11 +1605,11 @@ class DeviceSession {
       send: (value) => this.send(value),
       log: server.options.log,
     })
-    port.onMessage((data) => {
+    port.onMessage((data, json) => {
       if (this.answered(data)) return
       this.forwards.observe(data)
       this.fromHost(data)
-      this.toDevice(data)
+      this.toDevice(data, json)
     })
     port.onClose(() => void this.close('unavailable'))
     this.welcomed()
@@ -2695,10 +2695,14 @@ class DeviceSession {
   }
 
   /** A message from the agent host on its way to the device, a result's binary values as streams. */
-  private toDevice(data: unknown): void {
+  private toDevice(data: unknown, json?: string): void {
     const response = data as { type?: unknown; id?: unknown; result?: unknown }
     const binary =
-      typeof data === 'object' && data !== null && response.type === 'response'
+      // What came as JSON alone holds no binary value.
+      json === undefined &&
+      typeof data === 'object' &&
+      data !== null &&
+      response.type === 'response'
         ? findPlaces(response as Record<string, unknown>, 'result', isBinary)
         : []
     if (binary.length === 0) {
@@ -2711,9 +2715,9 @@ class DeviceSession {
         typeof response.id === 'number' &&
         response.result !== undefined
       ) {
-        const json = JSON.stringify(response.result)
-        if (json !== undefined) {
-          const raw = Buffer.from(json, 'utf8')
+        const result = JSON.stringify(response.result)
+        if (result !== undefined) {
+          const raw = Buffer.from(result, 'utf8')
           if (raw.length > STREAMED_RESPONSE_BYTES) {
             if (raw.length > MAX_MESSAGE) {
               return this.send({
@@ -2739,7 +2743,7 @@ class DeviceSession {
           }
         }
       }
-      return this.send(data)
+      return this.send(data, json)
     }
     const streams = binary.map(({ holder, key }) => {
       const bytes = bytesOf(holder[key] as ArrayBuffer | ArrayBufferView)
@@ -2876,10 +2880,11 @@ class DeviceSession {
     logDeviceLiveUpdate(trace.eventType, payload)
   }
 
-  private send(value: unknown): void {
+  /** Sends a value, whose JSON is `json` when that is at hand. */
+  private send(value: unknown, json?: string): void {
     if (!this.live) return
     const trace = this.traceFor(value)
-    this.outbox.push({ kind: 'json', value }, trace).catch((error: unknown) => {
+    this.outbox.push({ kind: 'json', value }, trace, json).catch((error: unknown) => {
       if (!this.live) return
       const { type, id } = value as { type?: unknown; id?: unknown }
       this.server.options.log(

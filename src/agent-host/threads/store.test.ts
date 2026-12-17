@@ -98,6 +98,35 @@ it('starts its workers again after they exit, and answers the requests after tha
   expect((await store.load('s1'))?.entries).toHaveLength(2)
 })
 
+it('starts a reader on demand only once a read would wait for the writer', async () => {
+  let release = (): void => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const started: string[] = []
+  const store = new ThreadStore({
+    file: tempFile(),
+    readerOnDemand: true,
+    createWorker: (data) => {
+      started.push(data.reader ? 'reader' : 'writer')
+      return busy(inThreadWorker(data), held)
+    },
+    log: () => {},
+  })
+  stores.push(store)
+  await store.ready
+  await store.write('s1', change('u0'))
+  expect((await store.page('s1'))?.entries).toHaveLength(1)
+  expect((await store.tail('s1', 0))?.entries).toHaveLength(1)
+  expect(started).toEqual(['writer'])
+  const load = store.load('s1')
+  const page = store.page('s1')
+  await vi.waitFor(() => expect(started).toEqual(['writer', 'reader']))
+  release()
+  expect((await load)?.entries).toHaveLength(1)
+  expect((await page)?.entries).toHaveLength(1)
+})
+
 it('answers a page read while a full load is still running', async () => {
   let release = (): void => {}
   const held = new Promise<void>((resolve) => {
