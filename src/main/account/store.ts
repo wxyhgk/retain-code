@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { normalizeDeviceId } from '@shared/account-api'
+import { ACCOUNT_URL, normalizeDeviceId } from '@shared/account-api'
 import { encodeAccountKeys, parseAccountKeys, type AccountKeys } from '@shared/account-key'
 import type { IdentityCipher } from '../remote-identity'
 import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
@@ -37,13 +37,13 @@ export interface StoredAccount {
    * account of the project's own service, which has none.
    */
   keys?: { value: string; encrypted: boolean }
-  /** The address of the service that made the sign-in; none in files of earlier versions. */
+  /** The address of the service that made the sign-in; none is the project's own service. */
   server?: string
 }
 
 /** Whether the sign-in is of the service at `base`, the only one its token may be sent to. */
 export function issuedBy(stored: StoredAccount, base: string): boolean {
-  return stored.server === undefined || stored.server === base
+  return (stored.server ?? ACCOUNT_URL) === base
 }
 
 export function accountFile(dataPath: string): string {

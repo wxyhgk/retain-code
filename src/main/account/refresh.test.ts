@@ -134,6 +134,16 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect(next.status().state).toBe('signed-out')
   })
 
+  it('never sends a sign-in of an earlier version, which names no service, to an own server', async () => {
+    const fetchMock = vi.fn<AccountFetch>(async () => json({ error: 'invalid_grant' }, 400))
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://kettu.example.com', fetchMock, () => now),
+    })
+    expect(account.status().state).toBe('signed-out')
+    expect(await account.currentToken()).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('deduplicates concurrent refresh callers across check, relayToken, currentToken, clients, and withAccessToken', async () => {
     const refreshGate = deferred<Response>()
     const refreshTokensSent: string[] = []

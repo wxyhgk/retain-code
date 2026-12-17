@@ -285,6 +285,8 @@ export async function logout(deps: AccountCommandDeps): Promise<number> {
  */
 export function createDaemonAccountAttacher(deps: {
   file: string
+  /** The service this daemon talks to, which the sign-in it is handed is for. */
+  server?: string
   cipher: IdentityCipher
   account: Pick<Account, 'signedIn' | 'reload'> | null
   log: { info(message: string): void; warn(message: string): void }
@@ -306,6 +308,7 @@ export function createDaemonAccountAttacher(deps: {
         return { status: 'other_account', accountId: activeId, clientId: null }
       }
       await writeAccount(deps.file, {
+        ...(deps.server ? { server: deps.server } : {}),
         profile: params.account,
         subscription: params.subscription,
         ...(await sealToken(params.refreshToken, deps.cipher)),

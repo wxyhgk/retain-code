@@ -1567,6 +1567,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     attachAccount: createDaemonAccountAttacher({
       file: accountFile(options.dataPath),
+      ...(accountBase ? { server: accountBase } : {}),
       cipher: NO_SYSTEM_ENCRYPTION,
       account,
       log,
