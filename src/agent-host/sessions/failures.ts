@@ -76,9 +76,9 @@ export class SessionFailures {
       | 'queue'
       | 'release'
       | 'removal'
+      | 'reports'
       | 'restoreConfig'
       | 'rewind'
-      | 'runs'
       | 'startOptions'
       | 'subagents'
       | 'switching'
@@ -219,14 +219,14 @@ export class SessionFailures {
           : notice.title
         const routineTurn =
           (turn
-            ? this.parts.runs.reportRun(live, {
+            ? this.parts.reports.reportRun(live, {
                 stopReason: null,
                 error: stopped,
                 usage: null,
                 turn,
               })
-            : false) || this.parts.runs.reportStep(live, turn, false, cutError)
-        this.parts.runs.resolveAutoFixTurn(live.id, { ok: false, error: stopped.message })
+            : false) || this.parts.reports.reportStep(live, turn, false, cutError)
+        this.parts.reports.resolveAutoFixTurn(live.id, { ok: false, error: stopped.message })
         if (!routineTurn) {
           this.deps.events.attention(
             live.id,
@@ -712,7 +712,7 @@ export class SessionFailures {
       throw invalidParams(t('agent.unknown', { agent: switchAgent.agentId }))
     }
     this.deps.agents.assertEnabled(switchAgent.agentId)
-    this.parts.runs.reportsSent.delete(sessionId)
+    this.parts.reports.reportsSent.delete(sessionId)
 
     const live = this.core.live.get(sessionId) ?? (await this.parts.release.revive(sessionId))
     if (live.opening) await live.opening
@@ -1228,13 +1228,16 @@ export class SessionFailures {
       this.parts.checkpoints.checkpoint(live)
       const runError = { message: title, detail: description }
       const routineTurn =
-        this.parts.runs.reportRun(live, {
+        this.parts.reports.reportRun(live, {
           stopReason: null,
           error: runError,
           usage: null,
           turn,
-        }) || this.parts.runs.reportStep(live, turn, false, `${title}: ${description}`)
-      this.parts.runs.resolveAutoFixTurn(live.id, { ok: false, error: `${title}: ${description}` })
+        }) || this.parts.reports.reportStep(live, turn, false, `${title}: ${description}`)
+      this.parts.reports.resolveAutoFixTurn(live.id, {
+        ok: false,
+        error: `${title}: ${description}`,
+      })
       if (!routineTurn) {
         this.deps.events.attention(live.id, 'error', this.core.titleOf(live), description)
       }
@@ -1284,7 +1287,7 @@ export class SessionFailures {
     }
     this.parts.limits.planContinue(live.record)
     this.core.touch(live.id)
-    this.parts.runs.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
+    this.parts.reports.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
     this.parts.decisions.maybeEmitAutoTurnFailedInbox(live, turn, {
       title: t('notice.turnFailed'),
       description: failure.message,

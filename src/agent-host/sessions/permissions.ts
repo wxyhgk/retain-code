@@ -92,7 +92,7 @@ export class SessionPermissions {
       | 'prompts'
       | 'queue'
       | 'release'
-      | 'runs'
+      | 'reports'
       | 'ssh'
       | 'startOptions'
       | 'summaries'
@@ -631,7 +631,7 @@ export class SessionPermissions {
     const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
     const hasPolicyGate =
       live.routineScope === null &&
-      !this.parts.runs.autoFixSessions.has(live.id) &&
+      !this.parts.reports.autoFixSessions.has(live.id) &&
       (live.record.origin === 'task' ||
         ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
           !isRanked(harnessOf(live.record.agentId)) &&
@@ -751,7 +751,7 @@ export class SessionPermissions {
     }
     // Headless AutoFix sessions have no interactive UI prompt; anything outside their workspace
     // permission scope must be rejected immediately rather than hanging indefinitely.
-    if (this.parts.runs.autoFixSessions.has(live.id)) {
+    if (this.parts.reports.autoFixSessions.has(live.id)) {
       const deny = request.options.find((option) => option.kind === 'reject_once')
       this.core.emit(live, [
         {
@@ -788,7 +788,7 @@ export class SessionPermissions {
       config: live.thread.session.config,
       hasRoutineScope: live.routineScope !== null,
       routineTurnEnded: live.routineTurnEnded,
-      isAutoFix: this.parts.runs.autoFixSessions.has(live.id),
+      isAutoFix: this.parts.reports.autoFixSessions.has(live.id),
       isPlainToolRequest,
       toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
       risk: computedRisk,

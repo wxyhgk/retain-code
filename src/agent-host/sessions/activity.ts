@@ -46,7 +46,7 @@ export class SessionActivityState {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'botAccess' | 'recovery' | 'runs' | 'sideChat' | 'stop' | 'switching'
+      'botAccess' | 'recovery' | 'reports' | 'sideChat' | 'stop' | 'switching'
     >,
   ) {}
 
@@ -197,11 +197,11 @@ export class SessionActivityState {
   familyBusy(sessionId: string, ownTurn: boolean): boolean {
     const own = this.core.live.get(sessionId)
     if (own && this.workOpen(own, ownTurn)) return true
-    if ((this.parts.runs.reportsOwed.get(sessionId) ?? 0) > 0) return true
+    if ((this.parts.reports.reportsOwed.get(sessionId) ?? 0) > 0) return true
     for (const record of this.parts.stop.cascadeDescendants(sessionId)) {
       // A subagent counts through its parent's report, which knows when one ended unseen.
       if (record.origin === 'subagent') continue
-      if ((this.parts.runs.reportsOwed.get(record.id) ?? 0) > 0) return true
+      if ((this.parts.reports.reportsOwed.get(record.id) ?? 0) > 0) return true
       const live = this.core.live.get(record.id)
       if (live && this.workOpen(live, true)) return true
     }

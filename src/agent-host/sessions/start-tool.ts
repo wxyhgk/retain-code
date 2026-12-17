@@ -79,7 +79,7 @@ export class SessionStartTool {
       | 'prompts'
       | 'queue'
       | 'release'
-      | 'runs'
+      | 'reports'
       | 'startOptions'
       | 'switching'
       | 'toolSessions'
@@ -526,7 +526,7 @@ export class SessionStartTool {
     const parentLive =
       this.core.live.get(params.sessionId) ?? (await this.parts.release.revive(params.sessionId))
     // User-initiated delegation resets report pausing so the child's result always returns.
-    this.parts.runs.reportsSent.delete(params.sessionId)
+    this.parts.reports.reportsSent.delete(params.sessionId)
 
     const options = {
       ...this.parts.startOptions.carriedOptions(params.sessionId, params.agentId),

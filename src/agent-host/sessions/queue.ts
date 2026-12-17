@@ -90,7 +90,7 @@ export class SessionQueue {
       | 'recovery'
       | 'release'
       | 'removal'
-      | 'runs'
+      | 'reports'
       | 'subagents'
       | 'suggestions'
       | 'switching'
@@ -122,7 +122,7 @@ export class SessionQueue {
     const language = options?.language
     const channel = options?.channel
     if (!kettu && !from) {
-      this.parts.runs.reportsSent.delete(sessionId)
+      this.parts.reports.reportsSent.delete(sessionId)
       const active = this.core.live.get(sessionId)
       // 收到新的用户人工输入时取消本轮结束保持已读的预约，确保后续回复正常提醒用户。
       if (active?.turn && !active.turn.ended) active.turn.markReadOnEnd = false

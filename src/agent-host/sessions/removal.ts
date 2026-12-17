@@ -69,8 +69,8 @@ export class SessionRemoval {
       | 'queue'
       | 'recovery'
       | 'release'
+      | 'reports'
       | 'rewind'
-      | 'runs'
       | 'sideChat'
       | 'summaries'
       | 'switching'
@@ -511,7 +511,7 @@ export class SessionRemoval {
     if (stopped) {
       await connection?.cancel(live.record.acpSessionId).catch(() => {})
       this.parts.turns.finishTurn(live, stopped, 'cancelled')
-      this.parts.runs.reportRun(live, {
+      this.parts.reports.reportRun(live, {
         stopReason: 'cancelled',
         error: null,
         usage: null,
@@ -812,7 +812,7 @@ export class SessionRemoval {
     this.parts.titles.forget(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
-    this.parts.runs.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
+    this.parts.reports.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
     let rev: number | undefined
     if (known && !portIds && this.parts.summaries.isListedOrigin(record?.origin)) {
       const projectKey = record?.projectPath

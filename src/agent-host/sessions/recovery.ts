@@ -117,7 +117,7 @@ export class SessionRecovery {
       | 'connection'
       | 'prompts'
       | 'release'
-      | 'runs'
+      | 'reports'
       | 'summaries'
       | 'switching'
       | 'worktrees'
@@ -380,7 +380,7 @@ export class SessionRecovery {
     try {
       const interrupted = record.interrupted
       if (!interrupted) return { resumed: false }
-      this.parts.runs.reportsSent.delete(sessionId)
+      this.parts.reports.reportsSent.delete(sessionId)
       const live = await this.parts.release.revive(sessionId)
       if (!live.record.interrupted) return { resumed: false }
       if (
@@ -751,7 +751,7 @@ export class SessionRecovery {
         return
       }
 
-      this.parts.runs.reportsSent.delete(sessionId)
+      this.parts.reports.reportsSent.delete(sessionId)
       delete live.record.cancelledLimit
       const promptText =
         interrupted.reason === 'update'

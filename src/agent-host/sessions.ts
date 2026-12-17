@@ -412,13 +412,13 @@ export class SessionManager {
     this.parts.ssh.sshExecWaits.clear()
     for (const resolve of this.parts.ssh.sshRolloutWaits.values()) resolve({ decision: 'ended' })
     this.parts.ssh.sshRolloutWaits.clear()
-    for (const timer of this.parts.runs.autoFixTurnTimers.values()) clearTimeout(timer)
-    this.parts.runs.autoFixTurnTimers.clear()
-    for (const resolve of this.parts.runs.autoFixTurnWaits.values()) {
+    for (const timer of this.parts.reports.autoFixTurnTimers.values()) clearTimeout(timer)
+    this.parts.reports.autoFixTurnTimers.clear()
+    for (const resolve of this.parts.reports.autoFixTurnWaits.values()) {
       resolve({ ok: false, error: 'Host shutting down' })
     }
-    this.parts.runs.autoFixTurnWaits.clear()
-    this.parts.runs.autoFixSessions.clear()
+    this.parts.reports.autoFixTurnWaits.clear()
+    this.parts.reports.autoFixSessions.clear()
     for (const timer of this.parts.effects.cacheReads.values()) clearTimeout(timer)
     this.parts.effects.cacheReads.clear()
     for (const timer of this.parts.limits.continues.values()) clearTimeout(timer)
@@ -2170,11 +2170,11 @@ export class SessionManager {
   }
 
   cardsChanged(sessionId: string): void {
-    this.parts.runs.cardsChanged(sessionId)
+    this.parts.reports.cardsChanged(sessionId)
   }
 
   hasActiveWritesInProject(projectPath: string): boolean {
-    return this.parts.runs.hasActiveWritesInProject(projectPath)
+    return this.parts.reports.hasActiveWritesInProject(projectPath)
   }
 
   runAutoFixTurn(params: {
@@ -2186,7 +2186,7 @@ export class SessionManager {
     signal?: AbortSignal
     timeoutMs?: number
   }): Promise<{ ok: boolean; sessionId: string | null; error: string | null }> {
-    return this.parts.runs.runAutoFixTurn(params)
+    return this.parts.reports.runAutoFixTurn(params)
   }
 
   rewind(
@@ -2601,19 +2601,19 @@ export class SessionManager {
     stopReason: StopReason | null
     round: number
   }): Promise<void> {
-    return this.parts.runs.deliverCrossHostReport(params)
+    return this.parts.reports.deliverCrossHostReport(params)
   }
 
   deliverWorkflowReport(sessionId: string, text: string, from: FromSession): Promise<void> {
-    return this.parts.runs.deliverWorkflowReport(sessionId, text, from)
+    return this.parts.reports.deliverWorkflowReport(sessionId, text, from)
   }
 
   deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<boolean> {
-    return this.parts.runs.deliverBotReport(sessionId, text, from)
+    return this.parts.reports.deliverBotReport(sessionId, text, from)
   }
 
   showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
-    return this.parts.runs.showBotReport(sessionId, text, from)
+    return this.parts.reports.showBotReport(sessionId, text, from)
   }
 
   inspectWorktree(sessionId: string): Promise<WorktreeInspection & { others: string[] }> {

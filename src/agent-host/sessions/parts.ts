@@ -107,9 +107,9 @@ export interface SessionParts {
   readonly refresh: SessionRefresh
   readonly release: SessionRelease
   readonly removal: SessionRemoval
+  readonly reports: SessionReports
   readonly restoreConfig: SessionRestoreConfig
   readonly rewind: SessionRewind
-  readonly runs: SessionReports
   readonly sideChat: SessionSideQuestions
   readonly ssh: SessionSshCards
   readonly startOptions: SessionStartOptions
@@ -177,9 +177,9 @@ export function createSessionParts(deps: SessionManagerDeps): {
     refresh: new SessionRefresh(deps, core, parts),
     release: new SessionRelease(deps, core, parts),
     removal: new SessionRemoval(deps, core, parts),
+    reports: new SessionReports(deps, core, parts),
     restoreConfig: new SessionRestoreConfig(deps, core, parts),
     rewind: new SessionRewind(deps, core, parts),
-    runs: new SessionReports(deps, core, parts),
     sideChat: new SessionSideQuestions(deps, core, parts),
     ssh: new SessionSshCards(deps, core, parts),
     startOptions: new SessionStartOptions(deps, core, parts),

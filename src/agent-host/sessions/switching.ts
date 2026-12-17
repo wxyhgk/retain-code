@@ -65,8 +65,8 @@ export class SessionSwitching {
       | 'queue'
       | 'release'
       | 'removal'
+      | 'reports'
       | 'rewind'
-      | 'runs'
       | 'sideChat'
       | 'startOptions'
       | 'suggestions'
@@ -385,7 +385,7 @@ export class SessionSwitching {
     this.parts.worktrees.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     if (!this.deps.agents.has(agentId)) throw invalidParams(t('agent.unknown', { agent: agentId }))
     this.deps.agents.assertEnabled(agentId)
-    this.parts.runs.reportsSent.delete(sessionId)
+    this.parts.reports.reportsSent.delete(sessionId)
     this.parts.limits.limitRelayChain.delete(sessionId)
     const hydrated = this.parts.prompts.hydrate(params.content)
     const live = await this.parts.release.revive(sessionId)

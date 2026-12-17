@@ -93,7 +93,7 @@ export class SessionPrompts {
       | 'queue'
       | 'release'
       | 'removal'
-      | 'runs'
+      | 'reports'
       | 'subagents'
       | 'switching'
       | 'titles'
@@ -119,7 +119,7 @@ export class SessionPrompts {
     this.assertRegistered(sessionId)
     await this.parts.subagents.assertSubagentCanPrompt(sessionId)
     this.parts.worktrees.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
-    this.parts.runs.reportsSent.delete(sessionId)
+    this.parts.reports.reportsSent.delete(sessionId)
     this.parts.limits.limitRelayChain.delete(sessionId)
     const revived = await this.parts.release.revive(sessionId)
     if (

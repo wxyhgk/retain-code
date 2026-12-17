@@ -337,8 +337,8 @@ export class SessionTurns {
       | 'queue'
       | 'recovery'
       | 'release'
+      | 'reports'
       | 'rewind'
-      | 'runs'
       | 'startTool'
       | 'subagents'
       | 'suggestions'
@@ -1201,7 +1201,7 @@ export class SessionTurns {
     turn.attachments = []
     this.deps.mcp?.turnEnded(live.id)
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
-    this.parts.runs.reportTurn(live, turn, stopReason)
+    this.parts.reports.reportTurn(live, turn, stopReason)
     // A turn ended by an error has no stop reason; its failure sets the ending.
     if (stopReason) {
       const endedAt = this.core.now()
@@ -1519,13 +1519,13 @@ export class SessionTurns {
     if (!autoCompactContinues) {
       const cancelledStep = stopReason === 'cancelled' && !chosen && !chosenInterSession
       const routineTurn =
-        this.parts.runs.reportRun(live, {
+        this.parts.reports.reportRun(live, {
           stopReason,
           error: null,
           usage: turnTokens ?? null,
           turn,
-        }) || this.parts.runs.reportStep(live, turn, cancelledStep)
-      this.parts.runs.resolveAutoFixTurn(live.id, {
+        }) || this.parts.reports.reportStep(live, turn, cancelledStep)
+      this.parts.reports.resolveAutoFixTurn(live.id, {
         ok: stopReason === 'end_turn',
         error: stopReason === 'end_turn' ? null : `Turn ended with ${stopReason}`,
       })
@@ -2086,13 +2086,13 @@ export class SessionTurns {
         ? `${runError.message}: ${runError.detail}`
         : runError.message
     const routineTurn =
-      this.parts.runs.reportRun(live, {
+      this.parts.reports.reportRun(live, {
         stopReason: null,
         error: runError,
         usage: null,
         turn,
-      }) || this.parts.runs.reportStep(live, turn, false, stepError)
-    this.parts.runs.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
+      }) || this.parts.reports.reportStep(live, turn, false, stepError)
+    this.parts.reports.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
     if (!routineTurn) {
       this.deps.events.attention(
         live.id,

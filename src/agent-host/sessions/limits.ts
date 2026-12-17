@@ -97,8 +97,8 @@ export class SessionLimits {
       | 'queue'
       | 'release'
       | 'removal'
+      | 'reports'
       | 'rewind'
-      | 'runs'
       | 'switching'
       | 'turns'
       | 'viewers'
@@ -389,13 +389,13 @@ export class SessionLimits {
             ? `${runError.message}: ${runError.detail}`
             : runError.message
         const routineTurn =
-          this.parts.runs.reportRun(live, {
+          this.parts.reports.reportRun(live, {
             stopReason: null,
             error: runError,
             usage: null,
             turn: ctx.turn,
-          }) || this.parts.runs.reportStep(live, ctx.turn, false, stepError)
-        this.parts.runs.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
+          }) || this.parts.reports.reportStep(live, ctx.turn, false, stepError)
+        this.parts.reports.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
         if (!routineTurn) {
           this.deps.events.attention(
             live.id,

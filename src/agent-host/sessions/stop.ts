@@ -28,7 +28,7 @@ export class SessionStop {
       | 'permissions'
       | 'queue'
       | 'release'
-      | 'runs'
+      | 'reports'
       | 'subagents'
       | 'toolSessions'
       | 'turns'
@@ -404,7 +404,7 @@ export class SessionStop {
         })
         this.core.persist(live)
         this.core.touch(live.id)
-        this.parts.runs.reportStep(live, null, true)
+        this.parts.reports.reportStep(live, null, true)
       }
     }
     // Settle any remaining non-blocking permission cards after the turn ends.

@@ -21,7 +21,7 @@ export class SessionCompact {
       | 'checkpoints'
       | 'interSession'
       | 'queue'
-      | 'runs'
+      | 'reports'
       | 'suggestions'
       | 'switching'
       | 'turns'
@@ -231,13 +231,13 @@ export class SessionCompact {
       this.core.persist(live)
       this.core.touch(live.id)
       const routineTurn =
-        this.parts.runs.reportRun(live, {
+        this.parts.reports.reportRun(live, {
           stopReason: null,
           error: { message: overflowTitle },
           usage: null,
           turn,
-        }) || this.parts.runs.reportStep(live, turn, false, overflowTitle)
-      this.parts.runs.resolveAutoFixTurn(live.id, { ok: false, error: overflowTitle })
+        }) || this.parts.reports.reportStep(live, turn, false, overflowTitle)
+      this.parts.reports.resolveAutoFixTurn(live.id, { ok: false, error: overflowTitle })
       if (!routineTurn) {
         this.deps.events.attention(live.id, 'error', this.core.titleOf(live), overflowTitle)
       }
