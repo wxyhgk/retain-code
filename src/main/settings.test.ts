@@ -1558,7 +1558,7 @@ describe('the fonts the user picks', () => {
 })
 
 describe('the pages the sidebar lists', () => {
-  const ALL = ['overview', 'artifacts', 'routines', 'marketplace', 'usage', 'remoteDesktop']
+  const ALL = ['overview', 'artifacts', 'apps', 'routines', 'marketplace', 'usage', 'remoteDesktop']
 
   it('shows every page in its default order until the user changes them', async () => {
     const { appearance } = (await SettingsStore.load(dir)).get()
@@ -1567,7 +1567,15 @@ describe('the pages the sidebar lists', () => {
   })
 
   it('keeps a stored order and hidden pages on load', async () => {
-    const order = ['usage', 'marketplace', 'overview', 'routines', 'artifacts', 'remoteDesktop']
+    const order = [
+      'usage',
+      'marketplace',
+      'overview',
+      'routines',
+      'artifacts',
+      'apps',
+      'remoteDesktop',
+    ]
     await save({ version: 1, appearance: { sidebarOrder: order, sidebarHidden: ['usage'] } })
     const { appearance } = (await SettingsStore.load(dir)).get()
     expect(appearance.sidebarOrder).toEqual(order)
@@ -1588,6 +1596,7 @@ describe('the pages the sidebar lists', () => {
       'remoteDesktop',
       'overview',
       'artifacts',
+      'apps',
       'routines',
       'marketplace',
     ])
@@ -1609,7 +1618,15 @@ describe('the pages the sidebar lists', () => {
   })
 
   it('takes an order of every page once and hidden pages in a change', () => {
-    const order = ['routines', 'overview', 'usage', 'artifacts', 'marketplace', 'remoteDesktop']
+    const order = [
+      'routines',
+      'overview',
+      'usage',
+      'artifacts',
+      'apps',
+      'marketplace',
+      'remoteDesktop',
+    ]
     expect(
       validateSettingsPatch({ appearance: { sidebarOrder: order, sidebarHidden: ['overview'] } }),
     ).toEqual({ appearance: { sidebarOrder: order, sidebarHidden: ['overview'] } })
@@ -1623,10 +1640,28 @@ describe('the pages the sidebar lists', () => {
 
   it('refuses an order that leaves out, repeats or adds a page', () => {
     for (const bad of [
-      ['overview', 'artifacts', 'routines', 'marketplace', 'usage'],
-      ['overview', 'artifacts', 'routines', 'marketplace', 'usage', 'remoteDesktop', 'usage'],
-      ['overview', 'artifacts', 'routines', 'marketplace', 'usage', 'newSession'],
-      ['overview', 'artifacts', 'routines', 'marketplace', 'usage', 'remoteDesktop', 'later-page'],
+      ['overview', 'artifacts', 'apps', 'routines', 'marketplace', 'usage'],
+      [
+        'overview',
+        'artifacts',
+        'apps',
+        'routines',
+        'marketplace',
+        'usage',
+        'remoteDesktop',
+        'usage',
+      ],
+      ['overview', 'artifacts', 'apps', 'routines', 'marketplace', 'usage', 'newSession'],
+      [
+        'overview',
+        'artifacts',
+        'apps',
+        'routines',
+        'marketplace',
+        'usage',
+        'remoteDesktop',
+        'later-page',
+      ],
       'overview',
       null,
     ]) {

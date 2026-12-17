@@ -28,6 +28,7 @@ import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifact
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { artifactHost, hostAt, routineHost } from '@renderer/lib/host'
 import { hostSupportsArchivedLazy, useArchivedStatsStore } from '@renderer/stores/archived-sessions'
+import { useWindowApps } from '@renderer/stores/apps'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
@@ -117,6 +118,7 @@ export function useSearchEntries(options?: {
   const tasks = useTaskEntries()
   const workflows = useWorkflowEntries()
   const artifacts = useArtifactEntries()
+  const apps = useAppEntries()
   const routines = useRoutineEntries()
   const projects = useProjectEntries()
   const actions = useActionEntries()
@@ -130,6 +132,7 @@ export function useSearchEntries(options?: {
       ...tasks,
       ...workflows,
       ...artifacts,
+      ...apps,
       ...routines,
       ...projects,
       ...actions,
@@ -143,6 +146,7 @@ export function useSearchEntries(options?: {
       tasks,
       workflows,
       artifacts,
+      apps,
       routines,
       projects,
       actions,
@@ -734,6 +738,35 @@ function useArtifactEntries(): SearchEntry[] {
         }
       }),
     [list, away, openedAt, projectName, named, hostName, t],
+  )
+}
+
+function useAppEntries(): SearchEntry[] {
+  const { t } = useTranslation('apps')
+  const { apps } = useWindowApps()
+  const hostName = useHostName()
+  const namesHosts = useNamesHosts()
+  const only = useOnlyHost()
+  const named = namesHosts && only === undefined
+
+  return useMemo(
+    () =>
+      apps.map(({ hostId, app }): SearchEntry => {
+        const { name, description } = app.manifest
+        const host = named ? hostName(hostId) : null
+        return {
+          kind: 'app',
+          key: `app:${hostId ?? ''}/${app.id}`,
+          title: name,
+          meta: [host, description ?? t(`kind.${app.kind}`)].filter(Boolean).join(' \u00b7 '),
+          trailing: shortAgo(app.updatedAt),
+          haystack: haystackOf(name, description, host),
+          at: app.updatedAt,
+          hostId,
+          app,
+        }
+      }),
+    [apps, named, hostName, t],
   )
 }
 

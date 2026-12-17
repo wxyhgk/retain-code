@@ -104,6 +104,7 @@ const PreviewFloatingChat = lazy(() =>
     default: module.PreviewFloatingChat,
   })),
 )
+const AppPane = lazy(() => import('@renderer/features/apps/app-pane'))
 const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
 const DevicesPane = lazy(() => import('@renderer/features/devices/devices-pane'))
 const ComputerPane = lazy(() => import('@renderer/features/computer/computer-pane'))
@@ -959,6 +960,8 @@ export function SidePanelArea({
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : held === 'plugin' ? (
                           <PluginPane panel={renderPanel} projectPath={renderProjectPath} />
+                        ) : held === 'app' ? (
+                          <AppPane panel={renderPanel} />
                         ) : (
                           artifactId && (
                             <ArtifactViewer

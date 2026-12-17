@@ -117,6 +117,7 @@ import {
   ROUTINE_TOOLS,
   type RoutineTools,
 } from '../routines/tools'
+import { APP_TOOL_NAMES, APP_TOOLS, isAppToolName, type AppTools } from '../mini-apps/tools'
 import {
   isMcpToolName,
   MCP_ASKING_TOOLS,
@@ -319,6 +320,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [REPORT_TOOLS, 'reports'],
       [WORKFLOW_TOOLS, 'workflows'],
       [SETTINGS_TOOLS, 'settings'],
+      [APP_TOOLS, 'artifacts'],
       [ROUTINE_TOOLS, 'routines'],
       [MCP_TOOLS, 'mcp'],
       [BOT_TOOLS, 'bots'],
@@ -330,14 +332,15 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
     .concat([[GUIDE_TOOL, 'sessions']]),
 )
 /**
- * The tools a tiered list holds behind the gateway: those of Bots, Routines, the Marketplace, MCP
- * servers, settings and the control tree, which act only when the user asks. Each already runs without the agent's
+ * The tools a tiered list holds behind the gateway: those of Bots, apps, Routines, the Marketplace,
+ * MCP servers, settings and the control tree, which act only when the user asks. Each already runs without the agent's
  * own ask, since each that changes something waits for Kettu's card, so the gateway does too.
  */
 const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...MARKET_AUTO_ALLOW,
   ...EXTENSION_TOOL_NAMES,
   ...SETTINGS_TOOL_NAMES,
+  ...APP_TOOL_NAMES,
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
   ...BOT_TOOL_NAMES,
@@ -346,6 +349,7 @@ const TIERED_TOOLS: ReadonlySet<string> = new Set([
 /** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
 const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
   artifacts: 'artifacts',
+  apps: 'artifacts',
   sessions: 'sessions',
   workflows: 'workflows',
   browser: 'browser',
@@ -417,6 +421,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
   'create_workflow',
   ...STEP_TOOL_NAMES,
+  ...APP_TOOL_NAMES,
   'answer_work_request',
   'escalate_work_request',
   'report_delivery',
@@ -534,6 +539,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   settings?: SettingsTools
   /** Kettu's own features as a tree of paths; without it the service lists none of its tools. */
   control?: Pick<ControlTreeService, 'call'>
+  /** The app tools of the host's small apps; without them the service lists none. */
+  apps?: AppTools
   /** The Routine tools of the host's Routines; without them the service lists none. */
   routines?: RoutineTools
   /** The tools of the host's MCP library; without them the service lists none. */
@@ -740,6 +747,7 @@ function entry(
         ...MARKET_AUTO_ALLOW,
         ...EXTENSION_TOOL_NAMES,
         ...SETTINGS_TOOL_NAMES,
+        ...APP_TOOL_NAMES,
         ...ROUTINE_TOOL_NAMES,
         ...MCP_TOOL_NAMES,
         ...BOT_TOOL_NAMES,
@@ -1479,6 +1487,7 @@ export class ArtifactService {
       ...(this.deps.extensions ? EXTENSION_TOOLS : []),
       ...workflowTools,
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
+      ...(this.deps.apps ? APP_TOOLS : []),
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
       ...(this.deps.mcp ? MCP_TOOLS : []),
       ...botTools,
@@ -2934,6 +2943,15 @@ export class ArtifactService {
     if (ssh && isSshToolName(name)) {
       try {
         return await ssh.call(name, input, caller)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const apps = this.deps.apps
+    if (apps && isAppToolName(name)) {
+      try {
+        return await apps.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

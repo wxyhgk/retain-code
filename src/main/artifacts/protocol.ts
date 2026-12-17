@@ -72,6 +72,8 @@ export interface ArtifactSource {
   declared?(id: string, strict: boolean): void
   /** The type viewers' files, which a typed artifact's origin serves. */
   viewers?: ViewerFiles
+  /** The mini apps on origins of this scheme, which answer for themselves. */
+  apps?: { has(host: string): boolean; respond(request: Request): Promise<Response> }
   /** The interface language, which a type's viewer speaks. */
   locale?: () => Locale
 }
@@ -173,6 +175,8 @@ function runtimeRequest(request: Request, source: ArtifactSource): Promise<Respo
 
 /** Answers one request on an artifact origin: a file of the version it names, or of the latest. */
 export async function respond(request: Request, source: ArtifactSource): Promise<Response> {
+  const appHost = artifactHost(request.url)
+  if (appHost && source.apps?.has(appHost)) return source.apps.respond(request)
   if (isRuntimeRequest(request.url)) return runtimeRequest(request, source)
   if (request.method !== 'GET') return answer(405)
   const wanted = parseRequest(request.url, (host) => source.artifactOf(host))

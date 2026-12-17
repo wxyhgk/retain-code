@@ -37,6 +37,9 @@ import {
 } from '@renderer/components/affect/command-menu'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { AppIcon } from '@renderer/features/apps/app-icon'
+import { askNewApp } from '@renderer/features/apps/dialogs-store'
+import { APPS_ICON } from '@renderer/features/apps/icon'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { WORKFLOW_ICON } from '@renderer/features/session/new-session/workflow-picks'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
@@ -59,6 +62,8 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   openArtifact,
+  openApp,
+  openApps,
   openArtifacts,
   openBot,
   openBotEditor,
@@ -151,6 +156,12 @@ function runAction(action: SearchAction): void {
     case 'openArtifacts':
       openArtifacts()
       break
+    case 'openApps':
+      openApps()
+      break
+    case 'newApp':
+      askNewApp()
+      break
     case 'openRoutines':
       openRoutines()
       break
@@ -221,6 +232,9 @@ function openEntry(entry: SearchEntry): void {
     case 'artifact':
       openArtifact(entry.artifactId)
       break
+    case 'app':
+      openApp(entry.hostId, entry.app.id)
+      break
     case 'routine':
       openRoutine(entry.routineId)
       break
@@ -256,6 +270,7 @@ const SCOPE_OF_KIND: Partial<Record<ResultGroup['key'], Exclude<SearchScope, 'al
   workflow: 'workflows',
   conversation: 'conversations',
   artifact: 'artifacts',
+  app: 'apps',
   routine: 'routines',
   project: 'projects',
   section: 'settings',
@@ -538,6 +553,8 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   openOverview: KanbanIcon,
   openUsage: PieChartIcon,
   openArtifacts: StackStarIcon,
+  openApps: APPS_ICON,
+  newApp: Add01Icon,
   openRoutines: TimeScheduleIcon,
   openMarketplace: Store01Icon,
   openRemoteDesktop: ComputerIcon,
@@ -608,6 +625,8 @@ function commandOf(entry: SearchEntry): Command {
       return { ...base, logo: <ProjectMark icon={entry.icon} repo={entry.repo} folderSize={18} /> }
     case 'artifact':
       return { ...base, icon: <Icon icon={KIND_ICON[entry.artifactKind]} size={16} /> }
+    case 'app':
+      return { ...base, icon: <AppIcon app={entry.app} size={16} /> }
     case 'routine':
       return { ...base, icon: <Icon icon={Clock01Icon} size={16} /> }
     case 'section':

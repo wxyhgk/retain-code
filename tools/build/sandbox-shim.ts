@@ -1,21 +1,27 @@
-// Bundles the sandbox virtual filesystem bootstrap shim as an IIFE string for `virtual:kettu-sandbox-shim`.
+// Bundles a script that runs first in a frame as an IIFE string: the sandbox virtual filesystem
+// shim for `virtual:kettu-sandbox-shim`, and the mini apps' for `virtual:kettu-app-shim`.
 
 import { build, type Plugin, type Rolldown } from 'vite'
 
 const ID = 'virtual:kettu-sandbox-shim'
-const RESOLVED = `\0${ID}`
 /** Temporary global exposed by the bundled shim and deleted right after execution. */
 export const SANDBOX_SHIM_GLOBAL = '__kettuSandboxShim'
 
+/** `entry` exports `start(config)` for the script that runs first in a mini app's page. */
+export function appShim(entry: string): Plugin {
+  return sandboxShim(entry, 'virtual:kettu-app-shim', '__kettuAppShim')
+}
+
 /** `entry` exports `start(config)` for the sandbox bootstrap module. */
-export function sandboxShim(entry: string): Plugin {
+export function sandboxShim(entry: string, name = ID, global = SANDBOX_SHIM_GLOBAL): Plugin {
+  const resolved = `\0${name}`
   return {
-    name: 'kettu:sandbox-shim',
+    name: `kettu:${name.slice('virtual:kettu-'.length)}`,
     resolveId(id) {
-      return id === ID ? RESOLVED : null
+      return id === name ? resolved : null
     },
     async load(id) {
-      if (id !== RESOLVED) return null
+      if (id !== resolved) return null
       const built = (await build({
         configFile: false,
         logLevel: 'warn',
@@ -24,7 +30,7 @@ export function sandboxShim(entry: string): Plugin {
           write: false,
           minify: true,
           target: 'es2022',
-          lib: { entry, formats: ['iife'], name: SANDBOX_SHIM_GLOBAL },
+          lib: { entry, formats: ['iife'], name: global },
         },
       })) as Rolldown.RolldownOutput | Rolldown.RolldownOutput[]
       const output = (Array.isArray(built) ? built[0]! : built).output[0]

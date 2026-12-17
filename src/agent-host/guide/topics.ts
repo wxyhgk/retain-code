@@ -8,12 +8,14 @@ import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { WORKING_RUNS } from '@shared/routines'
+import { appsGuide } from '../mini-apps/guide'
 
 export const GUIDE_TOPICS = [
   'artifacts',
   'files',
   'canvas',
   'runtime',
+  'apps',
   'sessions',
   'workflows',
   'browser',
@@ -803,6 +805,14 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "user's other computers, SSH servers, plugins, artifacts and apps made in Kettu. Use it when " +
       'the user asks what Kettu has or wants something done in Kettu itself.',
     body: control,
+  },
+  {
+    name: 'kettu-apps',
+    topic: 'apps',
+    description: () =>
+      'Make or change a small app the user keeps and opens inside Kettu, such as a tracker, a ' +
+      'form or a tool of their own, when the user asks for one.',
+    body: appsGuide,
   },
   {
     name: 'kettu-routines',

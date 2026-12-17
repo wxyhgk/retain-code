@@ -22,6 +22,7 @@ import {
 } from './hosts'
 import { hostOfSession, useSessionsStore } from './sessions'
 import { useViewStore } from './view'
+import { useWebHostStore } from './web-host'
 
 export { resolveActiveHostId }
 
@@ -136,7 +137,9 @@ export function useNamesHosts(): boolean {
 export function useHostName(): (hostId: string | null) => string {
   const { t } = useTranslation('shell')
   const hosts = useOtherHosts()
-  const localLabel = useLocalHostLabel(t(isMac ? 'windowHost.thisMac' : 'windowHost.thisComputer'))
+  const ownLabel = useLocalHostLabel(t(isMac ? 'windowHost.thisMac' : 'windowHost.thisComputer'))
+  // A browser is on another computer than the one it shows.
+  const localLabel = useWebHostStore((s) => s.host?.name) || ownLabel
   return useCallback(
     (hostId) => {
       if (hostId === null) return localLabel

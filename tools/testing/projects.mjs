@@ -18,7 +18,10 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/opencode/connection.test.ts',
   'src/agent-host/pi/connection.test.ts',
   'src/agent-host/worktrees/copy.test.ts',
+  'src/agent-host/mini-apps/runner.test.ts',
   'src/agent-host/no-push.test.ts',
+  'src/agent-host/mini-apps/page-calls.test.ts',
+  'src/agent-host/mini-apps/programs.test.ts',
   'src/agent-host/worktrees/git.test.ts',
   'src/agent-host/worktrees/task-folder.test.ts',
   'src/agent-host/plugin-runtime/client.test.ts',
@@ -56,6 +59,7 @@ export const INTEGRATION_TESTS = [
  * (`isolate: false`) without cross-file state leaks.
  */
 export const ISOLATED_UNIT_TESTS = [
+  'src/main/apps/frames.test.ts',
   'src/agent-host/bots/bot-chats.test.ts',
   'src/agent-host/bots/bots.test.ts',
   'src/agent-host/bots/webhooks.test.ts',

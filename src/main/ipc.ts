@@ -1334,6 +1334,13 @@ export function registerIpcHandlers({
 
   handle('artifact:open', 1, ({ event }, id) => artifacts.open(event.sender, id))
   handle('artifact:close', 1, ({ event }, url) => artifacts.close(event.sender, url))
+  handle('app-frame:open', 3, ({ event }, hostId, appId, network) =>
+    artifacts.apps.open(event.sender, hostId, appId, network),
+  )
+  handle('app-frame:close', 1, ({ event }, url) => artifacts.apps.close(event.sender, url))
+  handle('app-frame:answer', 2, ({ event }, id, part) =>
+    artifacts.apps.answer(event.sender, id, part),
+  )
   handle('genui:open-frame', 1, ({ event }, html) => genUiFrames.open(event.sender, html))
   // A plugin's file editor runs in the same isolated frame; its page may hold a library or two.
   handle('genui:open-editor-frame', 1, ({ event }, html) =>

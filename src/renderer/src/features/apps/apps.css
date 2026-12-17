@@ -1,0 +1,557 @@
+/* The Apps page, an open app and an app's dialogs. */
+
+.k-app-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.k-app-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+}
+.k-app-tile[data-large] {
+  width: 48px;
+  height: 48px;
+}
+
+/* ---------- The page ---------- */
+
+.k-apps-drag {
+  position: absolute;
+  z-index: 0;
+  inset: 0 0 auto;
+  height: 40px;
+}
+.k-apps {
+  position: relative;
+  max-width: 960px;
+  margin: 0 auto;
+}
+.k-apps__notices {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: 16px;
+}
+.k-apps__notices:empty {
+  display: none;
+}
+.k-apps__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: calc(14px * var(--spacing-scale));
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.k-app-card-pending {
+  height: 132px;
+  border-radius: var(--radius-card);
+}
+.k-apps__none {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: 48px 16px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.k-apps__none b {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.k-apps__none p {
+  margin: 0 0 8px;
+}
+
+/* ---------- Making one ---------- */
+
+.k-app-maker {
+  margin: 22px 0 28px;
+}
+.k-app-maker[data-first] {
+  max-width: 600px;
+  margin: 12vh auto 0;
+}
+.k-app-maker__first {
+  margin-bottom: 20px;
+  text-align: center;
+}
+.k-app-maker__first h2 {
+  font-size: var(--text-title);
+  line-height: 1.3;
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.k-app-maker__first p {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+.k-app-maker__card {
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+.k-app-maker__card:focus-within {
+  border-color: var(--border-strong);
+}
+.k-app-maker__card textarea {
+  display: block;
+  width: 100%;
+  min-height: 60px;
+  max-height: 200px;
+  padding: 12px 14px 4px;
+  border: 0;
+  outline: none;
+  resize: none;
+  field-sizing: content;
+  background: transparent;
+  font-size: var(--ui-size);
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.k-app-maker__card textarea::placeholder {
+  color: var(--text-placeholder);
+}
+.k-app-maker__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: 8px;
+}
+.k-app-maker__hint {
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.k-app-maker__ideas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: 16px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+
+/* ---------- A card ---------- */
+
+.k-app-card {
+  position: relative;
+  min-width: 0;
+}
+.k-app-card__open {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-height: 132px;
+  padding: 14px;
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-card);
+  text-align: left;
+  outline: none;
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+.k-app-card:hover .k-app-card__open {
+  border-color: var(--border-strong);
+}
+.k-app-card__open:focus-visible {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+/* Room on the right for More, which lies over the card. */
+.k-app-card__text {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 1px 26px 0 0;
+}
+.k-app-card__text b {
+  overflow: hidden;
+  font-size: var(--ui-size);
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-app-card__text small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.k-app-card__facts {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  max-width: 62%;
+  font-size: var(--text-small);
+  line-height: 20px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-app-card__marks {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.k-app-card__marks button {
+  pointer-events: auto;
+}
+.k-app-card__more {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+.k-app-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  font-size: var(--text-small);
+  line-height: 20px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.k-app-state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+.k-app-state[data-tone='good'] i {
+  background: var(--success);
+}
+.k-app-state[data-tone='busy'] i {
+  background: var(--control-on);
+}
+.k-app-state[data-tone='ask'] i {
+  background: var(--attention-dot);
+}
+.k-app-state[data-tone='bad'] i {
+  background: var(--danger);
+}
+.k-app-errors {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius);
+  background: var(--danger-tint);
+  font-size: var(--text-small);
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--danger);
+  white-space: nowrap;
+}
+.k-app-errors:hover {
+  background: var(--danger-border);
+}
+.k-app-errors:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ---------- An open app ---------- */
+
+.k-app-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.k-app-bar {
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.k-app-bar__lead {
+  margin-left: -8px;
+}
+.k-app-bar__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-app-bar__host {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.k-app-bar__gap {
+  flex: 1;
+}
+.k-app-bar__tools {
+  flex: none;
+  gap: calc(6px * var(--spacing-scale));
+}
+.k-app-page__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.k-app-stage,
+.k-app-cover,
+.k-app-message,
+.k-app-frame {
+  position: absolute;
+  inset: 0;
+}
+.k-app-cover {
+  background: var(--bg-app);
+}
+.k-app-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 6px;
+  overflow-y: auto;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.k-app-message h2 {
+  max-width: 420px;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.k-app-message__hint {
+  max-width: 420px;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.k-app-message__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: 14px;
+}
+.k-app-command {
+  display: block;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  text-align: left;
+  word-break: break-all;
+}
+.k-app-away {
+  padding: 16px;
+}
+
+/* ---------- Its dialogs ---------- */
+
+.k-app-dialog > * {
+  min-width: 0;
+}
+.k-app-dialog__wait {
+  display: grid;
+  place-items: center;
+  height: 120px;
+  color: var(--text-tertiary);
+}
+.k-app-dialog__none {
+  color: var(--text-tertiary);
+}
+.k-app-dialog__end {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.k-app-dialog__end small {
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-tertiary);
+  text-wrap: pretty;
+}
+.k-app-dialog__end button {
+  flex: none;
+}
+.k-app-list {
+  max-height: 300px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  list-style: none;
+}
+.k-app-list > li + li {
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.k-app-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 12px;
+}
+.k-app-item > span:has(> b),
+.k-app-item > code {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.k-app-item > code {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.k-app-item b {
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-medium);
+}
+.k-app-item small,
+.k-app-folders small {
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+.k-app-item__ends {
+  display: flex;
+  flex: none;
+  gap: calc(6px * var(--spacing-scale));
+}
+.k-app-folders {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.k-app-folders span {
+  display: grid;
+}
+.k-app-folders b {
+  font-weight: var(--weight-medium);
+}
+.k-app-error {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+}
+.k-app-error code {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.k-app-error small {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+.k-app-log {
+  max-height: 360px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: var(--radius-card);
+  background: var(--bg-code-block);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.k-app-log:focus-visible {
+  outline: 2px solid var(--focus);
+}
+.k-app-label {
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.k-app-templates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.k-app-template {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-card);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+.k-app-template:hover {
+  border-color: var(--border-strong);
+}
+.k-app-template:has(:checked) {
+  border-color: var(--control-on);
+  background: var(--control-on-tint);
+}
+.k-app-template:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.k-app-template input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.k-app-template b {
+  font-weight: var(--weight-medium);
+}
+.k-app-template small {
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+@container k-page (max-width: 560px) {
+  .k-apps__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .k-app-maker[data-first] {
+    margin-top: 32px;
+  }
+  .k-app-maker__hint {
+    flex-basis: 100%;
+  }
+}

@@ -7,6 +7,7 @@ import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { appShim, sandboxShim } from './tools/build/sandbox-shim'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
@@ -112,6 +113,8 @@ export default defineConfig({
       cn({ full: true, out: 'src/lib/cn-tables.ts' }),
       notices(),
       runtime(),
+      appShim(resolve('src/renderer/src/web/app-shim.ts')),
+      sandboxShim(resolve('src/renderer/src/web/sandbox-shim.ts')),
       pdfjsData(),
       noCircularChunks(),
     ],

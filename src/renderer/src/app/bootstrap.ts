@@ -129,7 +129,10 @@ import {
   loadAutoFixSnapshot,
   receiveAutoFixWatch,
 } from '@renderer/stores/autofix'
+import { appStreamEvent } from '@renderer/features/apps/page-streams'
 import { hostLoadClosed, hostLoadOpened, receiveLoad } from '@renderer/stores/host-load'
+import { controlTreeChanged } from '@renderer/stores/control-tree'
+import { appsChanged } from '@renderer/stores/apps'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import {
   forgetInboxSession,
@@ -439,6 +442,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       receiveSshForwards(hostId, event.forwards)
       return
   }
+  if (event.type === 'apps.changed') appsChanged(hostId)
+  if (event.type === 'controlTree.changed') controlTreeChanged(hostId)
+  if (event.type === 'apps.runtime') appStreamEvent(event.stream, event.answer)
   receiveArtifactEvent(event, hostId)
   receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
@@ -984,6 +990,7 @@ export function bootstrap(): Promise<unknown> {
         void draftSyncHostOpened(hostId)
         elsewhereHostOpened(hostId)
         artifactsHostOpened(hostId)
+        appsChanged(hostId)
         routinesHostOpened(hostId)
         botsHostOpened(hostId)
         tasksHostOpened(hostId)

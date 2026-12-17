@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 import { pageRuntime } from './tools/build/page-runtime.ts'
-import { sandboxShim } from './tools/build/sandbox-shim.ts'
+import { appShim, sandboxShim } from './tools/build/sandbox-shim.ts'
 import { INTEGRATION_TESTS, ISOLATED_UNIT_TESTS } from './tools/testing/projects.mjs'
 
 // Replaces barrel imports from `@hugeicons/core-free-icons` (~42 MB across thousands of ESM files)
@@ -35,6 +35,7 @@ export default defineConfig({
     hugeiconsStub(),
     pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts')),
     sandboxShim(resolve('src/renderer/src/web/sandbox-shim.ts')),
+    appShim(resolve('src/renderer/src/web/app-shim.ts')),
   ],
   resolve: {
     alias: [

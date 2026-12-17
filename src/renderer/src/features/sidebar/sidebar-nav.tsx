@@ -47,6 +47,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     more: t('nav.more'),
     overview: t('nav.overview'),
     artifacts: t('nav.artifacts'),
+    apps: t('nav.apps'),
     routines: t('nav.routines'),
     marketplace: t('nav.marketplace'),
     usage: tu('nav.usage'),
@@ -77,6 +78,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     if (main.kind === 'overview') return 'overview'
     if (main.kind === 'artifacts' || (main.kind === 'artifact' && main.back.kind === 'artifacts'))
       return 'artifacts'
+    if (main.kind === 'apps' || main.kind === 'app') return 'apps'
     if (main.kind === 'routines' || main.kind === 'routine') return 'routines'
     if (main.kind === 'marketplace') return 'marketplace'
     if (main.kind === 'usage') return 'usage'
@@ -99,6 +101,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         overviewBadge.waiting > 0 ? <OverviewBadge waiting={overviewBadge.waiting} /> : undefined,
     },
     artifacts: {},
+    apps: {},
     routines: { end: routines.end, ariaLabel: routines.name },
     marketplace: {
       end: marketplaceSignal ? <MarketplaceSignalMark signal={marketplaceSignal} /> : undefined,

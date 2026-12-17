@@ -671,6 +671,7 @@ export type OpenLinksIn = LinkDestination | 'ask'
 export const SIDEBAR_PAGES = [
   'overview',
   'artifacts',
+  'apps',
   'routines',
   'marketplace',
   'usage',

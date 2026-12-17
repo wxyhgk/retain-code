@@ -1689,6 +1689,28 @@
       "required": "{{name}} 必填"
     }
   },
+  "appRun": {
+    "noApp": "应用已不存在",
+    "ended": "应用的服务已停止：{{reason}}",
+    "exit": "退出码为 {{code}}",
+    "signal": "被 {{signal}} 结束",
+    "noAnswer": "应用的服务在 {{seconds}} 秒内没有在端口 {{port}} 上响应",
+    "notLocal": "应用的服务也在接受其他电脑的连接，它只能监听 127.0.0.1",
+    "stopped": "应用已停止",
+    "notAllowed": "你还没有允许这个应用运行命令",
+    "badArgument": "应用的命令里有 Windows 无法安全传递的字符",
+    "noCommand": "应用没有写要运行的命令",
+    "noProgram": "找不到程序“{{command}}”",
+    "noBuild": "这个应用没有构建方式，无法在网页版中显示",
+    "buildSlow": "用时过长",
+    "buildFailed": "应用构建失败：{{reason}}",
+    "down": "应用没有在运行",
+    "downHelp": "可以在 Kettu 中重新启动它，或查看它的日志。",
+    "backendDown": "应用的后端没有在运行",
+    "notFound": "应用里没有这个文件",
+    "badRequest": "应用请求了它自己以外的地址",
+    "noAnswerNow": "应用的服务没有响应"
+  },
   "artifacts": {
     "formatUpgraded": "已迁移到其类型格式的第 {{format}} 版",
     "edit": {
@@ -2541,5 +2563,25 @@
         "group": "{{channel}} 群聊"
       }
     }
+  },
+  "miniApps": {
+    "notFound": "这个应用已经不在了",
+    "idTaken": "已经有名为“{{id}}”的应用",
+    "notAsked": "这个应用没有申请这项权限",
+    "runNotAllowed": "你还没有允许这个应用运行命令",
+    "noRunner": "这台主机无法运行这个应用",
+    "notRunning": "应用没有在运行",
+    "installing": "应用的依赖包还在安装",
+    "notInstalled": "应用的依赖包还没有安装",
+    "noInstall": "这个应用没有写安装命令",
+    "installFailed": "安装提前结束：{{reason}}",
+    "checkpointTooLarge": "这个应用的文件太多，无法保存副本",
+    "noCheckpoint": "这个副本已经不在了",
+    "beforeRestore": "恢复之前",
+    "beforeAgent": "Agent 修改之前",
+    "noFolder": "这个文件夹不存在",
+    "folderRefused": "应用不能访问这个文件夹：它是或包含 Kettu 自己的数据，或是 .git 文件夹",
+    "tooManyFolders": "除自己的文件夹外，一个应用最多能访问 {{count}} 个文件夹",
+    "unreadable": "无法读取应用文件夹"
   }
 }

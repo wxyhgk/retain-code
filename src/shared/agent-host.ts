@@ -270,6 +270,8 @@ import type {
   MemoryProvidersConfig,
   MemoryScope,
 } from './memory'
+import type { AppPageRequests } from './app-pages'
+import type { AppRequests } from './mini-apps'
 import type {
   BranchGraphPage,
   BranchList,
@@ -1919,7 +1921,7 @@ export interface RetrySwitchAgentParams {
 }
 
 /** Every request the agent host accepts, keyed by method name. */
-export interface HostContract {
+export interface HostContract extends AppRequests, AppPageRequests {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4980,6 +4982,28 @@ export const HOST_METHODS = [
   'artifacts.consents',
   'artifacts.revokeConsent',
   'artifacts.export',
+  'apps.list',
+  'apps.create',
+  'apps.remove',
+  'apps.allow',
+  'apps.start',
+  'apps.stop',
+  'apps.logs',
+  'apps.checkpoints',
+  'apps.checkpoint',
+  'apps.restore',
+  'apps.install',
+  'apps.addFolder',
+  'apps.removeFolder',
+  'apps.loaded',
+  'apps.runtime',
+  'apps.open',
+  'apps.fetch',
+  'apps.connect',
+  'apps.follow',
+  'apps.next',
+  'apps.send',
+  'apps.close',
   'browser.answer',
   'browser.waiting',
   'browser.origin',
@@ -5212,6 +5236,10 @@ export type HostEvent =
   | { type: 'artifacts.consentSettled'; requestId: string; artifactId: string; reload: boolean }
   // What Settings › Artifacts lists changed.
   | { type: 'artifacts.consentsChanged' }
+  // The apps made in Kettu, or anything `apps.list` says of one, changed.
+  | { type: 'apps.changed' }
+  // A stream's event of an app's page, to the port that asked under `stream`.
+  | { type: 'apps.runtime'; stream: string; answer: RuntimeAnswer }
   // What Settings › Project config lists changed (`folder` and `action` optional for older hosts).
   | {
       type: 'projectConfig.consentsChanged'

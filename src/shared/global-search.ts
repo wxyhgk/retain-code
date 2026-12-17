@@ -12,6 +12,7 @@ export type GlobalSearchKind =
   | 'workflow'
   | 'conversation'
   | 'artifact'
+  | 'app'
   | 'routine'
   | 'project'
   | 'section'
@@ -26,6 +27,7 @@ export type GlobalSearchScope =
   | 'workflows'
   | 'conversations'
   | 'artifacts'
+  | 'apps'
   | 'routines'
   | 'projects'
   | 'settings'
@@ -38,6 +40,7 @@ export const GLOBAL_SEARCH_SCOPES: readonly GlobalSearchScope[] = [
   'workflows',
   'conversations',
   'artifacts',
+  'apps',
   'routines',
   'projects',
   'settings',
@@ -50,6 +53,7 @@ export const GLOBAL_SCOPE_KIND: Record<Exclude<GlobalSearchScope, 'all'>, Global
   workflows: 'workflow',
   conversations: 'conversation',
   artifacts: 'artifact',
+  apps: 'app',
   routines: 'routine',
   projects: 'project',
   settings: 'section',
@@ -63,6 +67,7 @@ export const GLOBAL_GROUP_ORDER: readonly GlobalSearchKind[] = [
   'workflow',
   'conversation',
   'artifact',
+  'app',
   'routine',
   'project',
   'action',

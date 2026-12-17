@@ -98,8 +98,17 @@ const READS = new Set([
   'attach',
 ])
 
-// Keystrokes and flow control: too many to log, and a terminal's input is never logged.
-const UNLOGGED = new Set(['terminals.input', 'terminals.ack'])
+// Keystrokes, flow control and the calls of an app's page: too many to log, and a terminal's input
+// is never logged.
+const UNLOGGED = new Set([
+  'terminals.input',
+  'terminals.ack',
+  'apps.runtime',
+  'apps.fetch',
+  'apps.next',
+  'apps.send',
+  'apps.close',
+])
 
 export function isReadMethod(method: string): boolean {
   const action = method.slice(method.lastIndexOf('.') + 1)

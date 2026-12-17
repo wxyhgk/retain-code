@@ -16,6 +16,7 @@ import {
   Settings02Icon,
   Share08Icon,
   StackStarIcon,
+  StructureFolderIcon,
   UserCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -113,6 +114,14 @@ import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 import { FontFamily, FontsCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
+import {
+  ControlTreePending,
+  EndGrant,
+  GrantList,
+  PartSwitch,
+  RecordList,
+} from './control-tree-section'
+import { useControlTree } from './use-control-tree'
 import { GroupNote, PageHeader } from './rows'
 import { BROUGHT_SHOWN, useBroughtSites } from './brought-sites'
 import { BringSignInsRow, BroughtMoreRow, BroughtSiteRow } from './sign-ins-rows'
@@ -2251,6 +2260,63 @@ function useConsents() {
     }
   }, [active, request, attempt])
   return { rows, error, retry: () => setAttempt((n) => n + 1) }
+}
+
+/** Settings › Control tree: what of Kettu agents see and did. */
+export function useControlTreeSection(): SectionDef {
+  const { t } = useTranslation('settings')
+  const data = useControlTree()
+  const named = (id: 'parts' | 'grants' | 'record'): GroupDef => ({
+    ...group(id, t(`controlTree.${id}.title`)),
+    description: t(`controlTree.${id}.description`),
+  })
+  const { state, records } = data
+  const rows: RowDef[] =
+    state && records
+      ? [
+          ...state.roots.map(({ root, enabled }): RowDef => ({
+            id: `part-${root}`,
+            setting: 'control-tree.parts',
+            item: {
+              name: t(`controlTree.roots.${root}.name`),
+              description: t(`controlTree.roots.${root}.hint`),
+            },
+            group: named('parts'),
+            render: () => <PartSwitch root={root} enabled={enabled} onState={data.put} />,
+          })),
+          {
+            id: 'grants',
+            setting: 'control-tree.grants',
+            group: {
+              ...named('grants'),
+              actions: state.grants.length > 1 ? <EndGrant grant={null} /> : undefined,
+              card: () => <GrantList grants={state.grants} />,
+            },
+            layout: 'custom',
+            render: () => null,
+          },
+          {
+            id: 'record',
+            setting: 'control-tree.record',
+            group: {
+              ...named('record'),
+              card: () => (
+                <RecordList records={records} more={data.more} loadMore={data.loadMore} />
+              ),
+            },
+            layout: 'custom',
+            render: () => null,
+          },
+        ]
+      : []
+  return {
+    id: 'control-tree',
+    title: t('sections.control-tree'),
+    description: t('pages.control-tree'),
+    icon: StructureFolderIcon,
+    rows,
+    footer: rows.length === 0 && <ControlTreePending data={data} />,
+  }
 }
 
 /** Settings › Artifacts: the pages the user allowed to read project files or ask the agent. */

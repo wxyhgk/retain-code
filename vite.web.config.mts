@@ -12,7 +12,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { pageRuntime } from './tools/build/page-runtime'
-import { sandboxShim } from './tools/build/sandbox-shim'
+import { appShim, sandboxShim } from './tools/build/sandbox-shim'
 import { webChunkGroups } from './tools/build/web-chunks'
 import { webSandbox } from './tools/build/web-sandbox'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
@@ -138,6 +138,7 @@ export default defineConfig(({ mode }) => {
       standaloneThirdPartyNotices(source('.'), [], [agentMarkNotice(source('.'))]),
       pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
       sandboxShim(source('src/renderer/src/web/sandbox-shim.ts')),
+      appShim(source('src/renderer/src/web/app-shim.ts')),
       ...(hosted || relay
         ? [
             webSandbox({

@@ -115,6 +115,8 @@
       "routines": "Routines",
       "newRoutine": "New routine",
       "artifacts": "Artifacts",
+      "apps": "Apps",
+      "app": "App",
       "recentlyDeleted": "Artifacts › Recently deleted",
       "artifact": "Artifact",
       "task": "Task",

@@ -242,6 +242,8 @@ const onDebugChanged = subscribe('debug:changed')
 const onRecordingChanged = subscribe('report:recording-changed')
 const onShortcut = subscribe('app:shortcut')
 const onAttention = subscribe('app:attention')
+const onAppFrameRequest = subscribe('app-frame:request')
+const onAppFrameCancel = subscribe('app-frame:cancel')
 const onArtifactBlocked = subscribe('artifact:blocked')
 const onArtifactStopped = subscribe('artifact:stopped')
 const onArtifactFrameFailed = subscribe('artifact:frame-failed')
@@ -356,6 +358,13 @@ const api: KettuApi = {
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
     onNavigated: onArtifactNavigated,
+  },
+  appFrames: {
+    open: (hostId, appId, network) => invoke('app-frame:open', hostId, appId, network),
+    close: (url) => invoke('app-frame:close', url),
+    answer: (id, part) => invoke('app-frame:answer', id, part),
+    onRequest: onAppFrameRequest,
+    onCancel: onAppFrameCancel,
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),

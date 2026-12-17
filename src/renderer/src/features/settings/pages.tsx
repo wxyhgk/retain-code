@@ -33,6 +33,7 @@ import {
   useAppearanceSection,
   useArchivedSection,
   useArtifactsSection,
+  useControlTreeSection,
   useBrowserSection,
   useConversationSection,
   useGeneralSection,
@@ -285,6 +286,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const projectConfig = useProjectConfigSection()
   const archived = useArchivedSection()
   const artifacts = useArtifactsSection()
+  const controlTree = useControlTreeSection()
   const sharing = useSharingSection()
   const advanced = useAdvancedSection()
 
@@ -631,6 +633,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         botsPage,
         devtoolsPage,
         permissionsPage,
+        controlTree,
         artifactsPage,
         usage,
         storagePage,
@@ -670,6 +673,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     projectConfig,
     archived,
     artifacts,
+    controlTree,
     sharing,
     advanced,
   ])

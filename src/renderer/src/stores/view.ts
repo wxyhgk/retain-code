@@ -16,6 +16,7 @@ import {
   resolveNewSessionDraftAgent,
   shouldClearNewSessionDraftOnCreate,
 } from '@shared/new-session-draft'
+import { APP_ID } from '@shared/mini-apps'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
 import { readProjectSortMode, type ProjectSortMode } from '@shared/project-sort'
@@ -131,6 +132,10 @@ type PageView =
     }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
+  // The Apps page, opened from the sidebar, and one app filling the main area; `hostId` is the
+  // computer it is on, null being this one.
+  | { kind: 'apps' }
+  | { kind: 'app'; hostId: string | null; appId: string }
   // The Marketplace, opened from the sidebar: its directory on a tab, or with `item`, the listing
   // of the server with that id, a step of the history of its own. `hostId`, when set, pins the
   // page to that host (null being this computer) instead of following the window's host. `from` is
@@ -245,15 +250,16 @@ export type SidePane =
   | 'diff'
   | 'artifact'
   | 'plugin'
+  | 'app'
   | 'board'
   | 'sideChat'
   | 'swarm'
 
 /**
- * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
- * panes of plugins.
+ * The kinds opened from a list, each a tab of its own: files, their changes, artifacts, the
+ * panes of plugins and apps.
  */
-export type DocKind = 'file' | 'diff' | 'artifact' | 'plugin'
+export type DocKind = 'file' | 'diff' | 'artifact' | 'plugin' | 'app'
 
 /** The kinds a session has one tab of. */
 export type SingleTab = Exclude<SidePane, 'terminal' | 'browser' | 'devices' | 'surfaces' | DocKind>
@@ -293,11 +299,18 @@ export type DocTarget =
       viewId: string
       params?: PluginViewParams
     }
+  | {
+      // An app made in Kettu; `id` joins its computer's and its own.
+      kind: 'app'
+      id: string
+      hostId: string | null
+      appId: string
+    }
 
 /** A tab of those kinds; the preview tab is the one the next single click replaces. */
 export type DocTab = DocTarget & { preview: boolean }
 
-const DOC_KINDS: readonly SidePane[] = ['file', 'diff', 'artifact', 'plugin']
+const DOC_KINDS: readonly SidePane[] = ['file', 'diff', 'artifact', 'plugin', 'app']
 
 export function isDocKind(pane: SidePane | null | undefined): pane is DocKind {
   return !!pane && DOC_KINDS.includes(pane)
@@ -705,7 +718,7 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   const sideDocs: Record<string, DocTab[]> = {}
   for (const [panel, docs] of Object.entries(from.sideDocs ?? {})) {
     if (!Array.isArray(docs)) continue
-    const kept = docs.filter(validPluginTab)
+    const kept = docs.filter(validTab)
     if (kept.length > 0) sideDocs[panel] = kept
   }
   const sideDoc = { ...from.sideDoc }
@@ -834,8 +847,15 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   }
 }
 
-/** Whether a saved tab can be one: any tab but a plugin's, which must name a plugin and its view. */
-function validPluginTab(tab: DocTab): boolean {
+/** Whether a saved tab can be one: a plugin's must name a plugin and its view, an app's an app. */
+function validTab(tab: DocTab): boolean {
+  if (tab.kind === 'app') {
+    return (
+      (tab.hostId === null || typeof tab.hostId === 'string') &&
+      APP_ID.test(String(tab.appId)) &&
+      tab.id === appTabId(tab.hostId, tab.appId)
+    )
+  }
   if (tab.kind !== 'plugin') return true
   return (
     PLUGIN_ID.test(String(tab.pluginId)) &&
@@ -2651,6 +2671,22 @@ export function openRemoteDesktopHub(options?: { forceList?: boolean }): void {
   }))
 }
 
+/** Opens the Apps page. */
+export function openApps(): void {
+  useViewStore.setState((s) => ({
+    main: { kind: 'apps' },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
+/** Shows an app over the main area. */
+export function openApp(hostId: string | null, appId: string): void {
+  useViewStore.setState((s) => ({
+    main: { kind: 'app', hostId, appId },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
 /** Switches the task's page between its timeline and its flowchart, as the same step. */
 export function setTaskFlow(taskId: string, flow: boolean): void {
   useViewStore.setState((s) =>
@@ -3784,6 +3820,16 @@ export function openPluginPane(
   })
 }
 
+/** An app's id in the tab row, and wherever apps of several computers are told apart. */
+export function appTabId(hostId: string | null, appId: string): string {
+  return `${hostId ?? ''}/${appId}`
+}
+
+/** Shows an app in a tab of the panel's row: its own when it has one, else a new tab. */
+export function openAppTab(panel: string, hostId: string | null, appId: string): void {
+  openDoc(panel, { kind: 'app', id: appTabId(hostId, appId), hostId, appId })
+}
+
 /** Shows the artifact in a tab of a session's side panel. */
 export function openArtifactTab(panel: string, id: string, options?: OpenDocOptions): void {
   openDoc(panel, { kind: 'artifact', id }, options)
@@ -4348,6 +4394,8 @@ export function viewKey(view: HistoryView): string {
       const host = view.hostId === undefined ? '' : `@${view.hostId ?? ''}`
       return view.item ? `marketplace${host}:${view.item}` : `marketplace${host}`
     }
+    case 'app':
+      return `app:${appTabId(view.hostId, view.appId)}`
     case 'artifact':
       return `artifact:${view.id}`
     case 'task':

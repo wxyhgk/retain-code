@@ -361,6 +361,26 @@ export interface ArtifactPageErrorEvent {
   message: PageErrorMessage
 }
 
+/** What a page of a mini app asks of its own origin, for the window that shows the app to answer. */
+export interface AppFrameRequest {
+  id: string
+  origin: string // the app's, as `app-frame:open` gave it, without the path
+  /** The path and query. */
+  url: string
+  method: string
+  headers: Record<string, string>
+  body: ArrayBuffer | null
+}
+
+/** A part of the answer; the first has the status and headers. */
+export interface AppFramePart {
+  status?: number
+  headers?: Record<string, string>
+  bytes?: ArrayBuffer
+  done?: boolean
+  failed?: boolean
+}
+
 /** One page of a canvas, by the protocol's numbers, at its own size, for `artifact:png`. */
 export interface ArtifactPngPage {
   page: { group: number; index: number; file?: string } | null
@@ -595,6 +615,12 @@ export interface IpcInvokeContract {
   'artifact:open': { args: [id: string]; result: ArtifactOpenResult }
   'artifact:close': { args: [url: string]; result: void }
   /** Registers an isolated Tier-2 GenUI HTML document bound to the calling window and returns its URL. */
+  'app-frame:open': {
+    args: [hostId: string | null, appId: string, network: boolean]
+    result: string
+  }
+  'app-frame:close': { args: [url: string]; result: void }
+  'app-frame:answer': { args: [id: string, part: AppFramePart]; result: boolean }
   'genui:open-frame': { args: [html: string]; result: string }
   /** The same for the page of a plugin's file editor, which may be larger. */
   'genui:open-editor-frame': { args: [html: string]; result: string }
@@ -1089,6 +1115,8 @@ export interface IpcEventContract {
   'window:focus': boolean
   'report:recording-changed': ReportRecording | null
   'app:shortcut': ForwardedKey
+  'app-frame:request': AppFrameRequest
+  'app-frame:cancel': string
   'artifact:blocked': ArtifactBlockedEvent
   'artifact:stopped': ArtifactStoppedEvent
   'artifact:frame-failed': ArtifactFrameFailedEvent
@@ -1337,6 +1365,22 @@ export interface KettuApi {
       page: ArtifactPngPage['page'],
       size: { width: number; height: number },
     ): Promise<string | null>
+  }
+  /**
+   * The frames of mini apps on the desktop, each on an origin of its own whose requests this window
+   * answers; absent in the web client, whose frames have none. Their blocked links and stopped
+   * pages come as the artifacts' do.
+   */
+  appFrames?: {
+    /** Lets the window frame the app, with the CDNs when `network`; returns its origin's URL. */
+    open(hostId: string | null, appId: string, network: boolean): Promise<string>
+    /** Undoes one `open`, once the frame is gone. */
+    close(url: string): Promise<void>
+    /** Sends a part of an answer; resolves when the next may come, false when nobody waits. */
+    answer(id: string, part: AppFramePart): Promise<boolean>
+    onRequest(listener: (request: AppFrameRequest) => void): () => void
+    /** The page no longer waits for the request of this id. */
+    onCancel(listener: (id: string) => void): () => void
   }
   /** Desktop isolated frames for Tier-2 GenUI HTML micro-apps; absent in the web client. */
   genui?: {

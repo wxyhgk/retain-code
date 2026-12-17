@@ -1,4 +1,10 @@
 {
+  "appFrame": {
+    "stopped": "应用没有在运行",
+    "failed": "无法显示应用",
+    "start": "启动",
+    "blocked": "应用想打开 {{host}}"
+  },
   "page": {
     "title": "产物",
     "kinds": {

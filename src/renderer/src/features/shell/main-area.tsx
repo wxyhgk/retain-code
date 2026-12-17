@@ -36,6 +36,8 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 
+const AppsPage = lazy(() => import('@renderer/features/apps/apps-page'))
+const AppPage = lazy(() => import('@renderer/features/apps/app-page'))
 const OverviewPage = lazy(() => import('@renderer/features/overview/overview-page'))
 const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
@@ -66,6 +68,8 @@ function mainResetKey(main: MainView): string {
       return `routine:${main.routineId ?? 'new'}`
     case 'artifact':
       return `artifact:${main.id}:${main.history ? '1' : '0'}`
+    case 'app':
+      return `app:${main.hostId ?? ''}/${main.appId}`
     case 'artifacts':
       return `artifacts:${main.deleted ? '1' : '0'}`
     case 'marketplace':
@@ -319,6 +323,28 @@ function MainAreaContent() {
             example={main.example ?? null}
             prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}
+          />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'apps') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <AppsPage />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'app') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <AppPage
+            key={`${main.hostId ?? ''}/${main.appId}`}
+            hostId={main.hostId}
+            appId={main.appId}
           />
         </Suspense>
       </PageSheet>

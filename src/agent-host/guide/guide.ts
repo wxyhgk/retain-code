@@ -71,6 +71,7 @@ const TOPIC_TO_GROUP: Readonly<Record<GuideTopic, KettuBuiltinGroup>> = {
   files: 'artifacts',
   canvas: 'artifacts',
   runtime: 'artifacts',
+  apps: 'artifacts',
   sessions: 'sessions',
   workflows: 'workflows',
   browser: 'browser',
@@ -237,6 +238,9 @@ export function guidePrompt(
   }
   if (topicVisible('control')) {
     uses.push(["see or work Kettu's own features as a tree of paths", ['control']])
+  }
+  if (topicVisible('apps')) {
+    uses.push(['make or change a small app the user keeps in Kettu', ['apps']])
   }
   if (topicVisible('routines')) {
     uses.push(['set up or change something that runs on a schedule', ['routines']])
@@ -466,6 +470,12 @@ export function serviceInstructions(
             'only when asked (sensitive rows or Strict permissions ask in a card). Topic settings.',
         ]
       : []),
+    ...(isGuideGroupEnabled('artifacts', flags)
+      ? [
+          'Apps: list_apps, create_app and app_status find, make and check the small apps the user ' +
+            'keeps inside Kettu. Topic apps.',
+        ]
+      : []),
     ...(isGuideGroupEnabled('routines', flags)
       ? [
           'Routines: list_routines lists scheduled Routines; create_routine, update_routine, ' +
@@ -505,6 +515,7 @@ const GUIDE_TOPIC_DESC: ReadonlyArray<readonly [GuideTopic, string]> = [
     'artifacts',
     'artifacts (pages, documents and slide decks for the user), with files, canvas and runtime in detail',
   ],
+  ['apps', 'apps (small apps the user keeps in Kettu)'],
   ['sessions', 'sessions (handing work to another session or agent)'],
   ['workflows', 'workflows'],
   ['browser', 'browser'],

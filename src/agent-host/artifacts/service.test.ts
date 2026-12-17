@@ -127,6 +127,10 @@ describe('the servers a session attaches with', () => {
       'find_settings',
       'open_settings',
       'change_settings',
+      // They change nothing but a new app's own folder; what an app may do, the user allows.
+      'list_apps',
+      'create_app',
+      'app_status',
       // Every change of a Routine asks the user in Kettu's own card, in every mode.
       'list_routines',
       'create_routine',

@@ -22,6 +22,7 @@ import { safeName } from '@shared/file-name'
 import type { ArtifactContentResult, ArtifactExportResult } from '@shared/host-control'
 import type { ArtifactOpenResult } from '@shared/ipc'
 import type { CustomShortcutOverrides } from '@shared/shortcuts'
+import { AppFrames } from '../apps/frames'
 import { sendEvent } from '../events'
 import { locale, t } from '../i18n'
 import { ArtifactFiles, parseVersion } from './files'
@@ -104,6 +105,11 @@ export interface ArtifactsDeps {
 
 export class Artifacts {
   readonly origins = new ArtifactOrigins()
+  /** The mini apps' frames, which share the artifacts' scheme and guards. */
+  readonly apps = new AppFrames({
+    request: (contents, request) => sendEvent(contents, 'app-frame:request', request),
+    cancelled: (contents, id) => sendEvent(contents, 'app-frame:cancel', id),
+  })
   readonly viewers: ViewerFiles
   private readonly source: ArtifactSource
   private readonly thumbnails: Thumbnails
@@ -137,6 +143,7 @@ export class Artifacts {
         if (strict) this.declaredStrict.add(originId(id))
         else this.declaredStrict.delete(originId(id))
       },
+      apps: this.apps,
       viewers: (this.viewers = new ViewerFiles(deps.viewersDir)),
       locale,
     }
@@ -197,7 +204,7 @@ export class Artifacts {
 
   /** Whether the artifact on this origin id loads nothing from the CDNs, whatever its policy. */
   private isStrict(host: string): boolean {
-    return this.declaredStrict.has(host) || this.reading.has(host)
+    return this.declaredStrict.has(host) || this.reading.has(host) || this.apps.isStrict(host)
   }
 
   watchWindow(contents: WebContents): void {

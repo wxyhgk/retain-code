@@ -7,6 +7,7 @@
     "activity": "活动",
     "activityBack": "再次点击回到项目列表",
     "artifacts": "产物",
+    "apps": "小程序",
     "routines": "定时任务",
     "marketplace": "市场",
     "sessions": "会话",
@@ -48,6 +49,7 @@
       "workflows": "工作流",
       "conversations": "对话",
       "artifacts": "产物",
+      "apps": "小程序",
       "routines": "定时任务",
       "projects": "项目",
       "settings": "设置"
@@ -61,6 +63,7 @@
       "workflow": "工作流",
       "conversation": "在对话中",
       "artifact": "产物",
+      "app": "小程序",
       "routine": "定时任务",
       "project": "项目",
       "action": "操作",
@@ -76,6 +79,8 @@
       "openOverview": "打开总览",
       "openUsage": "打开用量",
       "openArtifacts": "打开产物",
+      "openApps": "打开小程序",
+      "newApp": "新建小程序",
       "openRoutines": "打开定时任务",
       "openMarketplace": "打开市场",
       "openRemoteDesktop": "打开远程桌面",
@@ -103,6 +108,7 @@
       "workflows": "还没有工作流。",
       "conversations": "搜索会话里说过的话。",
       "artifacts": "还没有产物。",
+      "apps": "还没有小程序。",
       "routines": "还没有定时任务。",
       "projects": "还没有项目。",
       "settings": "这里没有内容。"
@@ -125,6 +131,7 @@
       "workflows": "工作流",
       "conversations": "对话",
       "artifacts": "最近的产物",
+      "apps": "最近的小程序",
       "routines": "最近的定时任务",
       "projects": "最近的项目",
       "settings": "全部设置"

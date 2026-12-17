@@ -70,18 +70,172 @@ function db(ops: ReadonlySet<string>, transport: CapabilityTransport): Namespace
 
 function files(ops: ReadonlySet<string>, transport: CapabilityTransport): Namespace {
   return only(ops, {
-    list: (path?: string) => transport.call('files', 'list', { path: path ?? '' }),
+    list: (path?: string, opts?: unknown) =>
+      transport.call('files', 'list', { path: path ?? '', ...folder(opts) }),
     read: async (path: string, opts?: unknown) => {
       const bytes = options(opts).as === 'bytes'
       const value = (await transport.call('files', 'read', {
         path,
         as: bytes ? 'base64' : 'text',
+        ...folder(opts),
       })) as { text?: string; base64?: string }
-      if (!bytes) return value.text
-      const raw = atob(value.base64 ?? '')
-      const out = new Uint8Array(raw.length)
-      for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
-      return out
+      return bytes ? fromBase64(value.base64) : value.text
+    },
+    // Only for the pages of an app, which may reach more folders than its own.
+    folders: () => transport.call('files', 'folders', {}),
+  })
+}
+
+function folder(opts: unknown): { folder?: unknown } {
+  const { folder } = options(opts)
+  return folder === undefined ? {} : { folder }
+}
+
+function fromBase64(base64: string | undefined): Uint8Array {
+  const raw = atob(base64 ?? '')
+  const out = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
+  return out
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let raw = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    raw += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(raw)
+}
+
+// The capabilities below are answered for the pages of apps (src/agent-host/mini-apps) alone.
+
+/** The revision of each document the page last read or wrote, which its next write is based on. */
+const revisions = new WeakMap<CapabilityTransport, Map<string, number>>()
+
+/** What the page still waits for of each document, so its own quick writes never conflict. */
+const queues = new WeakMap<CapabilityTransport, Map<string, Promise<unknown>>>()
+
+function data(ops: ReadonlySet<string>, transport: CapabilityTransport): Namespace {
+  let known = revisions.get(transport)
+  if (!known) revisions.set(transport, (known = new Map()))
+  const seen = known
+  let waiting = queues.get(transport)
+  if (!waiting) queues.set(transport, (waiting = new Map()))
+  const queue = waiting
+  const inTurn = <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    const turn = (queue.get(name) ?? Promise.resolve()).then(run, run)
+    queue.set(name, turn)
+    const done = (): void => {
+      if (queue.get(name) === turn) queue.delete(name)
+    }
+    turn.then(done, done)
+    return turn
+  }
+  type Doc = { value: unknown; revision: number; updatedAt: number }
+  const read = async (name: string): Promise<Doc | null> => {
+    const doc = (await transport.call('data', 'get', { name })) as Doc | null
+    seen.set(name, doc?.revision ?? 0)
+    return doc
+  }
+  const base = (name: string, opts: unknown): number => {
+    const given = options(opts).base
+    return typeof given === 'number' ? given : (seen.get(name) ?? 0)
+  }
+  return only(ops, {
+    get: (name: string) => inTurn(name, async () => (await read(name))?.value ?? null),
+    // Rejects with the code `conflict` when another window wrote the document since this page read it.
+    set: (name: string, value: unknown, opts?: unknown) => {
+      // As it is now: the page may go on changing it while the write waits its turn.
+      const copy = value === undefined ? value : structuredClone(value)
+      return inTurn(name, async () => {
+        const saved = (await transport.call('data', 'set', {
+          name,
+          value: copy,
+          base: base(name, opts),
+        })) as { revision: number }
+        seen.set(name, saved.revision)
+        return saved
+      })
+    },
+    delete: (name: string, opts?: unknown) =>
+      inTurn(name, async () => {
+        await transport.call('data', 'delete', { name, base: base(name, opts) })
+        seen.set(name, 0)
+      }),
+    list: () => transport.call('data', 'list', {}),
+    watch: (onChange: unknown) => {
+      if (typeof onChange !== 'function') throw new TypeError('watch needs a function to call')
+      return transport.stream('data', 'watch', {}, (event) => onChange(event))
+    },
+  })
+}
+
+function filesWrite(ops: ReadonlySet<string>, transport: CapabilityTransport): Namespace {
+  return only(ops, {
+    write: (path: string, content: unknown, opts?: unknown) =>
+      transport.call('files_write', 'write', {
+        path,
+        ...(content instanceof Uint8Array ? { base64: toBase64(content) } : { text: content }),
+        ...folder(opts),
+      }),
+  })
+}
+
+function network(ops: ReadonlySet<string>, transport: CapabilityTransport): Namespace {
+  return only(ops, {
+    fetch: async (url: string, opts?: unknown) => {
+      const { method, headers, body, as, timeoutMs } = options(opts)
+      const bytes = as === 'bytes'
+      const answer = (await transport.call('network', 'fetch', {
+        url,
+        method,
+        headers,
+        body,
+        as: bytes ? 'base64' : 'text',
+        timeoutMs,
+      })) as { base64?: string }
+      if (!bytes) return answer
+      const { base64, ...rest } = answer
+      return { ...rest, bytes: fromBase64(base64) }
+    },
+  })
+}
+
+function run(ops: ReadonlySet<string>, transport: CapabilityTransport): Namespace {
+  return only(ops, {
+    // Resolves with {code, signal, stdout, stderr, stopped} once the program ended, whatever its code.
+    exec: (command: unknown, opts?: unknown) => {
+      const { cwd, input, timeoutMs, onOutput, signal } = options(opts)
+      return new Promise((resolve, reject) => {
+        const text = { stdout: '', stderr: '' }
+        let ended: unknown = null
+        const cancel = transport.stream(
+          'run',
+          'exec',
+          { command, cwd, input, timeoutMs, ...folder(opts) },
+          (event) => {
+            const e = options(event)
+            if ((e.type === 'stdout' || e.type === 'stderr') && typeof e.text === 'string') {
+              text[e.type] += e.text
+              if (typeof onOutput === 'function') onOutput(e.text, e.type)
+            } else if (e.type === 'exit') {
+              ended = { code: e.code, signal: e.signal, stopped: e.stopped, ...text }
+            }
+          },
+          (error) => {
+            if (error) reject(error)
+            else if (ended) resolve(ended)
+            else reject(fail('failed', 'The program was stopped.'))
+          },
+        )
+        if (signal instanceof AbortSignal) {
+          const stop = (): void => {
+            cancel()
+            reject(fail('failed', 'The program was cancelled.'))
+          }
+          if (signal.aborted) stop()
+          else signal.addEventListener('abort', stop)
+        }
+      })
     },
   })
 }
@@ -126,7 +280,15 @@ function sample(ops: ReadonlySet<string>, transport: CapabilityTransport): Names
   })
 }
 
-const BUILDERS: Readonly<Record<string, Builder>> = { db, files, sample }
+const BUILDERS: Readonly<Record<string, Builder>> = {
+  db,
+  files,
+  sample,
+  data,
+  files_write: filesWrite,
+  network,
+  run,
+}
 
 /** The namespace `kettu.use(cap)` gives the page, or null for a capability it does not know. */
 export function capabilityNamespace(

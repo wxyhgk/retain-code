@@ -115,6 +115,8 @@
       "routines": "定时任务",
       "newRoutine": "新建定时任务",
       "artifacts": "产物",
+      "apps": "小程序",
+      "app": "小程序",
       "recentlyDeleted": "产物 › 最近删除",
       "artifact": "产物",
       "task": "需求",

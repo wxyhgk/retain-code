@@ -33,6 +33,7 @@
     "bots": "Bots",
     "devtools": "Developer tools",
     "permissions": "Permissions",
+    "control-tree": "Control tree",
     "storage": "Storage"
   },
   "page": {
@@ -645,6 +646,7 @@
     "sidebarPages": {
       "overview": "Overview",
       "artifacts": "Artifacts",
+      "apps": "Apps",
       "routines": "Routines",
       "marketplace": "Marketplace",
       "usage": "Usage",
@@ -2635,6 +2637,7 @@
     "devtools": "The Git, worktrees, terminal and SSH servers agents work with.",
     "devtools_web": "The Git, worktrees, terminal and SSH servers agents work with on {{host}}.",
     "permissions": "What Kettu and its agents may do on this computer, and what they may use without asking.",
+    "control-tree": "Agents reach Kettu’s own features as one tree of paths. Anything they change there asks you first.",
     "permissions_web": "What Kettu and its agents may do on {{host}}, and what they may use without asking.",
     "storage": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on this computer.",
     "storage_web": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on {{host}}.",
@@ -2732,6 +2735,81 @@
     "projectArchivedAt": "Archived {{when}}",
     "projectMissing": "Missing",
     "keywords": "archive restore project"
+  },
+  "controlTree": {
+    "keywords": "agents tree paths permissions grants record audit access tools",
+    "parts": {
+      "title": "Parts agents may see",
+      "description": "A part that is off is gone for agents at once."
+    },
+    "roots": {
+      "settings": {
+        "name": "Settings",
+        "hint": "Read and change Kettu’s settings. Secrets only show as set or not set."
+      },
+      "sessions": {
+        "name": "Sessions",
+        "hint": "List sessions and read what is in them."
+      },
+      "computers": {
+        "name": "Other computers",
+        "hint": "The trees of your paired computers."
+      },
+      "ssh": {
+        "name": "SSH",
+        "hint": "Your SSH servers and forwards, without keys or passwords."
+      },
+      "plugins": {
+        "name": "Plugins",
+        "hint": "Installed plugins and what they offer."
+      },
+      "artifacts": {
+        "name": "Artifacts",
+        "hint": "Your artifacts and their versions."
+      },
+      "apps": {
+        "name": "Apps",
+        "hint": "The apps you made and the controls they offer."
+      }
+    },
+    "grants": {
+      "title": "Allowed for a while",
+      "description": "Changes you let through without a question each time. They end by themselves.",
+      "emptyTitle": "Nothing is allowed ahead",
+      "emptyHint": "Every change asks you first.",
+      "line": "{{who}} · {{left}} left",
+      "end": "End",
+      "endAll": "End all"
+    },
+    "record": {
+      "title": "Recent record",
+      "description": "What agents read and changed, never the values themselves.",
+      "emptyTitle": "Nothing yet",
+      "emptyHint": "What agents do in the tree is listed here.",
+      "granted": "Allowed ahead",
+      "more": "Show more"
+    },
+    "kinds": {
+      "read": "Read",
+      "write": "Changed",
+      "run": "Ran",
+      "grant": "Allowed",
+      "end": "Ended"
+    },
+    "outcomes": {
+      "unavailable": "Not available",
+      "denied": "Refused",
+      "invalid_input": "Not valid",
+      "conflict": "Changed meanwhile",
+      "failed": "Failed"
+    },
+    "aSession": "A session",
+    "otherComputer": "Another computer",
+    "oldTitle": "Kettu on this computer has no control tree yet",
+    "oldHint": "Update it to choose what agents may see.",
+    "loadFailed": "Couldn’t read the control tree: {{error}}",
+    "retry": "Try again",
+    "loading": "Reading the control tree"
   },
   "artifacts": {
     "group": "Artifact page permissions",

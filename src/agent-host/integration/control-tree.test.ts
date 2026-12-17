@@ -174,6 +174,13 @@ it('lets a session find, read and change Kettu through the tree, by the user’s
   })
   const childId = (child.structuredContent as { id?: string } | undefined)?.id
   expect(childId, JSON.stringify(child)).toBeTruthy()
+  // Its end is told to the session that started it, in a turn whose end would close a waiting card.
+  const reported = (): boolean =>
+    Object.values(window.replicas.get(id)!.thread.byId).some(
+      (entry) => entry?.kind === 'user' && JSON.stringify(entry).includes(childId!),
+    )
+  await expect.poll(reported, { timeout: 10_000 }).toBe(true)
+  await window.untilStatus(id, 'ready')
   const send = `/sessions/${childId}/send`
   expect((await call(host, id, 'control_list', { path: `/sessions/${childId}` })).text).toContain(
     `${send} [action, asks]`,

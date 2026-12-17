@@ -769,6 +769,7 @@ const WHOLE_STATES: ReadonlySet<string> = new Set([
   'providers.changed',
   'protocolBridge.changed',
   'artifacts.changed',
+  'apps.changed',
   'memory.changed',
   'workflows.changed',
   'remote.changed',

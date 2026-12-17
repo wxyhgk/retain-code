@@ -3,6 +3,7 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import { shortAgo } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { AGENT_NAMES, agentName } from '@renderer/stores/agents'
+import { appNamed, useAppsStore } from '@renderer/stores/apps'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
 import { providerName, useProvidersStore } from '@renderer/stores/providers'
@@ -44,6 +45,10 @@ export function placeTitle(place: HistoryPlace): string {
       return place.botId
         ? (useBotsStore.getState().byId[place.botId]?.name ?? i18n.t('bots:editBot'))
         : i18n.t('bots:newBot')
+    case 'apps':
+      return t('history.places.apps')
+    case 'app':
+      return appNamed(place.hostId, place.appId) ?? t('history.places.app')
     case 'artifacts':
       return place.deleted ? t('history.places.recentlyDeleted') : t('history.places.artifacts')
     case 'marketplace': {
@@ -92,6 +97,7 @@ export function usePlaceTitle(place: HistoryPlace): string {
       ? s.byId[place.botId!]?.name
       : null,
   )
+  useAppsStore((s) => (place.kind === 'app' ? s.byHost[place.hostId ?? ''] : null))
   useArtifactsStore((s) => (place.kind === 'artifact' ? s.list : null))
   useTasksStore((s) => (place.kind === 'task' ? s.summaries[place.taskId]?.title : null))
   useProvidersStore((s) =>

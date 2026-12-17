@@ -6,6 +6,8 @@ import { Toaster, useToastArea } from '@renderer/components/ui/toast'
 import { ThemeRecoveryBanner } from '@renderer/components/theme-recovery-banner'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { AppConsentDialog } from '@renderer/features/apps/consent-dialog'
+import { useAppDialog } from '@renderer/features/apps/dialogs-store'
 import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
@@ -112,6 +114,9 @@ const ArtifactDialogs = lazy(() =>
     default: m.ArtifactDialogs,
   })),
 )
+const AppDialogs = lazy(() =>
+  import('@renderer/features/apps/app-dialogs').then((m) => ({ default: m.AppDialogs })),
+)
 const AutoPublishNotice = lazy(() =>
   import('@renderer/features/artifacts/auto-publish-notice').then((m) => ({
     default: m.AutoPublishNotice,
@@ -203,6 +208,7 @@ export function App() {
   const releaseNotesMounted = useMountedOnce(useUpdatesStore((s) => s.releaseNotesTarget !== null))
   const commandConfirmMounted = useMountedOnce(useCommandQuestion((s) => s.question !== null))
   const artifactDialogsMounted = useMountedOnce(useArtifactsStore((s) => s.dialog !== null))
+  const appDialogsMounted = useMountedOnce(useAppDialog((s) => s.dialog !== null))
   const autoPublishMounted = useMountedOnce(
     useSharingStore((s) => cloud && s.status?.auto.notice === true),
   )
@@ -325,6 +331,12 @@ export function App() {
           </Suspense>
         )}
         <ArtifactConsentDialog />
+        <AppConsentDialog />
+        {appDialogsMounted && (
+          <Suspense fallback={null}>
+            <AppDialogs />
+          </Suspense>
+        )}
         {cloud && autoPublishMounted && (
           <Suspense fallback={null}>
             <AutoPublishNotice />

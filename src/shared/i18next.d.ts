@@ -3,6 +3,7 @@
 import 'i18next'
 import type agents from './locales/en/agents.json'
 import type app from './locales/en/app.json'
+import type apps from './locales/en/apps.json'
 import type artifacts from './locales/en/artifacts.json'
 import type board from './locales/en/board.json'
 import type bots from './locales/en/bots.json'
@@ -43,6 +44,7 @@ declare module 'i18next' {
     resources: {
       agents: typeof agents
       app: typeof app
+      apps: typeof apps
       artifacts: typeof artifacts
       board: typeof board
       bots: typeof bots

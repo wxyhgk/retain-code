@@ -1,4 +1,10 @@
 {
+  "appFrame": {
+    "stopped": "The app is not running",
+    "failed": "Could not show the app",
+    "start": "Start",
+    "blocked": "The app tried to open {{host}}"
+  },
   "page": {
     "title": "Artifacts",
     "kinds": {

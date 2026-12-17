@@ -1702,6 +1702,28 @@
       "required": "{{name}} is required"
     }
   },
+  "appRun": {
+    "noApp": "The app is gone",
+    "ended": "The app's server stopped: {{reason}}",
+    "exit": "it ended with code {{code}}",
+    "signal": "it was ended by {{signal}}",
+    "noAnswer": "The app's server did not answer on port {{port}} within {{seconds}} seconds",
+    "notLocal": "The app's server listens for other computers too. It must listen on 127.0.0.1 only",
+    "stopped": "The app was stopped",
+    "notAllowed": "You have not allowed this app to run commands",
+    "badArgument": "The app's command holds a character Windows cannot pass on safely",
+    "noCommand": "The app names no command to run",
+    "noProgram": "Could not find the program “{{command}}”",
+    "noBuild": "This app has no build, which showing it in the web client needs",
+    "buildSlow": "it took too long",
+    "buildFailed": "The app's build failed: {{reason}}",
+    "down": "The app is not running",
+    "downHelp": "Start it again from Kettu, or read its log there.",
+    "backendDown": "The app's backend is not running",
+    "notFound": "This file is not in the app",
+    "badRequest": "The app asked for an address outside itself",
+    "noAnswerNow": "The app's server did not answer"
+  },
   "artifacts": {
     "formatUpgraded": "Moved to version {{format}} of its type’s format",
     "edit": {
@@ -2558,5 +2580,25 @@
         "group": "{{channel}} group"
       }
     }
+  },
+  "miniApps": {
+    "notFound": "This app is not there any more",
+    "idTaken": "There is already an app called “{{id}}”",
+    "notAsked": "This app does not ask for that permission",
+    "runNotAllowed": "You have not allowed this app to run commands",
+    "noRunner": "This host cannot run this app",
+    "notRunning": "The app is not running",
+    "installing": "The app's packages are still being installed",
+    "notInstalled": "The app's packages are not installed yet",
+    "noInstall": "This app names no install command",
+    "installFailed": "The install ended early: {{reason}}",
+    "checkpointTooLarge": "This app holds too many files to keep a copy of",
+    "noCheckpoint": "This copy is not there any more",
+    "beforeRestore": "Before going back",
+    "beforeAgent": "Before an agent's change",
+    "noFolder": "This folder is not there",
+    "folderRefused": "Apps may not reach this folder: it is or holds Kettu's own data, or is a .git folder",
+    "tooManyFolders": "An app may reach at most {{count}} folders besides its own",
+    "unreadable": "The apps folder cannot be read"
   }
 }

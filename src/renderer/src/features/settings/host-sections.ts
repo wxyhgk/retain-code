@@ -25,6 +25,7 @@ export const HOST_SECTIONS: ReadonlySet<SettingsPart> = new Set<SettingsPart>([
   'bots',
   'devtools',
   'permissions',
+  'control-tree',
   'artifacts',
   'usage',
   'storage',

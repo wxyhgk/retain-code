@@ -46,6 +46,7 @@ const ACTION_TO_SIDEBAR_PAGE: Readonly<Record<string, SidebarPage>> = {
   openOverview: 'overview',
   openUsage: 'usage',
   openArtifacts: 'artifacts',
+  openApps: 'apps',
   openRoutines: 'routines',
   openMarketplace: 'marketplace',
   openRemoteDesktop: 'remoteDesktop',

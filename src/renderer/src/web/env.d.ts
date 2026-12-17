@@ -16,3 +16,9 @@ declare module 'virtual:kettu-sandbox-shim' {
   const script: string
   export default script
 }
+
+declare module 'virtual:kettu-app-shim' {
+  /** Bundled IIFE source of the script that runs first in a mini app's page. */
+  const script: string
+  export default script
+}

@@ -11,7 +11,9 @@ import { SIDEBAR_PAGES, type SettingsPatch, type SidebarPage } from '@shared/set
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { APPS_ICON } from '@renderer/features/apps/icon'
 import {
+  openApps,
   openArtifacts,
   openMarketplace,
   openOverview,
@@ -25,6 +27,7 @@ import {
 export const PAGE_ICON: Record<SidebarPage, IconSvgElement> = {
   overview: KanbanIcon,
   artifacts: StackStarIcon,
+  apps: APPS_ICON,
   routines: TimeScheduleIcon,
   marketplace: Store01Icon,
   usage: PieChartIcon,
@@ -34,6 +37,7 @@ export const PAGE_ICON: Record<SidebarPage, IconSvgElement> = {
 export const OPEN_PAGE: Record<SidebarPage, () => void> = {
   overview: openOverview,
   artifacts: openArtifacts,
+  apps: openApps,
   routines: openRoutines,
   marketplace: openMarketplace,
   usage: openUsage,

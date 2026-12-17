@@ -3481,7 +3481,9 @@ async function start(): Promise<void> {
       }
     })
     watchSubframes(window.webContents, {
-      isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(window.webContents, url),
+      isOpenedArtifact: (url) =>
+        artifacts.origins.isOpenedIn(window.webContents, url) ||
+        artifacts.apps.isOpenedIn(window.webContents, url),
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(window.webContents, url),
       onRevoked: () => {
         browserViews.hideWindow(window)

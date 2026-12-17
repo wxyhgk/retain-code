@@ -313,6 +313,12 @@ import { pluginsFile as kettuPluginsFile } from './plugins/store'
 import { PublishDrafts } from './marketplace/publish-drafts'
 import { PluginConverter } from './marketplace/plugin-conversions'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
+import { appHandlers } from './mini-apps/handlers'
+import { appControls } from './mini-apps/controls'
+import { AppPages, appPageHandlers } from './mini-apps/pages'
+import { appEnvironment, AppRunner } from './mini-apps/runner'
+import { MiniApps } from './mini-apps/service'
+import { AppTools } from './mini-apps/tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
 import {
@@ -326,6 +332,7 @@ import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import { controlAccess, mountControlProviders } from './control-tree/providers'
+import { ControlError } from './control-tree/registry'
 import { ControlTreeService } from './control-tree/service'
 import { CONTROL_LIST } from './control-tree/tools'
 import {
@@ -1099,6 +1106,8 @@ export class AgentHost {
   private readonly settingsTools: SettingsTools
   /** Kettu's own features as a tree of paths; `controlTree.tree.mount` adds a part. */
   readonly controlTree: ControlTreeService
+  private readonly miniApps: MiniApps
+  private readonly appPages: AppPages
   private readonly routineTools: RoutineTools
   /** The MCP library tools of Kettu's MCP service. */
   private readonly mcpTools: McpTools
@@ -1719,6 +1728,53 @@ export class AgentHost {
         })
       },
       systemTransport: { dataPath: options.userDataPath },
+    })
+    let appRunner!: AppRunner
+    this.miniApps = new MiniApps({
+      root: options.userDataPath,
+      platform,
+      env: async () => appEnvironment(await this.env.agentEnv(), platform),
+      runner: (hooks) => {
+        appRunner = new AppRunner({
+          platform,
+          env: () => this.env.agentEnv(),
+          allowed: hooks.allowed,
+          control: processControl(platform),
+          trees: {
+            launched: (root) => this.trees.launched(root),
+            reap: (root, label, reaping) => this.trees.reap(root, label, reaping),
+          },
+          node: options.nodeRuntime,
+          changed: (id) => {
+            hooks.changed(id)
+            this.appPages.runChanged(id)
+          },
+          log,
+        })
+        return appRunner
+      },
+      network: {
+        binary: createBinaryHttpsTransport({
+          env: () => this.env.agentEnv(),
+          ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+          platform,
+        }),
+        text: this.pluginTransport,
+      },
+      sample: {
+        agentFor: () => this.sampleAgent(null),
+        answer: (agent, question) => this.answerQuestion(agent, question),
+      },
+      changed: () => this.hub.broadcast({ type: 'apps.changed' }),
+      log,
+    })
+    this.appPages = new AppPages({
+      app: async (id) =>
+        (await this.miniApps.read(id)) ? this.miniApps.summary(id).catch(() => null) : null,
+      runner: appRunner,
+      written: (id) => this.miniApps.written(id),
+      buildFailed: (id, message) => this.miniApps.buildFailed(id, message),
+      log,
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
@@ -2658,6 +2714,7 @@ export class AgentHost {
       extensions: this.extensionTools,
       settings: this.settingsTools,
       control: this.controlTree,
+      apps: new AppTools(this.miniApps),
       routines: this.routineTools,
       mcp: this.mcpTools,
       bots: this.botTools,
@@ -2873,6 +2930,11 @@ export class AgentHost {
       settingsOn: () => this.artifactService.toolOn(CHANGE_SETTINGS),
       pluginsOn: () => this.artifactService.toolOn(SWITCH_EXTENSION),
     })
+    this.controlTree.tree.mount(
+      'mini-apps',
+      'apps',
+      appControls(this.miniApps, (code, message) => new ControlError(code, message)),
+    )
     const usageStore = options.usageWorker
       ? new UsageStore({
           file: path.join(options.userDataPath, 'state', 'usage.db'),
@@ -4680,6 +4742,7 @@ export class AgentHost {
       host.providerLibrary.load(),
       host.agentProvidersStore.load(),
       host.agentInbox.load(),
+      host.miniApps.load(),
     ])
     host.agentProvidersData = loadedAgentProviders
     // Reconcile persisted open inbox items whose sessions were already archived or deleted.
@@ -5261,6 +5324,8 @@ export class AgentHost {
     this.load.portClosed(portId)
     this.mcpDrafts.delete(portId)
     this.runtimeRequests.portClosed(portId)
+    this.miniApps.portClosed(portId)
+    this.appPages.streams.portClosed(portId)
     this.consents.portClosed(portId)
     this.deviceBrowser.portClosed(portId)
     this.browserTurns.portClosed(portId)
@@ -9152,6 +9217,8 @@ export class AgentHost {
             `Git service did not stop cleanly: ${(error as Error).message}`,
           )
         }),
+        this.miniApps.stop(),
+        this.appPages.dispose(),
         this.autofix.dispose(),
         this.computer?.shutdown(),
         this.computerRouter.shutdown(),
@@ -9719,6 +9786,7 @@ export class AgentHost {
       'sessions.summary': ({ sessionId, includeFamily }) =>
         sessions.summaryLookup(sessionId, { includeFamily: includeFamily === true }),
       'sessions.create': async (params, { portId, device }) => {
+        await this.miniApps.beforeAgent(params.projectPath)
         if (
           params.remoteStartedBy !== undefined &&
           !params.bot &&
@@ -9835,9 +9903,14 @@ export class AgentHost {
         return draft
       },
       'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
+        const prompt = () => {
+          sessions.assertUserWritable(sessionId)
+          this.shareSurfaces(sessionId, content)
+          return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
+        }
+        return (
+          this.miniApps.beforeAgent(sessions.sessionFolder(sessionId))?.then(prompt) ?? prompt()
+        )
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
@@ -11096,6 +11169,10 @@ export class AgentHost {
       'artifacts.consent': ({ requestId, allow }, { portId }) =>
         this.consents.answer(requestId, allow, portId),
       'artifacts.consents': () => this.consents.list(),
+      ...appHandlers(this.miniApps, (portId, stream, answer) =>
+        this.hub.send([portId], { type: 'apps.runtime', stream, answer }),
+      ),
+      ...appPageHandlers(this.appPages),
       'artifacts.revokeConsent': ({ id }) => this.consents.revoke(id),
       'browser.answer': ({ callId, answer }, ctx) => {
         browserApp(ctx)

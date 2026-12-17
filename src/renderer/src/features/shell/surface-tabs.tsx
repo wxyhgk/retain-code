@@ -102,6 +102,8 @@ import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import { AppIcon } from '@renderer/features/apps/app-icon'
+import { useAppsStore } from '@renderer/stores/apps'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import {
   markTakenOverBrowserTabClosing,
@@ -312,6 +314,7 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
   const docs = useViewStore((s) => s.sideDocs[panel] ?? NO_DOCS)
   const shown = useViewStore((s) => (isDocKind(s.sidePane[panel]) ? s.sideDoc[panel] : undefined))
   const artifacts = useArtifactsStore((s) => s.list)
+  const apps = useAppsStore((s) => s.byHost)
   const sessionId = panelSession(panel)
   const sessionAgent = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null))
 
@@ -356,6 +359,18 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
           dot: null,
         }
       }
+      if (tab.kind === 'app') {
+        const app = apps[tab.hostId ?? '']?.list?.find((other) => other.id === tab.appId)
+        const name = app?.manifest.name ?? tab.appId
+        return {
+          ...item,
+          name,
+          note: '',
+          title: name,
+          icon: <AppIcon app={app ?? null} size={14} />,
+          dot: null,
+        }
+      }
       if (tab.kind === 'plugin') {
         // A plugin that is gone has no name to give, so the tab goes by its view's id.
         const surface = surfaces.plugins.find((plugin) => plugin.pluginId === tab.pluginId)
@@ -391,7 +406,7 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
         dot: null,
       }
     })
-  }, [t, i18n.language, docs, shown, artifacts, surfaces.plugins, sessionAgent, hostId])
+  }, [t, i18n.language, docs, shown, artifacts, apps, surfaces.plugins, sessionAgent, hostId])
 }
 
 /** The tabs of the kinds a session has one of, in the order they opened. */
@@ -923,7 +938,11 @@ export function SurfaceTabs({
         else void window.kettu.browser.close(browserSessionId)
       } else if (item.kind === 'devices') {
         if (sessionId) void closeDevice(sessionId, item.id)
-      } else if (item.doc?.kind === 'artifact' || item.doc?.kind === 'plugin') {
+      } else if (
+        item.doc?.kind === 'artifact' ||
+        item.doc?.kind === 'plugin' ||
+        item.doc?.kind === 'app'
+      ) {
         closeDoc(panel, item.key)
       } else if (item.doc) {
         if (projectPath) closeFileDoc(panel, projectPath, item.doc)

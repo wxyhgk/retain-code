@@ -15,6 +15,7 @@ import {
   type GlobalSearchKind,
   type GlobalSearchScope,
 } from '@shared/global-search'
+import type { AppSummary } from '@shared/mini-apps'
 import type { PluginViewIcon } from '@shared/plugin-views'
 import { queryWords } from '@shared/search-fold'
 import type { AgentId } from '@shared/thread'
@@ -35,6 +36,8 @@ export type SearchAction =
   | 'openOverview'
   | 'openUsage'
   | 'openArtifacts'
+  | 'openApps'
+  | 'newApp'
   | 'openRoutines'
   | 'openMarketplace'
   | 'openRemoteDesktop'
@@ -53,6 +56,8 @@ export const SEARCH_ACTIONS: readonly SearchAction[] = [
   'openOverview',
   'openUsage',
   'openArtifacts',
+  'openApps',
+  'newApp',
   'openRoutines',
   'openMarketplace',
   'openRemoteDesktop',
@@ -143,6 +148,7 @@ export type SearchEntry = EntryBase &
         summary?: SessionSummary
       }
     | { kind: 'artifact'; artifactId: string; artifactKind: ArtifactKind }
+    | { kind: 'app'; hostId: string | null; app: AppSummary }
     | { kind: 'routine'; routineId: string }
     | { kind: 'project'; path: string; icon?: ProjectIcon; repo?: boolean }
     | { kind: 'section'; section: SettingsSection }
@@ -265,6 +271,7 @@ export function runSearch(
     workflows: byKind.get('workflow')?.length ?? 0,
     conversations: byKind.get('conversation')?.length ?? 0,
     artifacts: byKind.get('artifact')?.length ?? 0,
+    apps: byKind.get('app')?.length ?? 0,
     routines: byKind.get('routine')?.length ?? 0,
     projects: byKind.get('project')?.length ?? 0,
     settings: byKind.get('section')?.length ?? 0,

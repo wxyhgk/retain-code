@@ -33,6 +33,7 @@
     "bots": "Bots",
     "devtools": "开发工具",
     "permissions": "权限",
+    "control-tree": "控制树",
     "storage": "存储"
   },
   "page": {
@@ -644,6 +645,7 @@
     "sidebarPages": {
       "overview": "总览",
       "artifacts": "产物",
+      "apps": "小程序",
       "routines": "定时任务",
       "marketplace": "市场",
       "usage": "用量",
@@ -2617,6 +2619,7 @@
     "devtools": "智能体用到的 Git、工作树、终端和 SSH 服务器。",
     "devtools_web": "{{host}} 上智能体用到的 Git、工作树、终端和 SSH 服务器。",
     "permissions": "Kettu 和智能体在这台电脑上能做什么，以及哪些不用先问就能用。",
+    "control-tree": "智能体通过一棵路径树使用 Kettu 自己的功能。在那里改动任何东西都会先问你。",
     "permissions_web": "Kettu 和智能体在 {{host}} 上能做什么，以及哪些不用先问就能用。",
     "storage": "已归档会话、没有项目的会话把文件放在哪，以及 Kettu 在这台电脑上占的空间。",
     "storage_web": "已归档会话、没有项目的会话把文件放在哪，以及 Kettu 在 {{host}} 上占的空间。",
@@ -2707,6 +2710,81 @@
     "projectArchivedAt": "{{when}}归档",
     "projectMissing": "未找到",
     "keywords": "归档 恢复 项目 archive"
+  },
+  "controlTree": {
+    "keywords": "智能体 控制 路径 权限 授权 记录 审计 工具 kongzhi",
+    "parts": {
+      "title": "智能体能看到的部分",
+      "description": "关掉的部分对智能体立即消失。"
+    },
+    "roots": {
+      "settings": {
+        "name": "设置",
+        "hint": "读取和修改 Kettu 的设置。机密只显示“已设置”或“未设置”。"
+      },
+      "sessions": {
+        "name": "会话",
+        "hint": "列出会话并读取其中的内容。"
+      },
+      "computers": {
+        "name": "其他电脑",
+        "hint": "已配对电脑上的控制树。"
+      },
+      "ssh": {
+        "name": "SSH",
+        "hint": "你的 SSH 服务器和转发，不含密钥和密码。"
+      },
+      "plugins": {
+        "name": "插件",
+        "hint": "已安装的插件和它们提供的功能。"
+      },
+      "artifacts": {
+        "name": "产物",
+        "hint": "你的产物和各个版本。"
+      },
+      "apps": {
+        "name": "小程序",
+        "hint": "你做的小程序和它们提供的操作。"
+      }
+    },
+    "grants": {
+      "title": "暂时允许的",
+      "description": "你允许不再逐次询问的改动，到时间会自动结束。",
+      "emptyTitle": "没有提前允许的改动",
+      "emptyHint": "每次改动都会先问你。",
+      "line": "{{who}} · 还剩 {{left}}",
+      "end": "结束",
+      "endAll": "全部结束"
+    },
+    "record": {
+      "title": "最近的记录",
+      "description": "智能体读过和改过什么，不包含具体的值。",
+      "emptyTitle": "还没有记录",
+      "emptyHint": "智能体在控制树里做过的事会列在这里。",
+      "granted": "已提前允许",
+      "more": "显示更多"
+    },
+    "kinds": {
+      "read": "读取",
+      "write": "修改",
+      "run": "执行",
+      "grant": "允许",
+      "end": "结束"
+    },
+    "outcomes": {
+      "unavailable": "不可用",
+      "denied": "已拒绝",
+      "invalid_input": "内容无效",
+      "conflict": "期间已被改动",
+      "failed": "失败"
+    },
+    "aSession": "某个会话",
+    "otherComputer": "另一台电脑",
+    "oldTitle": "这台电脑上的 Kettu 还没有控制树",
+    "oldHint": "更新后就能选择智能体能看到什么。",
+    "loadFailed": "没能读取控制树：{{error}}",
+    "retry": "重试",
+    "loading": "正在读取控制树"
   },
   "artifacts": {
     "group": "产物页面权限",

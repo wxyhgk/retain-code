@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { isMac } from '@renderer/lib/platform'
+import { useAppsStore } from '@renderer/stores/apps'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -49,6 +50,10 @@ export function canShow(view: HistoryView): boolean {
     const { summaries, loaded } = useTasksStore.getState()
     const task = summaries[view.taskId]
     return task ? !task.archivedAt : !loaded
+  }
+  if (view.kind === 'app') {
+    const list = useAppsStore.getState().byHost[view.hostId ?? '']?.list
+    return !list || list.some((app) => app.id === view.appId)
   }
   if (view.kind === 'artifact') {
     const { list, deleted, hidden } = useArtifactsStore.getState()
