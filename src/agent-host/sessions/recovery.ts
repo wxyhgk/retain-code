@@ -338,7 +338,7 @@ export class SessionRecovery {
     const record = live?.record ?? this.core.records.get(sessionId)
     if (!record || record.interrupted === undefined) return false
     delete record.interrupted
-    this.core.dirtySerializedIds.add(sessionId)
+    this.core.markDirty(sessionId)
     if (live && live.thread.session.interrupted) {
       this.core.update(live, { interrupted: null })
     }

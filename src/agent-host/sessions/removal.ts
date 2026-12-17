@@ -568,7 +568,8 @@ export class SessionRemoval {
           await pending.catch(() => false)
           if (live.lastWrite === pending) break
         }
-        if (!this.core.hasChanges(live) || !live.saved || !live.record.acpSessionId) break
+        if (!this.parts.checkpoints.hasChanges(live) || !live.saved || !live.record.acpSessionId)
+          break
       }
     }
     if (!live.saved) this.parts.promptPrefixes.clearPromptPrefix(live.record)
@@ -797,16 +798,13 @@ export class SessionRemoval {
     const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
     const hadPrefix =
       record?.promptPrefixRef !== undefined || record?.promptPrefixSnapshot !== undefined
-    const known =
-      this.core.records.delete(sessionId) || this.parts.summaries.lastSummaries.has(sessionId)
+    const known = this.core.records.delete(sessionId) || this.parts.summaries.wasSent(sessionId)
     if (hadPrefix) this.parts.promptPrefixes.schedulePromptPrefixSweep()
     this.core.unindexRecordLinks(sessionId)
-    this.core.serializedRecords.delete(sessionId)
-    this.core.dirtySerializedIds.delete(sessionId)
-    this.parts.summaries.lastSummaries.delete(sessionId)
-    this.parts.summaries.missing.delete(sessionId)
-    this.parts.viewers.watchers.delete(sessionId)
-    this.parts.attach.seqs.delete(sessionId)
+    this.core.dropSerialized(sessionId)
+    this.parts.summaries.forget(sessionId)
+    this.parts.viewers.forget(sessionId)
+    this.parts.attach.forget(sessionId)
     this.parts.release.idleReleased.delete(sessionId)
     this.parts.release.cleanIdleReleased.delete(sessionId)
     this.parts.config.configQueues.delete(sessionId)
@@ -821,8 +819,6 @@ export class SessionRemoval {
         ? pathKey(record.projectPath, this.deps.platform)
         : null
       rev = this.parts.summaries.recordRemovalRevision(sessionId, projectKey)
-    } else {
-      this.parts.summaries.summaryRevs.delete(sessionId)
     }
     this.deps.projects.refreshActivity?.()
     if (known) this.deps.events.removed(sessionId, portIds, rev)
@@ -841,7 +837,7 @@ export class SessionRemoval {
       false,
     )
     for (const item of live) if (this.core.live.has(item.id)) this.parts.attach.dropLive(item)
-    const ids = new Set([...this.core.records.keys(), ...this.parts.summaries.lastSummaries.keys()])
+    const ids = new Set([...this.core.records.keys(), ...this.parts.summaries.sentIds()])
     for (const id of ids) this.forget(id)
     this.core.saveIndex([])
     this.removeThreads([...ids])
@@ -920,11 +916,7 @@ export class SessionRemoval {
    */
   removeEmptyOnce(keep: readonly string[] = []): Promise<void> {
     // The run records itself before it removes the threads, so a caller meanwhile waits for it.
-    if (
-      !this.emptyRemoval &&
-      this.core.emptySessionsRemovedAt === null &&
-      !this.deps.file.readOnly
-    ) {
+    if (!this.emptyRemoval && !this.core.emptySessionsRemoved() && !this.deps.file.readOnly) {
       this.emptyRemoval = this.removeEmpty(new Set(keep))
     }
     return this.emptyRemoval ?? Promise.resolve()
@@ -942,7 +934,7 @@ export class SessionRemoval {
     if (!store) return
     const candidates = [...this.core.records.values()].filter(
       (record) =>
-        record.origin !== 'routine' && this.core.atLaunch.has(record.id) && mayBeEmpty(record),
+        record.origin !== 'routine' && this.core.wasAtLaunch(record.id) && mayBeEmpty(record),
     )
     const empty = new Set<string>()
     await Promise.all(
@@ -979,7 +971,7 @@ export class SessionRemoval {
     const removed = [...empty].filter(removable)
     const records = removed.map((id) => this.core.records.get(id)!)
     for (const id of removed) this.forget(id)
-    this.core.emptySessionsRemovedAt = this.core.now()
+    this.core.noteEmptySessionsRemoved(this.core.now())
     this.core.saveIndex([])
     // While the index on disk still lists a session, its empty thread is what lets a later run
     // remove it, so the threads go only once the index is written.
@@ -989,7 +981,7 @@ export class SessionRemoval {
         this.core.records.set(record.id, record)
         this.core.indexRecordLinks(record)
       }
-      this.core.emptySessionsRemovedAt = null
+      this.core.noteEmptySessionsRemoved(null)
       this.core.saveIndex()
       for (const record of records) this.core.touch(record.id)
       this.deps.diagnostics.log(
@@ -1010,7 +1002,7 @@ export class SessionRemoval {
     return (
       this.core.live.has(sessionId) ||
       this.parts.viewers.inFront(sessionId) ||
-      this.parts.viewers.watchers.has(sessionId) ||
+      this.parts.viewers.isWatched(sessionId) ||
       this.parts.release.reviving.has(sessionId) ||
       this.parts.release.releasing.has(sessionId)
     )

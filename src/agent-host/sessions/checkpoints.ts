@@ -1,5 +1,5 @@
-// Each session's thread in the thread store, so that it opens without its agent: written, trimmed
-// and read back.
+// Each session's thread in the thread store, so that it opens without its agent: written as it
+// changes, trimmed in memory to its recent turns, read back, and reported when the disk is full.
 
 import type { Patch, ThreadEntry } from '@shared/thread'
 import type { TurnUsage } from '@shared/turn-usage'
@@ -168,7 +168,7 @@ function downgradeSetAsideImages(
 
 export class SessionCheckpoints {
   /** Sessions whose thread was read whole since the host started, so it holds no #156 links. */
-  readonly linkless = new Set<string>()
+  private readonly linkless = new Set<string>()
   /** Storage write sources currently failing due to ENOSPC / disk full. */
   private readonly fullSources = new Set<string>()
   /** Timestamp of the last host-level disk-full attention notification, for cooldown throttling. */
@@ -189,10 +189,21 @@ export class SessionCheckpoints {
     private readonly parts: Pick<SessionParts, 'models' | 'pages' | 'switching' | 'viewers'>,
   ) {}
 
+  hasChanges(live: Live): boolean {
+    return (
+      live.rewrite ||
+      live.sessionDirty ||
+      live.dirty.size > 0 ||
+      live.blobs.size > 0 ||
+      live.cutAt !== null ||
+      live.setAsideDirty
+    )
+  }
+
   scheduleCheckpoint(live: Live): void {
     if (live.checkpointTimer || !this.deps.threads || this.core.stopped || live.replaying) return
     if (!live.saved || live.partial || (live.emptyReplay && live.thread.order.length === 0)) return
-    if (!this.core.hasChanges(live)) return
+    if (!this.hasChanges(live)) return
     const wait = Math.max(this.core.timings.checkpointMs, live.retryAt - this.core.now())
     live.checkpointTimer = setTimeout(() => {
       live.checkpointTimer = null
@@ -226,7 +237,7 @@ export class SessionCheckpoints {
     ) {
       return
     }
-    if (!live.record.acpSessionId || !this.core.hasChanges(live)) return
+    if (!live.record.acpSessionId || !this.hasChanges(live)) return
     if (!final && live.inFlightWrites > 0) {
       // 上一笔写入尚未落盘时不再重复向 writer 排队，待其完成后合并写入最新脏集。
       live.checkpointPending = true
@@ -299,11 +310,7 @@ export class SessionCheckpoints {
       live.inFlightWrites = Math.max(0, live.inFlightWrites - 1)
       if (live.inFlightWrites === 0 && live.checkpointPending) {
         live.checkpointPending = false
-        if (
-          this.core.live.get(live.id) === live &&
-          !this.core.stopped &&
-          this.core.hasChanges(live)
-        ) {
+        if (this.core.live.get(live.id) === live && !this.core.stopped && this.hasChanges(live)) {
           this.checkpoint(live)
         }
       }
@@ -627,11 +634,9 @@ export class SessionCheckpoints {
       const record = this.core.records.get(sessionId)
       return record && record.origin !== 'subagent' ? record : null
     }
-    for (const shown of this.parts.viewers.shown.values()) {
-      for (const id of shown) {
-        const record = this.core.records.get(id)
-        if (record && record.origin !== 'subagent') return record
-      }
+    for (const id of this.parts.viewers.shownSessions()) {
+      const record = this.core.records.get(id)
+      if (record && record.origin !== 'subagent') return record
     }
     let latest: SessionRecord | null = null
     for (const record of this.core.records.values()) {
@@ -769,6 +774,11 @@ export class SessionCheckpoints {
       )
       return null
     }
+  }
+
+  /** Notes that a session's thread was read whole, so later windows of it need no look for links. */
+  noteReadWhole(sessionId: string): void {
+    this.linkless.add(sessionId)
   }
 
   /**

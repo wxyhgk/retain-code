@@ -794,9 +794,7 @@ export class SessionSwitching {
     const { connection } = live
     const agentId = live.connectionAgentId ?? live.record.agentId
     const { acpSessionId } = live.record
-    if (live.contextTimer) clearTimeout(live.contextTimer)
-    live.contextTimer = null
-    this.parts.context.contextRuns.delete(live.id)
+    this.parts.context.dropReads(live)
     this.parts.cancel.endBackground(live)
     this.parts.cancel.clearExtensionUi(live)
     this.parts.cancel.clearPendingConfig(live)

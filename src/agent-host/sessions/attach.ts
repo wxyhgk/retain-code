@@ -1,4 +1,6 @@
-// A live session in memory, and what its agent is told when it attaches.
+// A live session in memory, from `makeLive` to `dropLive`, and what its agent is told when it
+// attaches: its MCP servers, permission mode, memory and prompts. Keeps the `seq` of the sessions
+// that are not live, so a batch sent to one, or the session once back, continues it.
 
 import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { piPermissionModesEnabled } from '@shared/settings'
@@ -797,6 +799,22 @@ export class SessionAttach {
     )
   }
 
+  /** The last `seq` sent for a session that is not live. */
+  lastSeq(sessionId: string): number {
+    return this.seqs.get(sessionId) ?? 0
+  }
+
+  /** The `seq` of the next batch for a session that is not live. */
+  nextSeq(sessionId: string): number {
+    const seq = this.lastSeq(sessionId) + 1
+    this.seqs.set(sessionId, seq)
+    return seq
+  }
+
+  forget(sessionId: string): void {
+    this.seqs.delete(sessionId)
+  }
+
   dropLive(live: Live, options?: { unload?: boolean }): void {
     this.parts.botContext.dirtyBotContextSessions.delete(live.id)
     this.parts.botAccess.staleBotTargetReconciles.delete(live.id)
@@ -820,8 +838,7 @@ export class SessionAttach {
     if (live.checkpointTimer) clearTimeout(live.checkpointTimer)
     if (live.releaseTimer) clearTimeout(live.releaseTimer)
     if (live.unloadTimer) clearTimeout(live.unloadTimer)
-    if (live.contextTimer) clearTimeout(live.contextTimer)
-    this.parts.context.contextRuns.delete(live.id)
+    this.parts.context.dropReads(live)
     this.parts.titles.cancelListedRead(live)
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null

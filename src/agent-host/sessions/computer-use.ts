@@ -94,7 +94,6 @@ export class SessionComputerUse {
     private readonly parts: Pick<
       SessionParts,
       | 'activity'
-      | 'attach'
       | 'botAccess'
       | 'botSessions'
       | 'checkpoints'
@@ -714,19 +713,9 @@ export class SessionComputerUse {
       head: stored.head,
       entries: [{ pos: target.pos, entry: { ...target.entry, dismissed: true } }],
     })
-    const ports = this.parts.viewers.watchers.get(sessionId)
-    if (ports && ports.size > 0) {
-      const seq = (this.parts.attach.seqs.get(sessionId) ?? 0) + 1
-      this.parts.attach.seqs.set(sessionId, seq)
-      this.deps.events.patches(
-        {
-          sessionId,
-          seq,
-          patches: [{ op: 'entry.update', id: entryId, changes: { dismissed: true } }],
-        },
-        [...ports],
-      )
-    }
+    this.parts.viewers.patchDetached(sessionId, [
+      { op: 'entry.update', id: entryId, changes: { dismissed: true } },
+    ])
   }
 
   /**

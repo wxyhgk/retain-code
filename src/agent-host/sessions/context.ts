@@ -1,4 +1,6 @@
-// How full a session's context is.
+// How full a session's context is: read from the agent's connection or its `/context` report, one
+// read at a time for a session, again as a session in front changes, and once at a turn's end for
+// any other.
 
 import type { ContextBreakdown } from '@shared/agent-host'
 import type { ContextEstimates } from '@shared/context'
@@ -29,7 +31,7 @@ function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean
 
 export class SessionContext {
   /** `/context` reports running, by session id. */
-  readonly contextRuns = new Map<string, Promise<ContextBreakdown | null>>()
+  private readonly contextRuns = new Map<string, Promise<ContextBreakdown | null>>()
   private readonly contextEstimateRuns = new WeakMap<Live, Promise<ContextEstimates | null>>()
 
   constructor(
@@ -126,6 +128,17 @@ export class SessionContext {
       })
     this.contextRuns.set(sessionId, run)
     return run
+  }
+
+  isReading(sessionId: string): boolean {
+    return this.contextRuns.has(sessionId)
+  }
+
+  /** The session's agent goes: no read is due any longer, and one under way counts for nothing. */
+  dropReads(live: Live): void {
+    if (live.contextTimer) clearTimeout(live.contextTimer)
+    live.contextTimer = null
+    this.contextRuns.delete(live.id)
   }
 
   private async readContext(sessionId: string): Promise<ContextBreakdown | null> {

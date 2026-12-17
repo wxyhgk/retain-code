@@ -1,4 +1,6 @@
-// The sub-sessions of an agent's own subagents.
+// The sub-sessions of an agent's own subagents, from the subagents RFD: made and updated as the
+// agent reports them, settled when their parent stops or its process ends, and unloaded from memory
+// once they are done and no window watches them.
 
 import {
   harnessOf,
@@ -74,7 +76,6 @@ export class SessionSubagents {
       | 'permissions'
       | 'queue'
       | 'release'
-      | 'stop'
       | 'summaries'
       | 'turns'
       | 'viewers'
@@ -153,7 +154,7 @@ export class SessionSubagents {
     if (parent.saved && !child.saved) this.core.save(child)
     if (parent.connection) this.parts.attach.attach(child, parent.connection)
     child.mentioned = true
-    this.parts.summaries.missing.delete(child.id)
+    this.parts.summaries.clearMissing(child.id)
 
     const entryId = `s:${child.id}`
     if (!parent.thread.byId[entryId]) {
@@ -249,7 +250,7 @@ export class SessionSubagents {
           this.parts.turns.closeOpenEntries(child)
           if (
             isStopReason(state.stopReason) &&
-            (startedAt !== null || this.parts.stop.hasUnendedWork(child))
+            (startedAt !== null || this.hasUnendedWork(child))
           ) {
             this.core.emit(child, [
               {
@@ -404,8 +405,7 @@ export class SessionSubagents {
         return false
       }
     }
-    if (this.parts.viewers.inFront(child.id) || this.parts.viewers.watchers.has(child.id))
-      return false
+    if (this.parts.viewers.inFront(child.id) || this.parts.viewers.isWatched(child.id)) return false
     return true
   }
 
@@ -432,7 +432,7 @@ export class SessionSubagents {
     if (!saved) return
     if (!this.canUnloadSubagent(child)) return
     // 若等待写盘期间又有新脏数据进来，留给下一轮落盘再卸，避免丢数据。
-    if (this.core.hasChanges(child)) {
+    if (this.parts.checkpoints.hasChanges(child)) {
       this.scheduleSubagentUnload(child)
       return
     }
@@ -530,7 +530,7 @@ export class SessionSubagents {
       } else if (
         !priorTurnEnd &&
         temp.thread.session.subagent?.stopReason === null &&
-        this.parts.stop.hasUnendedWork(temp)
+        this.hasUnendedWork(temp)
       ) {
         this.core.emit(temp, [
           {
@@ -819,8 +819,8 @@ export class SessionSubagents {
       status === 'running' ||
       status === 'awaiting_permission' ||
       status === 'starting'
-    const hasOpen = this.parts.stop.hasOpenThreadEntries(child)
-    const hasUnended = this.parts.stop.hasUnendedWork(child)
+    const hasOpen = this.hasOpenThreadEntries(child)
+    const hasUnended = this.hasUnendedWork(child)
     const missingStopReason =
       child.thread.session.subagent?.stopReason === null &&
       (wasRunning || hasOpen || hasUnended || child.thread.session.subagent?.stateKnown === true)
@@ -1049,5 +1049,29 @@ export class SessionSubagents {
     ) {
       await this.parts.failures.detachStale(live)
     }
+  }
+
+  private hasOpenThreadEntries(live: Live): boolean {
+    for (const id of live.thread.order) {
+      const entry = live.thread.byId[id]
+      if (!entry) continue
+      if (entry.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')) {
+        return true
+      }
+      if ((entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private hasUnendedWork(live: Live): boolean {
+    for (let i = live.thread.order.length - 1; i >= 0; i--) {
+      const entry = live.thread.byId[live.thread.order[i]!]
+      if (!entry) continue
+      if (entry.kind === 'turn_end') return false
+      if (entry.kind === 'tool' || entry.kind === 'agent' || entry.kind === 'thought') return true
+    }
+    return false
   }
 }

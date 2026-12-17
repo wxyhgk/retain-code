@@ -1,5 +1,7 @@
-// Which windows show a session, and what follows from that: unread marks and following another
-// process's writes.
+// Which windows and devices watch a session, and which show it in front. A renderer keeps a few
+// recent sessions watched, so switching back is instant; only the ones it shows in front count as
+// seen, get their context read as it changes, and are followed for what a program outside Kettu
+// writes to them.
 
 import {
   checkAutoArchivePolicy,
@@ -7,6 +9,7 @@ import {
   type AutoArchiveSettings,
 } from '@shared/session-auto-archive'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import type { Patch } from '@shared/thread'
 import { t } from '../i18n'
 import { planModeOn } from '../next-message'
 import type { SessionRecord } from '../storage'
@@ -22,11 +25,12 @@ const FOLLOW_MS = 3_000
 const FOLLOW_UNFOCUSED_MS = 10_000
 
 export class SessionViewers {
+  /** Session id to the ports that get its patches; one no port watches has no entry. */
   readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
-  readonly shown = new Map<string, Set<string>>()
-  /** Looks at the shown Claude Code sessions for a program outside Kettu that holds one. */
+  private readonly shown = new Map<string, Set<string>>()
   private readonly unfocusedPorts = new Set<string>()
+  /** Looks at the shown Claude Code sessions for a program outside Kettu that holds one. */
   followTimer: ReturnType<typeof setInterval> | null = null
   followIntervalMs: number | null = null
   private following = false
@@ -42,6 +46,7 @@ export class SessionViewers {
     private readonly parts: Pick<
       SessionParts,
       | 'asks'
+      | 'attach'
       | 'context'
       | 'prepared'
       | 'release'
@@ -91,6 +96,42 @@ export class SessionViewers {
     this.tellViewers(id, [portId])
     const live = this.core.live.get(id)
     if (live) this.parts.context.refreshContext(live)
+  }
+
+  /** The ports that get the session's patches now. */
+  watching(sessionId: string): string[] {
+    return [...(this.watchers.get(sessionId) ?? [])]
+  }
+
+  isWatched(sessionId: string): boolean {
+    return this.watchers.has(sessionId)
+  }
+
+  watchedSessions(): string[] {
+    return [...this.watchers.keys()]
+  }
+
+  /** Sends a change to a session that is not live to the ports that watch it, as its next batch. */
+  patchDetached(sessionId: string, patches: Patch[]): void {
+    const ports = this.watching(sessionId)
+    if (ports.length === 0) return
+    const seq = this.parts.attach.nextSeq(sessionId)
+    this.deps.events.patches({ sessionId, seq, patches }, ports)
+  }
+
+  /** The session is gone, so no port watches it any longer. */
+  forget(sessionId: string): void {
+    this.watchers.delete(sessionId)
+  }
+
+  /** The sessions some port shows in front now. */
+  shownSessions(): string[] {
+    return [...this.shown.values()].flatMap((shown) => [...shown])
+  }
+
+  /** Whether the ports show other sessions in front but not this one; false while none shows any. */
+  isBehind(sessionId: string): boolean {
+    return this.shown.size > 0 && !this.inFront(sessionId)
   }
 
   /** The ports that show the session in front now. */
@@ -373,6 +414,14 @@ export class SessionViewers {
       )
       await this.parts.release.revive(sessionId)
     }
+  }
+
+  shutdown(): void {
+    if (this.followTimer) clearInterval(this.followTimer)
+    this.followTimer = null
+    this.followIntervalMs = null
+    this.followPending = false
+    this.followPendingEntered = null
   }
 
   portClosed(portId: string): void {

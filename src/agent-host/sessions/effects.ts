@@ -1,4 +1,6 @@
-// What an agent's output does to its session beyond the thread's patches.
+// What an agent's output does to its session beyond the thread's patches: the mapper's effects,
+// such as commands, subagents, background work and images to store, and the lifetime of the prompt
+// cache, read from the transcript a moment after a turn.
 
 import {
   harnessOf,
@@ -127,7 +129,6 @@ export class SessionEffects {
       | 'artifactWrite'
       | 'cacheTtl'
       | 'diagnostics'
-      | 'events'
       | 'git'
       | 'options'
       | 'platform'
@@ -139,7 +140,6 @@ export class SessionEffects {
     private readonly parts: Pick<
       SessionParts,
       | 'activity'
-      | 'attach'
       | 'botContext'
       | 'context'
       | 'interSession'
@@ -601,6 +601,11 @@ export class SessionEffects {
     }
   }
 
+  shutdown(): void {
+    for (const timer of this.cacheReads.values()) clearTimeout(timer)
+    this.cacheReads.clear()
+  }
+
   scheduleCacheRead(live: Live): void {
     if (this.core.stopped || !this.deps.cacheTtl || this.cacheReads.has(live.id)) return
     const timer = setTimeout(() => {
@@ -660,24 +665,9 @@ export class SessionEffects {
         usage: { ...current.thread.session.usage, cache: nextCache },
       })
     } else if (prevUsage) {
-      const ports = this.parts.viewers.watchers.get(sessionId)
-      if (ports && ports.size > 0) {
-        const seq = (this.parts.attach.seqs.get(sessionId) ?? 0) + 1
-        this.parts.attach.seqs.set(sessionId, seq)
-        this.deps.events.patches(
-          {
-            sessionId,
-            seq,
-            patches: [
-              {
-                op: 'session.update',
-                changes: { usage: { ...prevUsage, cache: nextCache } },
-              },
-            ],
-          },
-          [...ports],
-        )
-      }
+      this.parts.viewers.patchDetached(sessionId, [
+        { op: 'session.update', changes: { usage: { ...prevUsage, cache: nextCache } } },
+      ])
     }
     this.core.touch(sessionId)
   }

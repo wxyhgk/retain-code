@@ -1,5 +1,5 @@
-// What the session list shows: each session's summary, the archived ones, and what changed since a
-// client last asked.
+// What the session list shows: each session's summary, the archived ones, and the revisions and
+// tombstones that let a client ask only for what changed since it last did.
 
 import {
   DEFAULT_ARCHIVED_LIST_LIMIT,
@@ -40,6 +40,7 @@ import { formatSessionError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 
+/** 会话列表增量同步保留的最大删除墓碑数；客户端落后超出该窗口时自动回退全量同步。 */
 const SESSION_LIST_TOMBSTONE_LIMIT = 500
 
 /** A row's pull requests: the ones it opened, newest first, then its branch's if not among them. */
@@ -70,13 +71,74 @@ function sessionPullRequests(
   })
 }
 
+export function sameSummaryValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!sameSummaryValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (Array.isArray(b)) return false
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  let countA = 0
+  for (const key in recA) {
+    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
+    countA++
+    if (!sameSummaryValue(recA[key], recB[key])) return false
+  }
+  let countB = 0
+  for (const key in recB) {
+    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
+    countB++
+  }
+  return countA === countB
+}
+
+/** Decouples fields that may be mutated in place on a record or live session before caching. */
+export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary {
+  if (
+    !summary.lastTurn &&
+    !summary.bot &&
+    !summary.routine &&
+    !summary.task &&
+    !summary.cache &&
+    !summary.activity &&
+    !summary.prepared
+  ) {
+    return summary
+  }
+  return {
+    ...summary,
+    ...(summary.lastTurn
+      ? {
+          lastTurn: {
+            ...summary.lastTurn,
+            ...(summary.lastTurn.limit ? { limit: { ...summary.lastTurn.limit } } : {}),
+          },
+        }
+      : {}),
+    ...(summary.bot ? { bot: { ...summary.bot } } : {}),
+    ...(summary.routine ? { routine: { ...summary.routine } } : {}),
+    ...(summary.task ? { task: { ...summary.task } } : {}),
+    ...(summary.cache ? { cache: { ...summary.cache } } : {}),
+    ...(summary.activity ? { activity: { ...summary.activity } } : {}),
+    ...(summary.prepared ? { prepared: structuredClone(summary.prepared) } : {}),
+  }
+}
+
 export class SessionSummaries {
-  readonly missing = new Set<string>()
-  readonly lastSummaries = new Map<string, SessionSummary>()
+  /** Subagents the last replay of their parent did not bring back. */
+  private readonly missing = new Set<string>()
+  /** What the windows last got for each session. */
+  private readonly lastSummaries = new Map<string, SessionSummary>()
   /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
-  listRev = 0
+  private listRev = 0
   /** 每个公开会话最近一次列表变更对应的修订号。 */
-  readonly summaryRevs = new Map<string, number>()
+  private readonly summaryRevs = new Map<string, number>()
   /** 公开会话的删除墓碑记录（按 rev 递增排列，按上限滑动截断）。 */
   private readonly removedLog: { id: string; rev: number; projectKey: string | null }[] = []
   /** 被淘汰墓碑的最大修订号；若客户端 `since < tombstoneFloorRev`，必须回退全量列表。 */
@@ -90,9 +152,55 @@ export class SessionSummaries {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'activity' | 'botAccess' | 'botSessions' | 'compact' | 'removal' | 'worktrees'
+      'activity' | 'botAccess' | 'botSessions' | 'compact' | 'plans' | 'removal' | 'worktrees'
     >,
   ) {}
+
+  /** Gives the sessions of the index the first revision, so a client's first delta has one. */
+  startRevisions(records: readonly SessionRecord[]): void {
+    const listed = records.filter((record) => this.isListedOrigin(record.origin))
+    if (listed.length === 0) return
+    if (this.listRev === 0) this.listRev = 1
+    for (const record of listed) this.summaryRevs.set(record.id, this.listRev)
+  }
+
+  markMissing(sessionId: string): void {
+    this.missing.add(sessionId)
+  }
+
+  clearMissing(sessionId: string): void {
+    this.missing.delete(sessionId)
+  }
+
+  isMissing(sessionId: string): boolean {
+    return this.missing.has(sessionId)
+  }
+
+  /** Whether `summary` says something else than the last one sent for its session. */
+  isNews(summary: SessionSummary): boolean {
+    const prev = this.lastSummaries.get(summary.id)
+    return !prev || !sameSummaryValue(prev, summary)
+  }
+
+  noteSent(summary: SessionSummary): void {
+    this.lastSummaries.set(summary.id, snapshotSummaryForDiff(summary))
+  }
+
+  wasSent(sessionId: string): boolean {
+    return this.lastSummaries.has(sessionId)
+  }
+
+  /** The sessions a summary went out for, which the windows may still list. */
+  sentIds(): string[] {
+    return [...this.lastSummaries.keys()]
+  }
+
+  /** Drops what is kept of a session that leaves the index; its tombstone is written apart. */
+  forget(sessionId: string): void {
+    this.lastSummaries.delete(sessionId)
+    this.missing.delete(sessionId)
+    this.summaryRevs.delete(sessionId)
+  }
 
   persistedUnread(record: SessionRecord): boolean {
     // 子代理与 Bot 内部工作会话不由用户直接标记已读，其未读提醒由所属会话或 Bot 统一汇总。
@@ -190,7 +298,7 @@ export class SessionSummaries {
         : {}),
       archivedAt: record.archivedAt ?? null,
       acpSessionId: record.acpSessionId || null,
-      plan: live ? this.core.planProgressOf(live) : null,
+      plan: live ? this.parts.plans.planProgressOf(live) : null,
       turnStartedAt:
         live && !(status === 'running' && live.thread.session.waitingBackground === true)
           ? (live.thread.session.turnStartedAt ?? null)

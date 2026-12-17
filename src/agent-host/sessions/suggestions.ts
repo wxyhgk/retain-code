@@ -101,7 +101,7 @@ export class SessionSuggestions {
     const connection = live.connection
     if (!connection?.setPromptSuggestionsPaused || !live.record.acpSessionId) return
     if (!this.wantsPromptSuggestions(live.record)) return
-    const paused = this.parts.viewers.shown.size > 0 && !this.parts.viewers.inFront(live.id)
+    const paused = this.parts.viewers.isBehind(live.id)
     void connection.setPromptSuggestionsPaused(live.record.acpSessionId, paused)
   }
 
@@ -207,9 +207,7 @@ export class SessionSuggestions {
       live.record.origin === 'bot_main' &&
       (turn.byAgent || this.parts.waits.isBotWakeupTurn(live, turn)) &&
       !this.parts.viewers.inFront(live.id)
-    const hidden =
-      (this.parts.viewers.shown.size > 0 && !this.parts.viewers.inFront(live.id)) ||
-      backgroundBotWakeup
+    const hidden = this.parts.viewers.isBehind(live.id) || backgroundBotWakeup
     if (route === 'codex') {
       if (!live.connection?.sampleNextMessage || this.nearPlanLimit(live)) return
       if (hidden) {

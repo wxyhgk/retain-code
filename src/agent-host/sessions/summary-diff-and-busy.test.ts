@@ -12,7 +12,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { sameStillRunning } from './activity'
-import { sameSummaryValue, snapshotSummaryForDiff } from './core'
+import { sameSummaryValue, snapshotSummaryForDiff } from './summaries'
 import { returnedFile, sessionsFile } from '../storage'
 
 const ALLOW_ONCE: PermissionOption[] = [

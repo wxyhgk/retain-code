@@ -1,7 +1,9 @@
-// Plans and workflow cards in a thread, linked to the sessions that carry them out, and the token
-// limit.
+// Plans and workflow cards in a thread, linked to the sessions that carry them out, a plan's
+// progress for the session list, and the token limit of the sessions an agent started.
 
+import type { PlanProgress } from '@shared/agent-host'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
+import { firstLine } from '@shared/outline'
 import {
   attachSessionToPlanItems,
   latestPlanInThread,
@@ -98,6 +100,38 @@ function leftEntryOf(live: Live, patch: Patch): string | null {
   return pos !== undefined && pos < live.windowFrom ? id : null
 }
 
+/** The latest plan's progress in the current turn; null without one, or for an empty plan. */
+function planProgress({ order, byId }: ThreadState): PlanProgress | null {
+  for (let i = order.length - 1; i >= 0; i--) {
+    const entry = byId[order[i]!]
+    if (!entry) continue
+    // A non-steered user prompt starts a new turn; never leak a prior turn's plan into it.
+    if (entry.kind === 'user' && !entry.steered) return null
+    if (entry.kind !== 'plan') continue
+    const { items } = entry
+    if (items.length === 0) return null
+    const index = items.findIndex((item) => item.status === 'in_progress')
+    let lastDoneIndex = -1
+    for (let j = items.length - 1; j >= 0; j--) {
+      if (items[j]!.status === 'completed') {
+        lastDoneIndex = j
+        break
+      }
+    }
+    return {
+      done: items.filter((item) => item.status === 'completed').length,
+      total: items.length,
+      current: index === -1 ? null : { index, text: firstLine(items[index]!.content) },
+      ...(lastDoneIndex === -1
+        ? {}
+        : {
+            lastCompleted: { index: lastDoneIndex, text: firstLine(items[lastDoneIndex]!.content) },
+          }),
+    }
+  }
+  return null
+}
+
 export class SessionPlans {
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'diagnostics' | 'settings'>,
@@ -152,6 +186,15 @@ export class SessionPlans {
         )
       })
     })
+  }
+
+  /** 读取带脏标记缓存的计划进度，避免流式/高频 summary 每次倒扫全量 thread.order。 */
+  planProgressOf(live: Live): PlanProgress | null {
+    if (live.planProgressDirty) {
+      live.cachedPlanProgress = planProgress(live.thread)
+      live.planProgressDirty = false
+    }
+    return live.cachedPlanProgress
   }
 
   /** Applies one patch and queues it to send; false for one the thread could not take. */

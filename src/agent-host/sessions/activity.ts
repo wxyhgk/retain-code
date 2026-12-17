@@ -1,5 +1,5 @@
 // Whether a session is at work: its own turn, its background work and its sub-sessions', for the
-// badge, the release and the list.
+// badge, the counts of running and waiting sessions, the release and the list.
 
 import type { RunningWork, StillRunning } from '@shared/agent-host'
 import { isWorkingSessionStatus } from '@shared/bots'
@@ -272,14 +272,9 @@ export class SessionActivityState {
       if (ids.length > 0) waiting[live.id] = ids
       stampWaiting(live, ids, now)
     }
-    for (const id of this.core.waitingDecisionRecords) {
-      if (this.core.live.has(id)) continue
-      const record = this.core.records.get(id)
-      if (!record || record.archivedAt !== undefined) continue
-      const pending = record.waitingDecisions
-      if (!pending || pending.length === 0) continue
+    for (const [id, pending] of this.core.storedWaitingDecisions()) {
       count += pending.length
-      waiting[record.id] = [...pending]
+      waiting[id] = [...pending]
     }
     // One request can end as another starts, which leaves the count as it was.
     const json = JSON.stringify(waiting)
@@ -294,25 +289,7 @@ export class SessionActivityState {
 
   /** A session's status or pending requests show in its summary, so each change passes here. */
   updateBusy(changedId?: string): void {
-    const now = this.core.now()
-    if (changedId !== undefined) {
-      this.core.syncSessionBusy(changedId, now)
-      for (const id of this.core.botTargetWaitIds) {
-        if (id !== changedId) this.core.syncSessionBusy(id, now)
-      }
-    } else {
-      this.core.runningSessionIds.clear()
-      this.core.waitingSessionIds.clear()
-      this.core.botTargetWaitIds.clear()
-      for (const live of this.core.live.values()) {
-        this.core.syncSessionBusy(live.id, now)
-      }
-      for (const id of this.core.waitingDecisionRecords) {
-        if (!this.core.live.has(id)) this.core.syncSessionBusy(id, now)
-      }
-    }
-    const running = this.core.runningSessionIds.size
-    const waiting = this.core.waitingSessionIds.size
+    const { running, waiting } = this.core.countBusy(changedId)
     if (running !== this.busyCounts.running || waiting !== this.busyCounts.waiting) {
       this.busyCounts = { running, waiting }
       this.deps.events.busy(this.busyCounts)

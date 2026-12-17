@@ -1,4 +1,6 @@
-// What a window reads of a thread: snapshots, pages, search, outputs and the outline.
+// What a window reads of a thread: snapshots, pages, search, outputs, the outline and the requests
+// to the model. It comes from memory while the session is live and from the thread store otherwise,
+// or from both when the live session holds only its recent turns.
 
 import type {
   ConversationHit,
@@ -29,6 +31,7 @@ import {
 } from '@shared/thread'
 import { mkdir } from 'node:fs/promises'
 import { pathKey } from '../../node/paths'
+import { isManagedOmpModeOption } from '../acp/omp-access'
 import { historyPage, threadTurns, type HistoryPage, type RenderedTurn } from '../carried-context'
 import { notFound } from '../errors'
 import { t } from '../i18n'
@@ -107,6 +110,7 @@ export class SessionPages {
       | 'release'
       | 'summaries'
       | 'switching'
+      | 'viewers'
       | 'worktrees'
     >,
   ) {}
@@ -120,6 +124,41 @@ export class SessionPages {
     const next = this.parts.switching.withPendingModel(live, restored)
     if (JSON.stringify(next) === JSON.stringify(current)) return
     this.core.update(live, { config: next })
+  }
+
+  /** Re-localizes cached Kettu-managed OMP mode options on unattached sessions after a locale change. */
+  localeChanged(): void {
+    for (const live of this.core.live.values()) {
+      this.refreshLocalizedOmpConfig(live)
+    }
+    for (const sessionId of this.parts.viewers.watchedSessions()) {
+      if (this.core.live.has(sessionId)) continue
+      const record = this.core.records.get(sessionId)
+      if (!record || harnessOf(record.agentId) !== 'omp') continue
+      void this.parts.checkpoints
+        .readHead(record)
+        .catch(() => null)
+        .then((stored) => {
+          if (
+            this.core.stopped ||
+            !stored ||
+            this.core.live.has(sessionId) ||
+            !this.core.records.has(sessionId) ||
+            !this.parts.viewers.isWatched(sessionId)
+          ) {
+            return
+          }
+          const restored = this.deps.agents.restoreConfig(
+            record.agentId,
+            stored.session.config,
+            record,
+          )
+          if (!restored.some((option) => isManagedOmpModeOption(option))) return
+          this.parts.viewers.patchDetached(sessionId, [
+            { op: 'session.update', changes: { config: restored } },
+          ])
+        })
+    }
   }
 
   /** `images`: `inline` for a client that reads only the bytes of the images the thread holds. */
@@ -265,7 +304,7 @@ export class SessionPages {
           }
         : view,
       entries: page ? page.entries.map((entry) => settled(entry, now)) : [],
-      seq: this.parts.attach.seqs.get(record.id) ?? 0,
+      seq: this.parts.attach.lastSeq(record.id),
       older: page?.older ?? null,
       plan: page?.plan ?? null,
     }
@@ -658,7 +697,7 @@ export class SessionPages {
         this.parts.botSessions.botWorkVisibilityOf(record) !== 'project'
       ) &&
       !live?.prepared &&
-      !this.parts.summaries.missing.has(sessionId) &&
+      !this.parts.summaries.isMissing(sessionId) &&
       (includeArchived ||
         (!this.core.isArchived(record) && !this.parts.worktrees.isProjectArchived(record)))
     )

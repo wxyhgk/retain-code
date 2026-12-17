@@ -1,4 +1,5 @@
-// Stopping a session from a tool, with the sessions it started.
+// Stopping a session from a tool, with the sessions it started. A report still on its way when the
+// session is stopped no longer goes out, so it cannot wake the caller.
 
 import { backgroundTaskStopCapability } from '@shared/thread'
 import { t } from '../i18n'
@@ -13,7 +14,7 @@ import type { SessionParts } from './parts'
 
 export class SessionStop {
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
-  readonly reportStopEpoch = new Map<string, number>()
+  private readonly reportStopEpoch = new Map<string, number>()
 
   constructor(
     private readonly deps: Pick<SessionManagerDeps, 'diagnostics'>,
@@ -225,31 +226,21 @@ export class SessionStop {
     const visited = new Set<string>([sessionId])
     const out: SessionRecord[] = []
     const visit = (parentId: string): void => {
-      const byParent = this.core.childrenByParent.get(parentId)
-      const byStarter = this.core.childrenByStarter.get(parentId)
-      if (byParent) {
-        for (const id of byParent) {
-          if (visited.has(id)) continue
-          const record = this.core.live.get(id)?.record ?? this.core.records.get(id)
-          if (!record || record.parentId !== parentId) continue
-          visited.add(id)
-          visit(id)
-          out.push(record)
-        }
-      }
-      if (byStarter) {
-        for (const id of byStarter) {
-          if (visited.has(id)) continue
-          const record = this.core.live.get(id)?.record ?? this.core.records.get(id)
-          if (!record || record.startedBy !== parentId) continue
-          visited.add(id)
-          visit(id)
-          out.push(record)
-        }
+      for (const record of [...this.core.children(parentId), ...this.core.startedFrom(parentId)]) {
+        if (visited.has(record.id)) continue
+        visited.add(record.id)
+        visit(record.id)
+        out.push(record)
       }
     }
     visit(sessionId)
     return out
+  }
+
+  /** A check that holds until `stop_session` next stops the session, from when it is taken. */
+  untilStopped(sessionId: string): () => boolean {
+    const stopEpoch = this.reportStopEpoch.get(sessionId) ?? 0
+    return () => (this.reportStopEpoch.get(sessionId) ?? 0) === stopEpoch
   }
 
   /** Clears queued prompts and scheduled continuations on `sessionId`; returns cleared prompt count. */
@@ -422,29 +413,5 @@ export class SessionStop {
     if (hadFirst) this.parts.release.refreshRelease(live)
     this.parts.botAccess.reconcileBotTargetAccess(live, { force: 'ended' })
     return true
-  }
-
-  hasOpenThreadEntries(live: Live): boolean {
-    for (const id of live.thread.order) {
-      const entry = live.thread.byId[id]
-      if (!entry) continue
-      if (entry.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')) {
-        return true
-      }
-      if ((entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming) {
-        return true
-      }
-    }
-    return false
-  }
-
-  hasUnendedWork(live: Live): boolean {
-    for (let i = live.thread.order.length - 1; i >= 0; i--) {
-      const entry = live.thread.byId[live.thread.order[i]!]
-      if (!entry) continue
-      if (entry.kind === 'turn_end') return false
-      if (entry.kind === 'tool' || entry.kind === 'agent' || entry.kind === 'thought') return true
-    }
-    return false
   }
 }

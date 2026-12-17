@@ -922,7 +922,7 @@ export class SessionConnection {
         this.parts.subagents.scheduleSubagentUnload(child, 0)
         continue
       }
-      if (ok && !isAgy) this.parts.summaries.missing.add(child.id)
+      if (ok && !isAgy) this.parts.summaries.markMissing(child.id)
       this.parts.attach.dropLive(child)
       if (this.core.records.has(child.id)) this.core.touch(child.id)
       else this.parts.removal.forget(child.id)
@@ -985,7 +985,7 @@ export class SessionConnection {
       live.counter = Math.max(live.counter, idNumber(id))
     }
     live.windowFrom = left.length > 0 ? (stored as StoredWindow).from : 0
-    if (left.length === 0) this.parts.checkpoints.linkless.add(live.id)
+    if (left.length === 0) this.parts.checkpoints.noteReadWhole(live.id)
     const {
       config,
       commands,

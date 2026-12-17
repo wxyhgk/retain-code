@@ -171,14 +171,7 @@ export class ToolSessions {
 
   /** The sessions in the index or in memory that the given session's agent started. */
   startedBy(callerId: string): ToolSession[] {
-    const ids = this.core.childrenByStarter.get(callerId)
-    if (!ids || ids.size === 0) return []
-    const out: ToolSession[] = []
-    for (const id of ids) {
-      const record = this.core.live.get(id)?.record ?? this.core.records.get(id)
-      if (record && record.startedBy === callerId) out.push(this.toolSession(record))
-    }
-    return out
+    return this.core.startedFrom(callerId).map((record) => this.toolSession(record))
   }
 
   /**

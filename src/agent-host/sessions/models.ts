@@ -20,11 +20,11 @@ export class SessionModels {
   private readonly modelsReading = new Map<string, Promise<ConfigOption[] | null>>()
 
   constructor(
-    private readonly deps: Pick<SessionManagerDeps, 'agents' | 'events' | 'options' | 'platform'>,
+    private readonly deps: Pick<SessionManagerDeps, 'agents' | 'options' | 'platform'>,
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'activity' | 'attach' | 'checkpoints' | 'prompts' | 'release' | 'switching' | 'viewers'
+      'activity' | 'checkpoints' | 'prompts' | 'release' | 'switching' | 'viewers'
     >,
   ) {}
 
@@ -116,9 +116,8 @@ export class SessionModels {
       this.core.update(other, { config: this.parts.switching.withPendingModel(other, read.config) })
       if (other.saved) this.core.persist(other)
     }
-    for (const [watchedId, ports] of this.parts.viewers.watchers) {
-      if (watchedId === excludeSessionId || ports.size === 0 || this.core.live.has(watchedId))
-        continue
+    for (const watchedId of this.parts.viewers.watchedSessions()) {
+      if (watchedId === excludeSessionId || this.core.live.has(watchedId)) continue
       const record = this.core.records.get(watchedId)
       if (!record || record.origin === 'subagent' || record.provider) continue
       if (this.modelCatalogScopeKey(record.agentId, workDir(record)) !== scopeKey) continue
@@ -130,12 +129,11 @@ export class SessionModels {
             this.core.stopped ||
             !stored ||
             this.core.live.has(watchedId) ||
-            !this.core.records.has(watchedId)
+            !this.core.records.has(watchedId) ||
+            !this.parts.viewers.isWatched(watchedId)
           ) {
             return
           }
-          const activePorts = this.parts.viewers.watchers.get(watchedId)
-          if (!activePorts || activePorts.size === 0) return
           const restored = this.deps.agents.restoreConfig(
             record.agentId,
             stored.session.config,
@@ -143,16 +141,9 @@ export class SessionModels {
           )
           const read = withFreshModels(restored, fresh)
           if (!read) return
-          const seq = (this.parts.attach.seqs.get(watchedId) ?? 0) + 1
-          this.parts.attach.seqs.set(watchedId, seq)
-          this.deps.events.patches(
-            {
-              sessionId: watchedId,
-              seq,
-              patches: [{ op: 'session.update', changes: { config: read.config } }],
-            },
-            [...activePorts],
-          )
+          this.parts.viewers.patchDetached(watchedId, [
+            { op: 'session.update', changes: { config: read.config } },
+          ])
         })
     }
   }

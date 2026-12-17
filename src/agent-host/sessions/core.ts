@@ -1,10 +1,11 @@
 // The state every part of the session manager shares: the records of the index, the live sessions,
-// and the writes and events that follow a change to them.
+// and the links and counts kept from them. Every change to a live session goes through `update` and
+// `emit`, which apply it, queue its patches for the windows and have it stored; `touch` sends the
+// session's summary when that changed, and `persist` writes its record to the index.
 
-import type { PlanProgress, SessionSummary } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import { effectiveEffortOf } from '@shared/effort'
-import { firstLine } from '@shared/outline'
+import type { BusyCounts } from '@shared/host-control'
 import { latestPlanWithLinks } from '@shared/plan-subagents'
 import type { PluginHookEvent } from '@shared/plugins'
 import { addTurnCacheSample } from '@shared/prompt-cache'
@@ -18,7 +19,6 @@ import {
   type PatchBatch,
   type SessionView,
   type ThreadEntry,
-  type ThreadState,
 } from '@shared/thread'
 import { ReplayKeeper } from '../artifacts/entries'
 import { isReservedCodexTitle } from '../codex/mapper'
@@ -37,7 +37,6 @@ import { workDir } from './records'
 import { CONTINUE_AFTER_RESET_MS, knownUsed } from './thread-entries'
 import type { SessionParts } from './parts'
 
-/** 会话列表增量同步保留的最大删除墓碑数；客户端落后超出该窗口时自动回退全量同步。 */
 /** 判断补丁是否属于可按低频合批的纯流式文本/输出增量。 */
 function isStreamOnlyPatch(patch: Patch): boolean {
   return patch.op === 'entry.appendText' || patch.op === 'entry.appendOutput'
@@ -63,38 +62,6 @@ function patchFlushPolicy(
 
 /** How soon after the host starts a continuation that is already due goes, so startup stays fast. */
 const CONTINUE_AFTER_START_MS = 10_000
-
-/** The latest plan's progress in the current turn; null without one, or for an empty plan. */
-function planProgress({ order, byId }: ThreadState): PlanProgress | null {
-  for (let i = order.length - 1; i >= 0; i--) {
-    const entry = byId[order[i]!]
-    if (!entry) continue
-    // A non-steered user prompt starts a new turn; never leak a prior turn's plan into it.
-    if (entry.kind === 'user' && !entry.steered) return null
-    if (entry.kind !== 'plan') continue
-    const { items } = entry
-    if (items.length === 0) return null
-    const index = items.findIndex((item) => item.status === 'in_progress')
-    let lastDoneIndex = -1
-    for (let j = items.length - 1; j >= 0; j--) {
-      if (items[j]!.status === 'completed') {
-        lastDoneIndex = j
-        break
-      }
-    }
-    return {
-      done: items.filter((item) => item.status === 'completed').length,
-      total: items.length,
-      current: index === -1 ? null : { index, text: firstLine(items[index]!.content) },
-      ...(lastDoneIndex === -1
-        ? {}
-        : {
-            lastCompleted: { index: lastDoneIndex, text: firstLine(items[lastDoneIndex]!.content) },
-          }),
-    }
-  }
-  return null
-}
 
 /** 仅由当前会话自身 MCP 工具主动发起的交互卡片条目类型，命中时视为本轮存在真实活动。 */
 const INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
@@ -140,78 +107,19 @@ function sessionWithPage<T extends Pick<SessionRecord, 'id' | 'origin' | 'parent
   return current
 }
 
-export function sameSummaryValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) {
-      if (!sameSummaryValue(a[i], b[i])) return false
-    }
-    return true
-  }
-  if (Array.isArray(b)) return false
-  const recA = a as Record<string, unknown>
-  const recB = b as Record<string, unknown>
-  let countA = 0
-  for (const key in recA) {
-    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
-    countA++
-    if (!sameSummaryValue(recA[key], recB[key])) return false
-  }
-  let countB = 0
-  for (const key in recB) {
-    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
-    countB++
-  }
-  return countA === countB
-}
-
-/** Decouples fields that may be mutated in place on a record or live session before caching. */
-export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary {
-  if (
-    !summary.lastTurn &&
-    !summary.bot &&
-    !summary.routine &&
-    !summary.task &&
-    !summary.cache &&
-    !summary.activity &&
-    !summary.prepared
-  ) {
-    return summary
-  }
-  return {
-    ...summary,
-    ...(summary.lastTurn
-      ? {
-          lastTurn: {
-            ...summary.lastTurn,
-            ...(summary.lastTurn.limit ? { limit: { ...summary.lastTurn.limit } } : {}),
-          },
-        }
-      : {}),
-    ...(summary.bot ? { bot: { ...summary.bot } } : {}),
-    ...(summary.routine ? { routine: { ...summary.routine } } : {}),
-    ...(summary.task ? { task: { ...summary.task } } : {}),
-    ...(summary.cache ? { cache: { ...summary.cache } } : {}),
-    ...(summary.activity ? { activity: { ...summary.activity } } : {}),
-    ...(summary.prepared ? { prepared: structuredClone(summary.prepared) } : {}),
-  }
-}
-
 export class SessionCore {
   readonly records = new Map<string, SessionRecord>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
-  readonly serializedRecords = new Map<string, string>()
+  private readonly serializedRecords = new Map<string, string>()
   /** 自上次落盘序列化以来发生变更的会话 ID。 */
-  readonly dirtySerializedIds = new Set<string>()
+  private readonly dirtySerializedIds = new Set<string>()
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   readonly live = new Map<string, Live>()
   /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
-  readonly childrenByParent = new Map<string, Set<string>>()
+  private readonly childrenByParent = new Map<string, Set<string>>()
   /** 按 startedBy 维护的增量反向索引，服务于 cascadeDescendants() 与 startedBy() 查询。 */
-  readonly childrenByStarter = new Map<string, Set<string>>()
+  private readonly childrenByStarter = new Map<string, Set<string>>()
   /** 记录每个已索引会话上一次登记的 parentId/startedBy，用于字段变更或删除时精准摘除旧边。 */
   private readonly indexedLinks = new Map<
     string,
@@ -220,19 +128,19 @@ export class SessionCore {
   readonly timings: SessionTimings
   readonly now: () => number
   /** Non-archived persisted records with waitingDecisions, avoiding full `records` scans. */
-  readonly waitingDecisionRecords = new Set<string>()
+  private readonly waitingDecisionRecords = new Set<string>()
   /** Incremental live running session ids counted in `busyCounts.running`. */
-  readonly runningSessionIds = new Set<string>()
+  private readonly runningSessionIds = new Set<string>()
   /** Incremental live + cold-decision waiting session ids counted in `busyCounts.waiting`. */
-  readonly waitingSessionIds = new Set<string>()
+  private readonly waitingSessionIds = new Set<string>()
   /** Live sessions with time-bounded `bot-target:` origin waits that may expire with `now()`. */
-  readonly botTargetWaitIds = new Set<string>()
+  private readonly botTargetWaitIds = new Set<string>()
   /** Set once the host shuts down: the last checkpoints are written and no more follow. */
   stopped = false
   /** The sessions in the index at launch: the only ones `removeEmpty` may remove. */
-  readonly atLaunch = new Set<string>()
+  private readonly atLaunch = new Set<string>()
   /** When `removeEmpty` ran, kept in the index; null before that. */
-  emptySessionsRemovedAt: number | null = null
+  private emptySessionsRemovedAt: number | null = null
   /** Server-authoritative identity of this host for cross-host scope checks. */
   readonly hostId: string
 
@@ -283,7 +191,6 @@ export class SessionCore {
 
   async load(): Promise<void> {
     const file = await this.deps.file.load()
-    let hasListed = false
     const repairedCodexRootIds: string[] = []
     for (const record of file.sessions) {
       if (
@@ -303,16 +210,9 @@ export class SessionCore {
       }
       this.indexRecordLinks(record)
       this.atLaunch.add(record.id)
-      if (this.parts.summaries.isListedOrigin(record.origin)) hasListed = true
     }
     if (repairedCodexRootIds.length > 0) this.saveIndex(repairedCodexRootIds)
-    if (hasListed) {
-      if (this.parts.summaries.listRev === 0) this.parts.summaries.listRev = 1
-      for (const record of file.sessions) {
-        if (this.parts.summaries.isListedOrigin(record.origin))
-          this.parts.summaries.summaryRevs.set(record.id, this.parts.summaries.listRev)
-      }
-    }
+    this.parts.summaries.startRevisions(file.sessions)
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
     await this.parts.promptPrefixes.migrateAndSweepPromptPrefixes()
     this.parts.recovery.previousRunning = this.deps.runningSessions
@@ -497,6 +397,43 @@ export class SessionCore {
     }
   }
 
+  /**
+   * Counts the running and the waiting sessions again after `changedId` changed, or all of them
+   * without it.
+   */
+  countBusy(changedId?: string): BusyCounts {
+    const now = this.now()
+    if (changedId !== undefined) {
+      this.syncSessionBusy(changedId, now)
+      for (const id of this.botTargetWaitIds) {
+        if (id !== changedId) this.syncSessionBusy(id, now)
+      }
+    } else {
+      this.runningSessionIds.clear()
+      this.waitingSessionIds.clear()
+      this.botTargetWaitIds.clear()
+      for (const live of this.live.values()) {
+        this.syncSessionBusy(live.id, now)
+      }
+      for (const id of this.waitingDecisionRecords) {
+        if (!this.live.has(id)) this.syncSessionBusy(id, now)
+      }
+    }
+    return { running: this.runningSessionIds.size, waiting: this.waitingSessionIds.size }
+  }
+
+  /** The decisions that wait in sessions that are not live, by session id. */
+  *storedWaitingDecisions(): IterableIterator<[string, readonly string[]]> {
+    for (const id of this.waitingDecisionRecords) {
+      if (this.live.has(id)) continue
+      const record = this.records.get(id)
+      if (!record || record.archivedAt !== undefined) continue
+      const pending = record.waitingDecisions
+      if (!pending || pending.length === 0) continue
+      yield [record.id, pending]
+    }
+  }
+
   /** 同步维护某条会话记录在 parentId/startedBy 反向索引中的边。 */
   indexRecordLinks(record: SessionRecord): void {
     this.syncRecordWaitingDecision(record)
@@ -574,15 +511,6 @@ export class SessionCore {
     }
   }
 
-  /** 读取带脏标记缓存的计划进度，避免流式/高频 summary 每次倒扫全量 thread.order。 */
-  planProgressOf(live: Live): PlanProgress | null {
-    if (live.planProgressDirty) {
-      live.cachedPlanProgress = planProgress(live.thread)
-      live.planProgressDirty = false
-    }
-    return live.cachedPlanProgress
-  }
-
   children(parentId: string): SessionRecord[] {
     const childIds = this.childrenByParent.get(parentId)
     if (!childIds || childIds.size === 0) return []
@@ -590,6 +518,18 @@ export class SessionCore {
     for (const id of childIds) {
       const record = this.live.get(id)?.record ?? this.records.get(id)
       if (record && record.parentId === parentId) out.push(record)
+    }
+    return out
+  }
+
+  /** The records of the sessions that `starterId`'s agent started. */
+  startedFrom(starterId: string): SessionRecord[] {
+    const ids = this.childrenByStarter.get(starterId)
+    if (!ids || ids.size === 0) return []
+    const out: SessionRecord[] = []
+    for (const id of ids) {
+      const record = this.live.get(id)?.record ?? this.records.get(id)
+      if (record && record.startedBy === starterId) out.push(record)
     }
     return out
   }
@@ -626,10 +566,9 @@ export class SessionCore {
     const summary = this.parts.summaries.summary(sessionId)
     const live = this.live.get(sessionId)
     if (live) live.stillShown = summary.stillRunning ?? null
-    const prev = this.parts.summaries.lastSummaries.get(sessionId)
-    if (!prev || !sameSummaryValue(prev, summary)) {
+    if (this.parts.summaries.isNews(summary)) {
       if (live) this.flushPatches(live)
-      this.parts.summaries.lastSummaries.set(sessionId, snapshotSummaryForDiff(summary))
+      this.parts.summaries.noteSent(summary)
       this.parts.activity.updateBusy(sessionId)
       if (live?.prepared) {
         this.deps.events.summary(summary, [live.prepared.portId])
@@ -911,14 +850,14 @@ export class SessionCore {
     live.queue = []
     live.seq++
     live.lastFlushAt = this.now()
-    const ports = this.parts.viewers.watchers.get(live.id)
-    if (ports && ports.size > 0) {
+    const ports = this.parts.viewers.watching(live.id)
+    if (ports.length > 0) {
       const batch: PatchBatch = { sessionId: live.id, seq: live.seq, patches }
       let cachedLegacy: PatchBatch | null = null
       const legacy = patches.some((patch) => patch.op === 'entry.appendOutput')
         ? () => (cachedLegacy ??= this.downgradeOutputPatches(live, batch))
         : undefined
-      this.deps.events.patches(batch, [...ports], legacy)
+      this.deps.events.patches(batch, ports, legacy)
     }
   }
 
@@ -945,15 +884,28 @@ export class SessionCore {
     return `${prefix}:${++live.counter}`
   }
 
-  hasChanges(live: Live): boolean {
-    return (
-      live.rewrite ||
-      live.sessionDirty ||
-      live.dirty.size > 0 ||
-      live.blobs.size > 0 ||
-      live.cutAt !== null ||
-      live.setAsideDirty
-    )
+  /** Has the next write of the index serialize a changed record again. */
+  markDirty(sessionId: string): void {
+    this.dirtySerializedIds.add(sessionId)
+  }
+
+  dropSerialized(sessionId: string): void {
+    this.serializedRecords.delete(sessionId)
+    this.dirtySerializedIds.delete(sessionId)
+  }
+
+  /** Whether the session was in the index at launch, so `removeEmpty` may remove it. */
+  wasAtLaunch(sessionId: string): boolean {
+    return this.atLaunch.has(sessionId)
+  }
+
+  emptySessionsRemoved(): boolean {
+    return this.emptySessionsRemovedAt !== null
+  }
+
+  /** Records when `removeEmpty` ran, or null to undo that; the next `saveIndex` writes it. */
+  noteEmptySessionsRemoved(at: number | null): void {
+    this.emptySessionsRemovedAt = at
   }
 
   /** 局部增量序列化 `sessions.json`，仅对脏记录执行 `JSON.stringify`，输出与全量序列化逐字节等价。 */

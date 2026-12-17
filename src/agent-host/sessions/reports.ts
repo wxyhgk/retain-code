@@ -365,9 +365,7 @@ export class SessionReports {
         ...(pos !== undefined ? { pos } : {}),
       },
     }
-    const stopEpoch = this.parts.stop.reportStopEpoch.get(live.id) ?? 0
-    const isStillValid = (): boolean =>
-      (this.parts.stop.reportStopEpoch.get(live.id) ?? 0) === stopEpoch
+    const isStillValid = this.parts.stop.untilStopped(live.id)
     queueMicrotask(() => {
       if (!isStillValid()) {
         const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
