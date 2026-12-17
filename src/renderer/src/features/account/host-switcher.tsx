@@ -3,6 +3,7 @@ import { Add01Icon, Layers01Icon, UnfoldMoreIcon } from '@hugeicons/core-free-ic
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
+import type { Platform } from '@shared/platform'
 import { listed } from '@shared/session-groups'
 import { Icon, MenuList, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
@@ -30,31 +31,23 @@ import { useThisComputerName } from './use-account'
 /**
  * 侧边栏顶部的主机标识与切换入口：
  * - 桌面端常驻显示（单机展示轻量本机栏，展开可看本机状态并进入添加电脑；多机提供完整切换与 Mod+1..9 快捷键）；
- * - 托管 Web 端常驻主机标识（当前所连主机名 + OS 图标 + 连接态），账号下还有别的电脑时可点开切换；
+ * - 托管 Web 端常驻主机标识（当前所连主机名 + OS 图标 + 连接态），账号下还有别的电脑时与桌面端相同；
  * - 直连 / 自托管中继 Web 端已在左下角显示主机名，顶部保持隐藏避免重复。
  */
 export function HostSwitcher() {
-  const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount: 0 })
+  const otherHostCount = useOtherHosts().length
+  const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount })
   if (mode === 'hidden') return null
   if (mode === 'hosted-readonly') return <HostedHostBadge />
   return <DesktopHostSwitcher />
 }
 
-/**
- * The computer the hosted web client shows. With others in the account it opens a menu that
- * switches to one of them; alone it is a plain label.
- */
+/** The computer the hosted web client shows, while the account has no other. */
 function HostedHostBadge() {
-  const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const webHost = useWebHostStore((s) => s.host)
-  const others = useWebHostStore((s) => s.others)
-  const show = useWebHostStore((s) => s.actions?.open)
   const fallbackName = useThisComputerName()
   const statusText = useClock((now) => (webHost ? connectionText(ts, webHost, now) : ''))
-  const [open, setOpen] = useState(false)
-  const close = useCallback(() => setOpen(false), [])
-  useOverlayPresence(open, { dismissible: true })
 
   const badge = resolveHostedHostBadge({
     host: webHost,
@@ -78,51 +71,26 @@ function HostedHostBadge() {
     </>
   )
 
-  if (!show || others.length === 0) {
-    return (
-      <span
-        className="ui-as-anchor kettu-host-switcher"
-        data-readonly=""
-        data-away={badge.indicator.away || undefined}
-      >
-        <div className="ui-as-side__workspace" title={badge.title}>
-          {label}
-        </div>
-      </span>
-    )
-  }
-
-  const items: MenuItem[] = [
-    { label: badge.name, description: statusText || undefined, logo: tile, checked: true },
-    ...others.map((other) => ({
-      label: other.name,
-      logo: <HostTile />,
-      checked: false,
-      onSelect: () => show(other.id),
-    })),
-  ]
   return (
     <span
       className="ui-as-anchor kettu-host-switcher"
+      data-readonly=""
       data-away={badge.indicator.away || undefined}
     >
-      <button
-        type="button"
-        className="ui-as-side__workspace"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title={badge.title}
-        onClick={() => setOpen((o) => !o)}
-      >
+      <div className="ui-as-side__workspace" title={badge.title}>
         {label}
-        <Icon icon={UnfoldMoreIcon} size={14} />
-      </button>
-      <Popover open={open} onClose={close} className="ui-as-menu kettu-host-menu">
-        <span className="ui-as-menu__title">{t('account.hosts')}</span>
-        <MenuList items={items} onPick={close} restOnChecked />
-      </Popover>
+      </div>
     </span>
   )
+}
+
+/** The system and, in a browser, the connection of the computer the window calls its own. */
+function useSelfHost(): { system: Platform; line: string | null } {
+  const { t } = useTranslation('settings')
+  const webHost = useWebHostStore((s) => s.host)
+  const line = useClock((now) => (webHost ? connectionText(t, webHost, now) : ''))
+  if (!isWeb) return { system: platform, line: null }
+  return { system: webHost?.platform ?? 'linux', line: line || null }
 }
 
 /** 桌面端顶部 HostSwitcher：单机轻量态与多机完整态共用同一按钮槽位，添加主机时布局零跳变。 */
@@ -136,6 +104,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   const { t: ts } = useTranslation('settings')
   const filter = useViewStore((s) => s.hostFilter)
   const selfName = useThisComputerName()
+  const { system } = useSelfHost()
   const [open, setOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
 
@@ -143,7 +112,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
     hosts,
     filter,
     selfName,
-    localPlatform: platform,
+    localPlatform: system,
     allHostsLabel: t('hosts.all'),
     onlineHostsLabel: (count) => t('hosts.onlineCount', { count }),
   })
@@ -167,7 +136,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
     state.isAllSelected || state.isOnlineSelected ? (
       <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state={indicator.dotState} />
     ) : (
-      <HostTile platform={state.platform ?? platform} state={indicator.dotState} />
+      <HostTile platform={state.platform ?? system} state={indicator.dotState} />
     )
 
   const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
@@ -226,6 +195,7 @@ function HostMenu({
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const selfName = useThisComputerName()
+  const { system, line } = useSelfHost()
   const counts = useSessionsStore(useShallow((s) => countByHost(s.byId)))
   const now = useNow()
   useOverlayPresence(true, { dismissible: true })
@@ -238,10 +208,10 @@ function HostMenu({
         return {
           label: selfName,
           description: t('account.hostLine', {
-            route: t('hosts.thisComputer'),
+            route: line ?? t('hosts.thisComputer'),
             count: counts[SELF] ?? 0,
           }),
-          logo: <HostTile platform={platform} />,
+          logo: <HostTile platform={system} />,
           checked: entry.checked,
           shortcut: entry.shortcut ? formatShortcut(entry.shortcut) : undefined,
           onSelect: entry.selectable ? pick(THIS_COMPUTER) : undefined,

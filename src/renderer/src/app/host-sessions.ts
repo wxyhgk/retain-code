@@ -17,6 +17,7 @@ import {
   qualifySessionBot,
 } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/agent-options'
 import { forgetHostAgents, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
@@ -451,6 +452,8 @@ function scheduleSave(): void {
 }
 
 function markHostsDirty(hosts: Iterable<string>): void {
+  // A browser may be shared: nothing of the account's sessions stays in it once signed out.
+  if (isWeb) return
   let added = false
   for (const hostId of hosts) {
     if (!hostId) continue
@@ -499,7 +502,9 @@ function readCachedHostLists(): { kept: HostLists; migratedFromLegacy: boolean }
 
 /** Lists what was kept, follows each host's connection, and keeps the lists as they change. */
 export function initHostSessions(handlers: HostSessionHandlers): void {
-  const { kept, migratedFromLegacy } = readCachedHostLists()
+  const { kept, migratedFromLegacy } = isWeb
+    ? { kept: {}, migratedFromLegacy: false }
+    : readCachedHostLists()
   const cachedHostIds = new Set<string>()
   const allCachedSessions: SessionSummary[] = []
   const allCachedProjects: Project[] = []

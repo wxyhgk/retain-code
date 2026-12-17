@@ -13,6 +13,7 @@ import {
   type Welcome,
 } from '@shared/remote/protocol'
 import { webApi } from './api'
+import type { OtherHosts } from './hosted/other-hosts'
 import { bootStep } from './boot'
 import { refreshWebCache } from './cache-refresh'
 import { hello, HostLink, type Dial, type LinkRoute } from '@shared/remote/link'
@@ -23,6 +24,7 @@ import type { Paired } from '@shared/remote/pair'
 import { encodeRelayBytes } from '@shared/remote/relay'
 import { WebPush, type WebPushOptions } from './push'
 import type { WebSettings } from './settings'
+import type { FrameRoutes } from './virtual-frames'
 
 export interface LaunchOptions {
   dial: Dial
@@ -69,6 +71,8 @@ export interface LaunchOptions {
   others?: WebPushOptions['others']
   /** The browser's push subscription went to the host. */
   pushSynced?(): void
+  /** The account's other computers, which the page shows beside this one. */
+  otherHosts?: OtherHosts
   /** What the hosted build puts in place of the served page's own, given the link and that API. */
   overrides?: (link: HostLink, api: KettuApi) => Partial<KettuApi>
   /** Hosted and relay web clients cannot reach a host's direct port and render live artifacts via virtual sandboxed frames instead. */
@@ -109,12 +113,10 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     ...(options.others ? { others: options.others } : {}),
     ...(options.pushSynced ? { synced: options.pushSynced } : {}),
   })
-  let virtualFrames: Awaited<
-    ReturnType<typeof import('./virtual-frames').createVirtualFrames>
-  > | null = null
+  let virtualFrames: FrameRoutes | null = null
   if (options.virtualFrames) {
-    const { createVirtualFrames } = await import('./virtual-frames')
-    virtualFrames = createVirtualFrames(link)
+    const { routeVirtualFrames } = await import('./virtual-frames')
+    virtualFrames = routeVirtualFrames(link, (id) => options.otherHosts?.linkOf(id) ?? null)
   }
   const api = webApi(link, options.settings, {
     id: encodeRelayBytes(options.hostKey),
@@ -129,6 +131,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     push,
     dataLane,
     officialRelayOnly: options.officialRelayOnly === true,
+    ...(options.otherHosts ? { otherHosts: options.otherHosts } : {}),
   })
   const mergedApi: KettuApi = virtualFrames
     ? {
@@ -142,7 +145,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     : api
   Object.assign(window.kettu, mergedApi, options.overrides?.(link, mergedApi))
   options.ready?.()
-  startMediaWorker(link, mediaWorker)
+  startMediaWorker(mediaWorker)
   // A page in the back takes patches a batch a second, which the host merges meanwhile.
   const pace = (): void =>
     link.setPace(document.visibilityState === 'visible' ? 0 : BACKGROUND_PACE_MS)
@@ -200,7 +203,12 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
   ])
   setVirtualFrameHost(virtualFrames?.host ?? null)
   setRuntimeRelay((url, port) =>
-    attachRuntimePort(link, url, port, virtualFrames?.host.allowCapability),
+    attachRuntimePort(
+      virtualFrames?.linkOf(url) ?? link,
+      url,
+      port,
+      virtualFrames?.host.allowCapability,
+    ),
   )
   bootStep('connect')
   await bootstrap()
@@ -209,7 +217,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
   return link
 }
 
-function withFeatures(said: Hello, features: string[]): Hello {
+export function withFeatures(said: Hello, features: string[]): Hello {
   return features.length > 0 ? { ...said, features: [...(said.features ?? []), ...features] } : said
 }
 

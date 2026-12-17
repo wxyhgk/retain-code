@@ -63,6 +63,8 @@ type ArchiveBytesResult =
 
 /** A file a media URL of the page names: where it is on the host, and what it was when granted. */
 interface Known {
+  /** The host the file is on. */
+  link: HostLink
   kind?: 'media' | 'file'
   params: MediaReadParams
   fileParams?: FileReadParams
@@ -72,6 +74,16 @@ interface Known {
 }
 
 const files = new Map<string, Known>()
+
+const linkNumbers = new WeakMap<HostLink, number>()
+let links = 0
+
+/** Tells the hosts' files apart, as two hosts may each have one at a path. */
+function linkNumber(link: HostLink): number {
+  let number = linkNumbers.get(link)
+  if (number === undefined) linkNumbers.set(link, (number = ++links))
+  return number
+}
 let worker: Promise<boolean> = Promise.resolve(false)
 
 function keep(url: string, size: number): void {
@@ -119,12 +131,12 @@ function knownOf(url: string): Known | null {
 
 /** A part of a file the page knows, read from the host; `signal` cancels it there. */
 async function readPart(
-  link: HostLink,
   known: Known,
   offset: number,
   length: number,
   signal?: AbortSignal,
 ): Promise<Part> {
+  const { link } = known
   if (length === 0) {
     const { name, mimeType, size } = known
     return { kind: 'granted', name, mimeType, size, offset, length: 0, bytes: new ArrayBuffer(0) }
@@ -176,7 +188,7 @@ async function readPart(
  * Starts the media worker where the browser has service workers, and answers its parts. Media
  * waits for it at most a moment, then is read whole as where there is none.
  */
-export function startMediaWorker(link: HostLink, script: string): void {
+export function startMediaWorker(script: string): void {
   const container = window.isSecureContext ? navigator.serviceWorker : undefined
   if (!container) return
   container.addEventListener('message', (event: MessageEvent) => {
@@ -191,7 +203,7 @@ export function startMediaWorker(link: HostLink, script: string): void {
     }
     const cancel = new AbortController()
     port.onmessage = () => cancel.abort()
-    void readPart(link, known, offset, length, cancel.signal).then((part) => {
+    void readPart(known, offset, length, cancel.signal).then((part) => {
       if (part.kind === 'cancelled') return
       port.postMessage(part, part.kind === 'granted' ? [part.bytes] : [])
       port.close()
@@ -229,7 +241,13 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   const about = (await link.request('media.read', { ...params, length: 0 })) as ReadResult
   if (about.kind !== 'granted') return about
   const { media } = about
-  const token = remember({ params, name: media.name, mimeType: media.mimeType, size: media.size })
+  const token = remember({
+    link,
+    params,
+    name: media.name,
+    mimeType: media.mimeType,
+    size: media.size,
+  })
   const versionStamp = Math.trunc(media.mtimeMs ?? media.size)
   const shown: MediaGrant = {
     url: `${MEDIA_PATH}${token}/${encodeURIComponent(media.name)}?v=${versionStamp}`,
@@ -248,7 +266,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   if (streamed) return { kind: 'granted', grant: shown }
   // Without a service worker, reuse a still-held Blob URL when the file's version is unchanged
   // so revalidation avoids re-downloading the whole file.
-  const blobKey = `${params.sessionId ?? ''}\0${params.projectPath}\0${params.path}`
+  const blobKey = `${linkNumber(link)}\0${params.sessionId ?? ''}\0${params.projectPath}\0${params.path}`
   const cachedBlob = blobsByFile.get(blobKey)
   if (
     cachedBlob &&
@@ -359,7 +377,6 @@ export interface SaveProgress {
  * save is cancelled, which `progress` is given the means to do; null for any other URL.
  */
 export async function saveMedia(
-  link: HostLink,
   url: string,
   progress: (name: string, cancel: () => void) => Promise<SaveProgress>,
 ): Promise<boolean | null> {
@@ -383,7 +400,7 @@ export async function saveMedia(
     let size = known.size
     shown.update(0, size)
     while (offset < size) {
-      const part = await readPart(link, known, offset, PART_BYTES, cancel.signal)
+      const part = await readPart(known, offset, PART_BYTES, cancel.signal)
       if (part.kind === 'cancelled') return false
       if (part.kind !== 'granted') throw new Error('The file is no longer available on its host')
       if (part.length === 0) break
@@ -442,6 +459,7 @@ export async function downloadRemoteFileWeb(
 
   if (await worker) {
     const token = remember({
+      link,
       kind: 'file',
       params: { projectPath: params.projectPath ?? '', path: params.path },
       fileParams,
@@ -473,6 +491,7 @@ export async function downloadRemoteFileWeb(
   const cancel = new AbortController()
   activeWebTransfers.set(transferId, cancel)
   const known: Known = {
+    link,
     kind: 'file',
     params: { projectPath: params.projectPath ?? '', path: params.path },
     fileParams,
@@ -498,7 +517,7 @@ export async function downloadRemoteFileWeb(
       let offset = 0
       let total = size
       while (offset < total) {
-        const part = await readPart(link, known, offset, PART_BYTES, cancel.signal)
+        const part = await readPart(known, offset, PART_BYTES, cancel.signal)
         if (part.kind === 'cancelled') {
           onEvent({
             id: transferId,

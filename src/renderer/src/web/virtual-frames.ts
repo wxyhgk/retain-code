@@ -6,7 +6,7 @@ import { artifactFileType } from '@shared/artifact-files'
 import { parseServed } from '@shared/artifact-page'
 import { SANDBOX_FRAME_PATHS, type SandboxFrameMode } from '@shared/artifact-policy'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
-import type { ArtifactContent } from '@shared/artifacts'
+import { parseArtifactRef, type ArtifactContent } from '@shared/artifacts'
 import type { ArtifactOpenResult } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import { portErrorCode } from '@shared/port-rpc'
@@ -360,5 +360,56 @@ export function createVirtualFrames(link: HostLink): {
     open,
     close,
     host: { prepare, onStrictUpgrade, allowCapability },
+  }
+}
+
+export interface FrameRoutes {
+  open: (ref: string) => Promise<ArtifactOpenResult>
+  close: (url: string) => Promise<void>
+  host: VirtualFrameHost
+  /** The link of the host whose artifact the frame at `url` shows; the page's own for any other. */
+  linkOf(url: string): HostLink
+}
+
+/**
+ * The virtual frames of the page's own host and of the others `linkOf` reaches: a reference names
+ * the artifact's host, and from then on the frame's address does.
+ */
+export function routeVirtualFrames(
+  own: HostLink,
+  linkOf: (hostId: string) => HostLink | null,
+): FrameRoutes {
+  type Frames = ReturnType<typeof createVirtualFrames>
+  const byLink = new Map<HostLink, Frames>()
+  const framesOf = (link: HostLink): Frames => {
+    let frames = byLink.get(link)
+    if (!frames) byLink.set(link, (frames = createVirtualFrames(link)))
+    return frames
+  }
+  const opened = new Map<string, HostLink>()
+  const linkAt = (url: string): HostLink => opened.get(tokenFromUrl(url)?.token ?? '') ?? own
+  const at = (url: string): Frames => framesOf(linkAt(url))
+  return {
+    open: async (ref) => {
+      const named = parseArtifactRef(ref)
+      const link = named?.hostId ? linkOf(named.hostId) : own
+      if (!link) return { failed: 'not_found' }
+      const result = await framesOf(link).open(named?.id ?? ref)
+      const token = 'url' in result ? tokenFromUrl(result.url)?.token : undefined
+      if (token) opened.set(token, link)
+      return result
+    },
+    close: async (url) => {
+      const frames = at(url)
+      const token = tokenFromUrl(url)?.token
+      if (token) opened.delete(token)
+      await frames.close(url)
+    },
+    host: {
+      prepare: (src) => at(src).host.prepare(src),
+      onStrictUpgrade: (url, listener) => at(url).host.onStrictUpgrade(url, listener),
+      allowCapability: (url, cap) => at(url).host.allowCapability(url, cap),
+    },
+    linkOf: linkAt,
   }
 }

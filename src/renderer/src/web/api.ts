@@ -35,7 +35,7 @@ import type { MuxStream } from '@shared/remote/stream-mux'
 import type { WebDataLane } from '@shared/remote/web-data-lane'
 import type { HostEvent } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
-import type { ArtifactContent } from '@shared/artifacts'
+import { parseArtifactRef, type ArtifactContent } from '@shared/artifacts'
 import { CANVAS_FILE } from '@shared/canvas-doc'
 import { DEBUG_OFF } from '@shared/debug'
 import type { AppCommand, KettuApi } from '@shared/ipc'
@@ -48,6 +48,7 @@ import type { RemoteStatus } from '@shared/remote/status'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
   parseJoined,
+  type HostAttention,
   type DiagnosticsStatus,
   type HostAdminEvent,
   type HostAdminMethod,
@@ -88,6 +89,7 @@ import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { SettingsFile } from '@shared/settings'
 import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
+import type { OtherHosts } from './hosted/other-hosts'
 import { pushProblem, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
@@ -201,6 +203,8 @@ export interface WebHostContext {
   push?: WebPush
   /** Optional browser Data Lane (direct WS, self-hosted relay WS, or WebRTC P2P). */
   dataLane?: WebDataLane
+  /** The account's other computers, each over its own link; absent where the page reaches one. */
+  otherHosts?: OtherHosts
   /** True when the page reaches the host through an official relay (never fallback RD to RPC). */
   officialRelayOnly?: boolean
 }
@@ -241,6 +245,20 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     method: M,
     ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
   ): Promise<HostAdminResult<M>> => link.request(method, params[0]) as Promise<HostAdminResult<M>>
+  /** The artifact a reference names: its id, and the host it is on. */
+  const artifactAt = (ref: string): { id: string; link: HostLink; admin: AdminCall } => {
+    const named = parseArtifactRef(ref)
+    if (!named?.hostId) return { id: named?.id ?? ref, link, admin }
+    const other = context.otherHosts?.linkOf(named.hostId)
+    if (!other) throw new Error('The host of the artifact is not connected')
+    return {
+      id: named.id,
+      link: other,
+      admin: ((method: string, params: unknown) => other.request(method, params)) as AdminCall,
+    }
+  }
+  const linkTo = (hostId: string | null | undefined): HostLink =>
+    (hostId ? context.otherHosts?.linkOf(hostId) : null) ?? link
   const adminEvent = <T extends HostAdminEvent['type']>(
     type: T,
     listener: (event: Extract<HostAdminEvent, { type: T }>) => void,
@@ -383,7 +401,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       return false
     }
   }
-  adminEvent('attention', ({ attention }) => {
+  const attend = (attention: HostAttention): void => {
     const currentSettings = settings.current()
     const isPushed =
       document.visibilityState === 'hidden' &&
@@ -415,6 +433,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     if (notice && currentSettings.notifications[ATTENTION_SETTING[notice.kind]]) {
       for (const listener of notices) listener(notice)
     }
+  }
+  adminEvent('attention', ({ attention }) => attend(attention))
+  context.otherHosts?.onAttention((hostId, attention) => {
+    const name = context.otherHosts?.nameOf(hostId)
+    attend(name ? { ...attention, title: `${attention.title} · ${name}` } : attention)
   })
   context.push?.onOpen(open)
 
@@ -463,29 +486,34 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       open: (id) => openFrame(link, id),
       close: (url) => closeFrame(link, url),
       // Only a desktop host captures previews; the daemon's artifacts show none.
-      thumbnail: async (id, version, layout) => {
-        const known = useWebHostStore.getState().info
+      thumbnail: async (ref, version, layout) => {
+        const { id, link: on, admin: ask } = artifactAt(ref)
+        const known = on === link ? useWebHostStore.getState().info : null
         if (known && !known.thumbnails) return null
-        return admin('artifacts.thumbnail', { id, version, layout }).catch(() => null)
+        return ask('artifacts.thumbnail', { id, version, layout }).catch(() => null)
       },
-      partThumbnail: async (id, version, part) => {
-        if (!useWebHostStore.getState().info?.partThumbnails) return null
-        return admin('artifacts.partThumbnail', { id, version, part }).catch(() => null)
+      partThumbnail: async (ref, version, part) => {
+        const { id, link: on, admin: ask } = artifactAt(ref)
+        if (on === link && !useWebHostStore.getState().info?.partThumbnails) return null
+        return ask('artifacts.partThumbnail', { id, version, part }).catch(() => null)
       },
       openExternal: () => unsupported('open an artifact outside the app'),
       reveal: () => unsupported('show an artifact in the file manager'),
-      export: async (id, version) => {
-        const read = (await link.request('artifacts.read', { id, version })) as ArtifactContent
+      export: async (ref, version) => {
+        const { id, link: on } = artifactAt(ref)
+        const read = (await on.request('artifacts.read', { id, version })) as ArtifactContent
         if (read.files.length > 1 || read.files.some((f) => f.path === CANVAS_FILE)) {
-          return exportFiles(link, id, read)
+          return exportFiles(on, id, read)
         }
         downloadFile(new Blob([read.html], { type: 'text/html' }), `${read.title || id}.html`)
         return true
       },
-      exportAs: (id, version, format, sheet) =>
-        exportAs(link, id, version, format, sheet, () =>
-          admin('artifacts.printPdf', { id, version }),
-        ),
+      exportAs: async (ref, version, format, sheet) => {
+        const { id, link: on, admin: ask } = artifactAt(ref)
+        return exportAs(on, id, version, format, sheet, () =>
+          ask('artifacts.printPdf', { id, version }),
+        )
+      },
       import: () => unsupported('import an artifact'),
       onBlocked: never,
       onStopped: never,
@@ -495,15 +523,17 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onSelected: never,
       // A frame's errors come over its port too.
       onPageError: never,
-      png: async (id, version, page, size, name) => {
-        const url = await admin('artifacts.png', { id, version, page, size })
+      png: async (ref, version, page, size, name) => {
+        const { id, admin: ask } = artifactAt(ref)
+        const url = await ask('artifacts.png', { id, version, page, size })
         if (!url) throw new Error('The host could not render the page')
         const bytes = Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), (c) => c.charCodeAt(0))
         downloadFile(new Blob([bytes], { type: 'image/png' }), `${safeName(name, 'page')}.png`)
         return true
       },
-      pageImage: async (id, version, page, size) => {
-        const url = await admin('artifacts.png', { id, version, page, size })
+      pageImage: async (ref, version, page, size) => {
+        const { id, admin: ask } = artifactAt(ref)
+        const url = await ask('artifacts.png', { id, version, page, size })
         return url ? url.slice(url.indexOf(',') + 1) : null
       },
     },
@@ -664,8 +694,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseInboxDir: () => unsupported('open a native folder dialog on the host'),
       openInboxDir: () => unsupported('open the host file manager'),
       listHostPorts: () => admin('forwards.listPorts').catch(() => []),
-      downloadFile: (input) => downloadRemoteFileWeb(link, input, emitWebTransfer),
-      downloadArchive: (input) => downloadRemoteArchiveWeb(link, input, emitWebTransfer),
+      downloadFile: (input) => downloadRemoteFileWeb(linkTo(input.hostId), input, emitWebTransfer),
+      downloadArchive: (input) =>
+        downloadRemoteArchiveWeb(linkTo(input.hostId), input, emitWebTransfer),
       uploadFile: () => unsupported('stream binary files to host inbox from the browser'),
       cancelTransfer: async (transferId) => cancelWebTransfer(transferId),
       openTunnel: () => unsupported('open local TCP port tunnels from the browser'),
@@ -717,8 +748,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       resetCloudVault: () => unsupported('reset E2EE sync vault from the browser'),
       onChange: (listener) => adminEvent('sync.changed', (event) => listener(event.state)),
     },
-    // This page reaches only the host that served it, which Settings > Hosts shows from the
-    // connection itself.
+    // A served page reaches only the host that served it, which Settings > Hosts shows from the
+    // connection itself; the hosted one also the account's other computers.
     hosts: {
       status: () => unsupported('connect to other hosts'),
       pair: () => unsupported('connect to other hosts'),
@@ -744,6 +775,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onPairing: never,
       request: () => unsupported('connect to other hosts'),
       onSession: never,
+      ...context.otherHosts?.api,
     },
     settings: {
       get: () => settings.get(),
@@ -864,7 +896,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       saveAs: async (source) => {
         if (typeof source === 'string') {
-          const saved = await saveMedia(link, source, saveProgress)
+          const saved = await saveMedia(source, saveProgress)
           if (saved !== null) return saved
           downloadFile(await (await fetch(source)).blob(), '')
         } else {

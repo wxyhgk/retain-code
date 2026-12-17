@@ -13,7 +13,7 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import { bootStep } from '../boot'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
-import type { HostLink, LinkRoute } from '@shared/remote/link'
+import { hello, HostLink, type Dial, type LinkRoute } from '@shared/remote/link'
 import type { Paired, PairFailure, PairProgress } from '@shared/remote/pair'
 import { readPairingLink } from '../pairing-controller'
 import { browserPeers } from '../peers'
@@ -33,6 +33,7 @@ import {
   type HostedDiscoveredHost,
 } from './discovery'
 import { HostJoiner, keptHost, listHosts, pairListed, type JoinContext } from './join'
+import { OtherHosts } from './other-hosts'
 import { handPushToOthers } from './push-hosts'
 import {
   currentHost,
@@ -490,28 +491,67 @@ async function showApp(
   // The host closes this browser's connection as it removes it; nothing more is kept then.
   let clearing = false
   const relays = relaysOf(account)
+  // The computer the page opened on is off, and never connected since: one that is on takes over.
+  let away = false
+  let met = paired !== null
+  const stepAside = (): void => {
+    const other = away && !met ? others.connected() : null
+    if (other) open(other.relay.id)
+  }
   // A try that fails while connected compared another region, which is no problem of the page's.
   const missed = (problem: RelayProblem | null): void => {
     if (problem !== null && linked?.state.kind === 'connected') return
     problems.report(problem)
+    away = problem === 'host_offline'
+    stepAside()
     // The relay refuses a sign-in the service ended as it does another account's.
     if (problem === 'wrong_account') void account.check()
   }
-  /** The route through the host's region at `url` alone. */
-  const routeTo = (url: string): LinkRoute => {
-    const key = `relay ${url}`
+  /** How a link reaches a computer: through each of its regions, or the one chosen. */
+  const reach = (
+    relay: () => HostRelay,
+    link: () => HostLink | null,
+    missed: (problem: RelayProblem | null) => void,
+  ): {
+    dial: Dial
+    routes: () => LinkRoute[]
+    preferredRelay: () => string | null
+    onRouteFailed: (route: LinkRoute) => void
+  } => {
+    /** The route through the host's region at `url` alone. */
+    const routeTo = (url: string): LinkRoute => {
+      const key = `relay ${url}`
+      return {
+        key,
+        relay: true,
+        penaltyMs: relays.regionPenalty(url),
+        dial: relayDial(relay(), () => relays.token(), missed, {
+          // Asked after the token, so a region it may not go to is never dialed.
+          endpoints: (hostId, named) =>
+            relays.endpoints(hostId, named).filter((endpoint) => endpoint.url === url),
+          dialed: (dialed, outcome) => relays.dialed(dialed, outcome),
+          drained: (drained, leave) =>
+            relays.drained(drained, () => {
+              const on = link()
+              if (on) on.drained(key, leave)
+              else leave()
+            }),
+        }),
+      }
+    }
     return {
-      key,
-      relay: true,
-      penaltyMs: relays.regionPenalty(url),
-      dial: relayDial(shown.relay, () => relays.token(), missed, {
-        // Asked after the token, so a region it may not go to is never dialed.
-        endpoints: (hostId, named) =>
-          relays.endpoints(hostId, named).filter((endpoint) => endpoint.url === url),
-        dialed: (dialed, outcome) => relays.dialed(dialed, outcome),
-        drained: (drained, leave) =>
-          relays.drained(drained, () => (linked ? linked.drained(key, leave) : leave())),
-      }),
+      dial: relayDial(relay(), () => relays.token(), missed, relays),
+      routes: () =>
+        relays
+          .endpoints(relay().id, namedRelays(relay()))
+          .slice(0, MAX_ROUTES)
+          .map(({ url }) => routeTo(url)),
+      preferredRelay: () => relays.preferredRouteKey(relay().id, namedRelays(relay())),
+      onRouteFailed: (route) => {
+        if (route.relay && route.key.startsWith('relay ')) {
+          relays.failed(route.key.slice('relay '.length))
+        }
+      },
     }
   }
   const currentRelayUrl = (): string | null => {
@@ -522,22 +562,72 @@ async function showApp(
     useWebHostStore.setState({ relayNodes: relays.snapshot(currentRelayUrl()) })
   }
   preloadApp()
-  const { launchApp } = await import('../launch')
+  const { launchApp, withFeatures } = await import('../launch')
+  const others: OtherHosts = new OtherHosts({
+    ownRelay: ownService,
+    connect: (other, missed) => {
+      const link: HostLink = new HostLink({
+        ...reach(
+          () => other.relay,
+          () => link,
+          missed,
+        ),
+        hostKey: other.hostKey,
+        key: device.key,
+        hello: withFeatures(hello(base.client, undefined, accountId), HOSTED_FEATURES),
+        peers: browserPeers(() => relays.stun()),
+        punched: (opened, reason) => relays.punched(opened, reason),
+        visible: () => document.visibilityState === 'visible',
+      })
+      relays.attach(link, other.relay)
+      return link
+    },
+    self: () => {
+      const { host } = useWebHostStore.getState()
+      return {
+        name: host?.name ?? shown.name,
+        platform: host?.platform ?? shown.platform ?? 'linux',
+        version: host?.version ?? '',
+        model: '',
+      }
+    },
+    changed: (other) => {
+      if (clearing) return
+      const now = { ...other }
+      delete now.otherAccount
+      replace(now)
+      stepAside()
+    },
+    turnedAway: (other, reason) => {
+      if (clearing) return
+      if (reason === 'other_account') replace({ ...other, otherAccount: true })
+      else void keep({ ...withoutHost(kept, other.relay.id), current: shown.relay.id })
+      showOthers()
+    },
+  })
+  /** Keeps what changed of one of the computers. */
+  const replace = (host: HostedHost): void => {
+    const same = (known: HostedHost): boolean =>
+      encodeRelayBytes(known.hostKey) === encodeRelayBytes(host.hostKey)
+    void keep({ ...kept, hosts: kept.hosts.map((known) => (same(known) ? host : known)) })
+    useWebHostStore.setState(othersOf(kept, shown, accountId))
+  }
+  /** Connects to the computers kept now, and to no other. */
+  const showOthers = (): void => {
+    const rest = kept.hosts.filter((h) => h.relay.id !== shown.relay.id)
+    const ours = rest.filter((h) => !foldedHosted(h, accountId))
+    useWebHostStore.setState(othersOf(kept, shown, accountId))
+    void others.update(ours, rest.length - ours.length)
+  }
   await launchApp(
     {
-      dial: relayDial(shown.relay, () => relays.token(), missed, relays),
-      routes: () =>
-        relays
-          .endpoints(shown.relay.id, namedRelays(shown.relay))
-          .slice(0, MAX_ROUTES)
-          .map(({ url }) => routeTo(url)),
-      preferredRelay: () => relays.preferredRouteKey(shown.relay.id, namedRelays(shown.relay)),
+      ...reach(
+        () => shown.relay,
+        () => linked,
+        missed,
+      ),
       onRoute: () => syncRelayNodes(),
-      onRouteFailed: (route) => {
-        if (route.relay && route.key.startsWith('relay ')) {
-          relays.failed(route.key.slice('relay '.length))
-        }
-      },
+      otherHosts: others,
       features: HOSTED_FEATURES,
       key: device.key,
       hostKey: shown.hostKey,
@@ -585,6 +675,9 @@ async function showApp(
         if (welcome) {
           if (welcome.relay) shown.relay = welcome.relay
           shown.account = welcome.account ?? null
+          shown.platform = welcome.host.platform
+          shown.version = welcome.host.version
+          shown.lastOnlineAt = Date.now()
           delete shown.otherAccount
         }
         void keep({
@@ -592,6 +685,7 @@ async function showApp(
           hosts: kept.hosts.map((h) => (h.relay.id === shown.relay.id ? shown : h)),
         })
         useWebHostStore.setState(othersOf(kept, shown, accountId))
+        others.notify()
       },
       virtualFrames: true,
       overrides: (link) => {
@@ -602,6 +696,7 @@ async function showApp(
         // Kept, folded away, until a welcome under this account brings it back.
         link.onState((state) => {
           syncRelayNodes()
+          if (state.kind === 'connected') met = true
           if (state.kind !== 'stopped' || state.reason !== 'other_account') return
           shown = { ...shown, otherAccount: true }
           void keep({
@@ -625,6 +720,7 @@ async function showApp(
         }
       },
       ready: () => {
+        showOthers()
         if (account.pairingKey) {
           // The account's other computers, so the list of them is the same in every browser.
           const joiner = new HostJoiner(
@@ -635,7 +731,7 @@ async function showApp(
               joined.opened.channel.close()
               if (clearing) return
               void keep({ ...kept, hosts: [...kept.hosts, added] })
-              useWebHostStore.setState(othersOf(kept, shown, accountId))
+              showOthers()
             },
           )
           void joiner.look()

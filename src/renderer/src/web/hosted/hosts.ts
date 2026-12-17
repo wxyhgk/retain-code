@@ -2,6 +2,7 @@
 // signed in on the same browser never lists them; and how it reaches one, through the relays it
 // signs in to. The account's tokens go only to the project's relays.
 
+import type { Platform } from '@shared/platform'
 import type { RelayProblem } from '@shared/remote/hosts'
 import { trustedRelay, type HostRelay } from '@shared/remote/relay'
 import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote/relay-device'
@@ -22,6 +23,10 @@ export interface HostedHost {
   account?: string | null
   /** The host turned this browser away as another account's, until its next welcome. */
   otherAccount?: true
+  /** As its last welcome said, shown while it is away; absent before they were kept. */
+  platform?: Platform
+  version?: string
+  lastOnlineAt?: number
 }
 
 /** Whether a host is folded away as another account's than the one signed in to now. */

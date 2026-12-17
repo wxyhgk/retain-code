@@ -676,7 +676,7 @@ function finishLaunch(): void {
     waiting: ({ projectPath }) => {
       const hostId = hostOfPath(projectPath)
       return (
-        !isWeb &&
+        (!isWeb || isHosted) &&
         hostId !== null &&
         !hostListed(hostId) &&
         goneHosts([hostId], useHostsStore.getState().status?.hosts ?? null).length === 0
@@ -976,6 +976,9 @@ export function bootstrap(): Promise<unknown> {
   if (!isWeb) {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
+  }
+  // The other computers: the desktop app's paired ones, or the account's in the hosted web client.
+  if (!isWeb || isHosted) {
     initHosts()
     const knowsRemoteHost = (id: string) =>
       otherHosts(useHostsStore.getState()).some((h) => h.id === id)

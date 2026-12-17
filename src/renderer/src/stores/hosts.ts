@@ -15,7 +15,7 @@ import {
   type SshRoute,
 } from '@shared/remote/hosts'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { isWeb } from '@renderer/lib/platform'
+import { isHosted, isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
@@ -193,7 +193,8 @@ export function useLocalHostLabel(fallback: string): string {
     (s) => s.settings.appearance.thisComputerName === 'systemName',
   )
   const self = useHostsStore((s) => s.status?.self ?? null)
-  return localHostLabel(customName, self, fallback, bySystemName)
+  // In a browser "this computer" is the host the page opened on, which goes by its name.
+  return localHostLabel(customName, self, (isWeb && self?.name) || fallback, bySystemName)
 }
 
 const sortedStatusHostsCache = new WeakMap<readonly HostStatus[], OtherHost[]>()
@@ -472,6 +473,8 @@ export function initHosts(): void {
   window.kettu.hosts.onChanged((incoming) => {
     const prevHosts = useHostsStore.getState().status?.hosts ?? null
     const status = noteStatus(incoming)
+    // A browser keeps the account's computers with the account, not here.
+    if (isWeb) return
     if (!status.hosts || (lastKeptJson !== null && status.hosts === prevHosts)) return
     const kept = status.hosts.map((host) => {
       const original = hostOriginalName(host)
@@ -493,8 +496,8 @@ export function initHosts(): void {
 
 /** Reads the status, as Settings does when it opens, which also reads the computer's model. */
 export async function loadHosts(): Promise<void> {
-  // The web client reaches only the host that served it.
-  if (isWeb) return
+  // A served page reaches only the host that served it.
+  if (isWeb && !isHosted) return
   try {
     noteStatus(await window.kettu.hosts.status())
   } catch (error) {
