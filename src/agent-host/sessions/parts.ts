@@ -68,7 +68,6 @@ import { SessionWorktrees } from './worktrees'
 
 export interface SessionParts {
   readonly activity: SessionActivityState
-  readonly artifacts: SessionCards
   readonly asks: SessionAsks
   readonly attach: SessionAttach
   readonly botAccess: SessionBotAccess
@@ -77,6 +76,7 @@ export interface SessionParts {
   readonly botEntries: BotEntries
   readonly botSessions: BotSessions
   readonly cancel: SessionCancel
+  readonly cards: SessionCards
   readonly checkpoints: SessionCheckpoints
   readonly compact: SessionCompact
   readonly computer: SessionComputerUse
@@ -138,7 +138,6 @@ export function createSessionParts(deps: SessionManagerDeps): {
   const core = new SessionCore(deps, parts)
   const built: SessionParts = {
     activity: new SessionActivityState(deps, core, parts),
-    artifacts: new SessionCards(deps, core, parts),
     asks: new SessionAsks(deps, core, parts),
     attach: new SessionAttach(deps, core, parts),
     botAccess: new SessionBotAccess(deps, core, parts),
@@ -147,6 +146,7 @@ export function createSessionParts(deps: SessionManagerDeps): {
     botEntries: new BotEntries(deps, core, parts),
     botSessions: new BotSessions(deps, core, parts),
     cancel: new SessionCancel(deps, core, parts),
+    cards: new SessionCards(deps, core, parts),
     checkpoints: new SessionCheckpoints(deps, core, parts),
     compact: new SessionCompact(deps, core, parts),
     computer: new SessionComputerUse(deps, core, parts),

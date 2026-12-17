@@ -560,7 +560,7 @@ export class SessionManager {
   }
 
   reportDrafted(sessionId: string, draft: ReportDraft): 'added' | 'none' | 'open' | 'daily' {
-    return this.parts.artifacts.reportDrafted(sessionId, draft)
+    return this.parts.cards.reportDrafted(sessionId, draft)
   }
 
   answerReport(
@@ -569,15 +569,15 @@ export class SessionManager {
     outcome: ProblemReportOutcome,
     device?: FromDevice,
   ): Promise<void> {
-    return this.parts.artifacts.answerReport(sessionId, entryId, outcome, device)
+    return this.parts.cards.answerReport(sessionId, entryId, outcome, device)
   }
 
   artifactWritten(sessionId: string, write: ArtifactWrite): void {
-    this.parts.artifacts.artifactWritten(sessionId, write)
+    this.parts.cards.artifactWritten(sessionId, write)
   }
 
   memoryWritten(sessionId: string, write: MemoryWritten): void {
-    this.parts.artifacts.memoryWritten(sessionId, write)
+    this.parts.cards.memoryWritten(sessionId, write)
   }
 
   memoryProposed(
@@ -585,7 +585,7 @@ export class SessionManager {
     proposal: MemoryProposal,
     added?: (entryId: string) => void,
   ): 'added' | 'closed' | 'full' {
-    return this.parts.artifacts.memoryProposed(sessionId, proposal, added)
+    return this.parts.cards.memoryProposed(sessionId, proposal, added)
   }
 
   answerMemory(
@@ -594,11 +594,11 @@ export class SessionManager {
     decision: MemoryDecision,
     device?: FromDevice,
   ): Promise<void> {
-    return this.parts.artifacts.answerMemory(sessionId, entryId, decision, device)
+    return this.parts.cards.answerMemory(sessionId, entryId, decision, device)
   }
 
   undoMemory(sessionId: string, entryId: string): Promise<void> {
-    return this.parts.artifacts.undoMemory(sessionId, entryId)
+    return this.parts.cards.undoMemory(sessionId, entryId)
   }
 
   previewUndoTurn(sessionId: string, toolIds: string[]): Promise<TurnUndoPreview> {
@@ -727,15 +727,15 @@ export class SessionManager {
     sessionId: string,
     delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
   ): Promise<void> {
-    return this.parts.artifacts.taskDelivered(sessionId, delivery)
+    return this.parts.cards.taskDelivered(sessionId, delivery)
   }
 
   taskDelivery(sessionId: string, taskId: string): Promise<TaskDeliveryEntry | null> {
-    return this.parts.artifacts.taskDelivery(sessionId, taskId)
+    return this.parts.cards.taskDelivery(sessionId, taskId)
   }
 
   taskPublishAsked(sessionId: string, entryId: string): void {
-    this.parts.artifacts.taskPublishAsked(sessionId, entryId)
+    this.parts.cards.taskPublishAsked(sessionId, entryId)
   }
 
   answerSettings(
@@ -756,7 +756,7 @@ export class SessionManager {
     req: GenUiCreateRequest,
     waitMs: number,
   ): GenUiCreateResult | null {
-    return this.parts.artifacts.genuiCreated(sessionId, req, waitMs)
+    return this.parts.cards.genuiCreated(sessionId, req, waitMs)
   }
 
   genuiUpdated(
@@ -765,11 +765,11 @@ export class SessionManager {
     req: GenUiUpdateRequest,
     waitMs: number,
   ): GenUiUpdateResult | null {
-    return this.parts.artifacts.genuiUpdated(sessionId, entryId, req, waitMs)
+    return this.parts.cards.genuiUpdated(sessionId, entryId, req, waitMs)
   }
 
   saveGenUiState(sessionId: string, entryId: string, state: GenUiState): Promise<void> {
-    return this.parts.artifacts.saveGenUiState(sessionId, entryId, state)
+    return this.parts.cards.saveGenUiState(sessionId, entryId, state)
   }
 
   submitGenUi(
@@ -785,11 +785,11 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
   ): Promise<void> {
-    return this.parts.artifacts.submitGenUi(params, portId, device)
+    return this.parts.cards.submitGenUi(params, portId, device)
   }
 
   dismissGenUi(sessionId: string, entryId: string, device?: FromDevice): Promise<void> {
-    return this.parts.artifacts.dismissGenUi(sessionId, entryId, device)
+    return this.parts.cards.dismissGenUi(sessionId, entryId, device)
   }
 
   genuiForPromote(
@@ -797,11 +797,11 @@ export class SessionManager {
     entryId: string,
     state?: GenUiState,
   ): Promise<{ projectPath: string; entry: GenUiEntry }> {
-    return this.parts.artifacts.genuiForPromote(sessionId, entryId, state)
+    return this.parts.cards.genuiForPromote(sessionId, entryId, state)
   }
 
   genuiPromoted(sessionId: string, entryId: string, artifactId: string): Promise<void> {
-    return this.parts.artifacts.genuiPromoted(sessionId, entryId, artifactId)
+    return this.parts.cards.genuiPromoted(sessionId, entryId, artifactId)
   }
 
   decisionTitleAndContext(

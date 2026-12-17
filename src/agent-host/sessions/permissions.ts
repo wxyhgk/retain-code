@@ -76,11 +76,11 @@ export class SessionPermissions {
     private readonly parts: Pick<
       SessionParts,
       | 'activity'
-      | 'artifacts'
       | 'asks'
       | 'botAccess'
       | 'botEntries'
       | 'botSessions'
+      | 'cards'
       | 'checkpoints'
       | 'compact'
       | 'computer'
@@ -1100,7 +1100,7 @@ export class SessionPermissions {
       }
       // End unanswered blocking GenUI cards when the turn finishes.
       if (requestId.startsWith('genui:')) {
-        this.parts.artifacts.settleGenUi(live.id, entryId, { kind: 'ended' })
+        this.parts.cards.settleGenUi(live.id, entryId, { kind: 'ended' })
         continue
       }
       // Stopping or ending a turn cancels only blocking decisions; non-blocking decisions stay

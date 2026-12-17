@@ -78,9 +78,9 @@ export class SessionQueue {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      | 'artifacts'
       | 'botContext'
       | 'cancel'
+      | 'cards'
       | 'checkpoints'
       | 'compact'
       | 'decisions'
@@ -834,7 +834,7 @@ export class SessionQueue {
           }
         }
         this.parts.decisions.settleWaitingDecisionsForPrompt(live, isUserMessage, { notify: false })
-        this.parts.artifacts.settleBlockingGenUi(live, { notify: false })
+        this.parts.cards.settleBlockingGenUi(live, { notify: false })
         this.core.persist(live)
         this.core.touch(live.id)
         this.skipQuestions(live)
