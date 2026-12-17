@@ -7,10 +7,12 @@ import { watchLoopStalls } from '@shared/log/loop-stalls'
 import { startHostLog } from '@shared/log/process-log'
 import type { MainToPluginHost, PluginHostToMain } from '@shared/plugin-host'
 import { listenPorts } from '@shared/socket-port'
+import { ownCompileCache } from '../daemon/compile-cache'
 import { startPluginHost } from './start'
 
 startHostLog('plugin-host')
 watchLoopStalls()
+ownCompileCache()
 startHostInspector()
 
 function send(message: PluginHostToMain): void {

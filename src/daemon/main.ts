@@ -65,6 +65,7 @@ import {
   pairHostLink,
 } from './host-cli'
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
+import { trimIdleHeap } from './idle-heap'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
@@ -82,6 +83,7 @@ import {
   terminalReport,
   webAdminReport,
 } from './report'
+import type { RunningServer, ServeOptions } from './serve'
 import { syncInitReport, syncStatusReport } from './sync-cli'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
 import {
@@ -931,14 +933,31 @@ async function switchServer(data: string, url: string | null): Promise<void> {
 async function account(
   kind: 'login' | 'logout',
   data: string,
-  options: { noQr?: boolean; server?: string; create?: true } = {},
+  options: {
+    noQr?: boolean
+    server?: string
+    create?: true
+    /** The account service the running daemon is itself, as `kettu serve`. */
+    own?: string
+  },
 ): Promise<number> {
-  const { noQr = false, server, create = false } = options
+  const { noQr = false, server, create = false, own } = options
   let base: string
   try {
     base = accountBaseUrl(await accountEnv(process.env, data))
   } catch (error) {
     throw new Failure((error as Error).message)
+  }
+  if (own) {
+    if (server !== undefined) {
+      throw new Failure('This daemon is its own account server; kettu login alone signs in to it')
+    }
+    base = own
+  }
+  if (kind === 'logout') {
+    // The token is ended where it was made, and shown to no other service.
+    const stored = await readAccount(accountFile(data), () => {})
+    if (stored) base = stored.server ?? ACCOUNT_URL
   }
   if (server !== undefined) {
     const named = parseAccountServer(server)
@@ -1019,6 +1038,25 @@ async function account(
   }
 }
 
+/** Starts `kettu serve`, and says where to open it. */
+async function serve(socket: string, options: ServeOptions): Promise<RunningServer> {
+  // Looked at before the port, so the message names the daemon and not the port it holds.
+  const running = await statusOf(socket)
+  if (running) throw new AlreadyRunning(running.pid)
+  // No other command needs the account service, or SQLite.
+  const { ServeError, startServe } = await import('./serve')
+  const server = await startServe(options).catch((error: unknown) => {
+    throw error instanceof ServeError ? new Failure(error.message) : error
+  })
+  out(
+    `Kettu is at ${server.urls.join(' and ')}\n` +
+      (server.unclaimed
+        ? 'Open it and make the account now: whoever makes the first one controls this computer.\n'
+        : ''),
+  )
+  return server
+}
+
 /** The account line of `kettu status`. */
 async function statusAccount(data: string): Promise<string> {
   const stored = await readAccount(accountFile(data), (message) =>
@@ -1082,7 +1120,8 @@ async function run(
   }
 
   switch (command.kind) {
-    case 'run': {
+    case 'run':
+    case 'serve': {
       openProcessLog({
         dir: logDir,
         name: 'daemon',
@@ -1091,14 +1130,19 @@ async function run(
         prune: true,
       })
       logProcessFailures({ rejections: false })
-      const daemon = await startDaemon({
+      trimIdleHeap()
+      const options = {
         dataPath: data,
         controlSocket: socket,
         version,
         bundleDir: __dirname,
         env: process.env,
         debug: command.debug,
-      })
+      }
+      const daemon =
+        command.kind === 'run'
+          ? await startDaemon(options)
+          : await serve(socket, { ...options, listen: command.listen })
       await new Promise<void>((resolve) => {
         const stop = (): void => void daemon.stop().then(resolve)
         process.on('SIGTERM', stop)
@@ -1154,7 +1198,10 @@ async function run(
 
     case 'login':
     case 'logout': {
-      const code = await account(command.kind, data, command.kind === 'login' ? command : {})
+      const code = await account(command.kind, data, {
+        ...(command.kind === 'login' ? command : {}),
+        own: (await statusOf(socket))?.serves,
+      })
       // A running daemon signs in to the relay, or out of it, with the new sign-in at once.
       await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
       return code

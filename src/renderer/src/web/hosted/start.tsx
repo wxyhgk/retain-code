@@ -7,7 +7,7 @@ import type { KettuApi } from '@shared/ipc'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { BROWSER_PAIRING_PATH, type PairingPayload } from '@shared/remote/pairing'
 import type { RelayProblem } from '@shared/remote/hosts'
-import { isOwnRelay, type HostRelay } from '@shared/remote/relay'
+import { encodeRelayBytes, isOwnRelay, type HostRelay } from '@shared/remote/relay'
 import type { Hello } from '@shared/remote/protocol'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
@@ -197,6 +197,8 @@ async function joinFirst(
   await initSettings()
   const page = createRoot(base.root)
   page.render(<JoiningPage />)
+  // The computer this very page comes from opens before the account's others.
+  const server = await account.service?.passwordService().catch(() => null)
   const kept: WebDevice = device ?? { key: await generateKeyPair(), host: null }
   if (!device) await saveDevice(kept)
   let known = hosts
@@ -207,8 +209,12 @@ async function joinFirst(
     () => known,
     (host, paired) => {
       known = { ...known, hosts: [...known.hosts, host], current: known.current ?? host.relay.id }
-      if (first) paired.opened.channel.close()
-      else first = { host, paired }
+      if (first && encodeRelayBytes(host.hostKey) !== server?.computer) {
+        return paired.opened.channel.close()
+      }
+      first?.paired.opened.channel.close()
+      first = { host, paired }
+      known = { ...known, current: host.relay.id }
     },
   )
   await joiner.look()

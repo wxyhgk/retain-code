@@ -779,6 +779,20 @@ interface ClaudeConfigCheck {
   probeKey: string
 }
 
+/** The commands a status offers to sign in with, which run in a terminal of Kettu's. */
+function authCommandsIn(status: AgentStatus): string[] {
+  return [
+    ...status.authMethods.flatMap((method) => (method.command ? [method.command] : [])),
+    ...(status.providers ?? []).flatMap((provider) =>
+      provider.loginCommand ? [provider.loginCommand] : [],
+    ),
+    ...(status.isolation?.terminalCommand ? [status.isolation.terminalCommand] : []),
+    ...(status.isolation
+      ? Object.values(status.isolation.loginCommands).filter((cmd) => cmd.length > 0)
+      : []),
+  ]
+}
+
 /** One agent: its process, sign-in, account and limits, on its harness's shared state. */
 class Slot {
   state: AgentState = 'available'
@@ -987,6 +1001,8 @@ class Slot {
   idleTimer: ReturnType<typeof setTimeout> | null = null
   progressTimer: ReturnType<typeof setTimeout> | null = null
   lastStatus = ''
+  /** The sign-in commands its last status held; null to read them again. */
+  authCommands: string[] | null = null
 
   /** 默认智能体的自定义展示名；未设置时为 null，回退为 Harness 原名。 */
   customName: string | null = null
@@ -1452,6 +1468,7 @@ export class AgentManager {
   private readonly timings: AgentTimings
   private detected: Promise<void> | null = null
   private lastAuthCommands = '[]'
+  private authCommandsCheck: NodeJS.Immediate | null = null
   private updateCheck: Promise<UpdateCheck> | null = null
   private updateCheckAll = false
   private updateAbort: AbortController | null = null
@@ -12056,6 +12073,7 @@ export class AgentManager {
     void this.refreshCliCommand(h)
     for (const agent of this.agentsOf(h)) {
       const status = this.status(agent.id)
+      agent.authCommands = authCommandsIn(status)
       const json = JSON.stringify(status)
       if (json !== agent.lastStatus) {
         agent.lastStatus = json
@@ -12072,18 +12090,22 @@ export class AgentManager {
       h.rememberedUpdate = update
       this.rememberUpdates()
     }
+    this.sendAuthCommands()
+    // What another harness's agents show may have changed with it. Every harness is detected at
+    // start, so all of them are read again once for a burst of these, not once for each.
+    this.authCommandsCheck ??= setImmediate(() => {
+      this.authCommandsCheck = null
+      for (const agent of this.slots.values()) agent.authCommands = null
+      this.sendAuthCommands()
+    })
+  }
+
+  private sendAuthCommands(): void {
     const commands = [
       ...new Set(
-        this.statuses().flatMap((s) => [
-          ...s.authMethods.flatMap((method) => (method.command ? [method.command] : [])),
-          ...(s.providers ?? []).flatMap((provider) =>
-            provider.loginCommand ? [provider.loginCommand] : [],
-          ),
-          ...(s.isolation?.terminalCommand ? [s.isolation.terminalCommand] : []),
-          ...(s.isolation
-            ? Object.values(s.isolation.loginCommands).filter((cmd) => cmd.length > 0)
-            : []),
-        ]),
+        [...this.slots].flatMap(
+          ([agentId, agent]) => (agent.authCommands ??= authCommandsIn(this.status(agentId))),
+        ),
       ),
     ]
     const commandsJson = JSON.stringify(commands)

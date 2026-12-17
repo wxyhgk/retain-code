@@ -1,22 +1,43 @@
 // The HTTP side of a self-hosted account service: the part of the Kettu account API its clients
 // need to sign in with a password and to use the relay, the relay itself under the same address,
-// and the web client. Everything else a client may ask for answers 404.
+// run beside this service or inside it, and the web client. Everything else a client may ask for
+// answers 404.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { Accounts, clientFields, Refused, type Caller, type Tokens } from './accounts'
+import { bearer, readForm, readJson, sendJson } from './http'
 import { AttemptLimit } from './limits'
 import { proxyToRelay, tunnelToRelay, type RelaySigner } from './relay'
+import type { RelayHub } from './relay-hub'
+import type { SyncStore } from './sync-store'
 import type { WebClient } from './web'
 
-const MAX_BODY = 64 * 1024
 const SYNC_PATH = '/api/v1/sync/'
+const RELAY_SYNC_PATH = '/v1/sync/'
+
+/** The relay run inside this service, with the encrypted items a relay keeps. */
+export interface OwnRelay {
+  hub: RelayHub
+  sync: SyncStore
+}
+
+/** The computer this service runs on, when it is one of the account's: `kettu serve`. */
+export interface ThisComputer {
+  /** The X25519 key a client seals the account's keys to, in base64url. */
+  key: string
+  /** Its installation id, whose sign-in a new password leaves alone. */
+  deviceId: string
+  /** Signs the computer in to the caller's account with the keys sealed to it. */
+  join(caller: Caller, sealed: unknown): Promise<void>
+}
 
 export interface AccountServerOptions {
   accounts: Accounts
   signer: RelaySigner
-  /** Where the relay listens, such as `http://127.0.0.1:8798`. */
-  relay: URL
+  /** Where the relay listens, such as `http://127.0.0.1:8798`, or the one inside this service. */
+  relay: URL | OwnRelay
+  computer?: ThisComputer
   web: WebClient
   /** Whether a reverse proxy in front names the client in `X-Forwarded-For`. */
   trustProxy: boolean
@@ -25,7 +46,8 @@ export interface AccountServerOptions {
 }
 
 export function accountServer(options: AccountServerOptions): Server {
-  const { accounts, signer, relay } = options
+  const { accounts, signer, relay, computer } = options
+  const own = relay instanceof URL ? null : relay
   const now = options.now ?? Date.now
   // Guesses at one account from one address, and all guesses from one address.
   const perAccount = new AttemptLimit(10, 15 * 60_000, now)
@@ -40,8 +62,7 @@ export function accountServer(options: AccountServerOptions): Server {
   }
 
   const callerOf = (request: IncomingMessage): Caller => {
-    const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? '')?.[1]
-    const caller = accounts.caller(token)
+    const caller = accounts.caller(bearer(request))
     if (!caller) throw new Refused(401, 'invalid_token', 'Sign in again')
     return caller
   }
@@ -98,11 +119,13 @@ export function accountServer(options: AccountServerOptions): Server {
       version: 1,
       password: true,
       signUp: accounts.signUp(),
+      ...(computer ? { computer: computer.key } : {}),
     }),
     'POST /api/oauth/token': token,
     'POST /api/oauth/revoke': async (request) => {
       const form = await readForm(request)
       accounts.revoke(form.get('client_id') ?? '', form.get('token'))
+      own?.hub.sweep()
       return {}
     },
     'POST /api/v1/accounts': async (request) => {
@@ -128,12 +151,17 @@ export function accountServer(options: AccountServerOptions): Server {
       const caller = callerOf(request)
       const form = await readForm(request)
       await guarded(request, caller.email, () =>
-        accounts.changePassword(caller, {
-          key: form.get('password'),
-          newKey: form.get('new_password'),
-          sealedKey: form.get('account_key'),
-        }),
+        accounts.changePassword(
+          caller,
+          {
+            key: form.get('password'),
+            newKey: form.get('new_password'),
+            sealedKey: form.get('account_key'),
+          },
+          computer?.deviceId,
+        ),
       )
+      own?.hub.sweep()
       return {}
     },
     'GET /api/v1/me/clients': (request) => ({ clients: accounts.clients(callerOf(request)) }),
@@ -148,6 +176,15 @@ export function accountServer(options: AccountServerOptions): Server {
       const { account, subscription } = me(accounts, caller)
       return { familyId, ...tokenAnswer(tokens), account, subscription }
     },
+    ...(computer
+      ? {
+          'POST /api/v1/computer': async (request: IncomingMessage) => {
+            const caller = callerOf(request)
+            await computer.join(caller, (await readJson(request)).keys)
+            return {}
+          },
+        }
+      : {}),
     'POST /api/v1/relay/token': (request) => signer.token(callerOf(request), now()),
   }
 
@@ -155,10 +192,27 @@ export function accountServer(options: AccountServerOptions): Server {
     const url = URL.parse(request.url ?? '/', 'http://localhost')
     if (!url) throw new Refused(400, 'invalid_request', 'Not a path')
     const { pathname, search } = url
-    if (pathname === '/v1' || pathname.startsWith('/v1/') || pathname.startsWith('/hooks/')) {
+    if (computer) sameSite(request)
+    if (own) {
+      for (const prefix of [SYNC_PATH, RELAY_SYNC_PATH]) {
+        if (!pathname.startsWith(prefix)) continue
+        const accountId =
+          prefix === SYNC_PATH
+            ? callerOf(request).accountId
+            : own.hub.caller(bearer(request))?.accountId
+        if (!accountId) throw new Refused(401, 'invalid_token', 'Sign in again')
+        const route = pathname.slice(prefix.length)
+        return own.sync.answer(accountId, route, url.searchParams, request, response)
+      }
+      if (pathname === '/v1' || pathname.startsWith('/v1/')) {
+        return own.hub.answer(request, response, pathname)
+      }
+      if (pathname.startsWith('/hooks/')) throw new Refused(404, 'not_found', 'No such hook')
+    }
+    if (relay instanceof URL && isRelayPath(pathname)) {
       return proxyToRelay(relay, `${pathname}${search}`, request, response, addressOf(request))
     }
-    if (pathname.startsWith(SYNC_PATH)) {
+    if (pathname.startsWith(SYNC_PATH) && relay instanceof URL) {
       // The relay keeps the encrypted items of each account, and takes the same requests.
       const { token } = signer.token(callerOf(request), now())
       const target = `/v1/sync/${pathname.slice(SYNC_PATH.length)}${search}`
@@ -171,6 +225,7 @@ export function accountServer(options: AccountServerOptions): Server {
     if (ended && request.method === 'DELETE') {
       const found = accounts.endFamily(callerOf(request), ended)
       if (!found) throw new Refused(404, 'not_found', 'No such sign-in')
+      own?.hub.sweep()
       return sendJson(response, 200, {})
     }
     const key = `${request.method} ${pathname}`
@@ -195,9 +250,25 @@ export function accountServer(options: AccountServerOptions): Server {
   })
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (!request.url?.startsWith('/v1/')) return void socket.destroy()
+    if (!(relay instanceof URL)) return relay.hub.upgrade(request, socket, head)
     tunnelToRelay(relay, request, socket, head, addressOf(request))
   })
   return server
+}
+
+const isRelayPath = (pathname: string): boolean =>
+  pathname === '/v1' || pathname.startsWith('/v1/') || pathname.startsWith('/hooks/')
+
+/**
+ * Refuses a change another site's page asks for. A form needs nobody's leave to be sent across
+ * sites, and the first account made is the one that runs this computer. A proxy that renames the
+ * host says so in a header no page can set.
+ */
+function sameSite({ method, headers }: IncomingMessage): void {
+  if (method === 'GET' || method === 'HEAD' || headers.origin === undefined) return
+  if (headers['x-forwarded-for'] !== undefined || headers['x-forwarded-host'] !== undefined) return
+  if (URL.parse(headers.origin)?.host === headers.host) return
+  throw new Refused(403, 'cross_site', 'Open the server at its own address')
 }
 
 function tokenAnswer(tokens: Tokens): Record<string, unknown> {
@@ -215,43 +286,4 @@ function me(accounts: Accounts, caller: Caller) {
     subscription: { status: 'none' },
     usage: { devices: accounts.clients(caller).length, storageBytes: 0 },
   }
-}
-
-function sendJson(response: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body)
-  response.writeHead(status, {
-    'content-type': 'application/json',
-    'content-length': Buffer.byteLength(text),
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-  })
-  response.end(text)
-}
-
-async function readBody(request: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of request as AsyncIterable<Buffer>) {
-    size += chunk.length
-    if (size > MAX_BODY) throw new Refused(413, 'too_large', 'The request is too large')
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
-async function readForm(request: IncomingMessage): Promise<URLSearchParams> {
-  if (!/^application\/x-www-form-urlencoded\b/i.test(request.headers['content-type'] ?? '')) {
-    throw new Refused(415, 'invalid_request', 'This endpoint takes a form')
-  }
-  return new URLSearchParams(await readBody(request))
-}
-
-async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
-  try {
-    const value = JSON.parse(await readBody(request)) as unknown
-    if (typeof value === 'object' && value !== null) return value as Record<string, unknown>
-  } catch (error) {
-    if (error instanceof Refused) throw error
-  }
-  throw new Refused(400, 'invalid_request', 'This endpoint takes a JSON object')
 }

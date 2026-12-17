@@ -84,6 +84,8 @@ export interface DaemonStatus {
   dataPath: string
   /** It runs as the service `kettu service install` set up, not in someone's terminal. */
   service: boolean
+  /** The account service it runs itself, as `kettu serve` does. */
+  serves?: string
   key: {
     storage: 'file'
     path: string

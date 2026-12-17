@@ -4,7 +4,8 @@
 //
 //   node tools/daemon/package.mjs --out <folder> [--node <folder>] [--build <folder>]
 //
-// The package holds the Node.js release pinned below, the daemon and the web client it serves,
+// The package holds the Node.js release pinned below, the daemon, the web client it serves, the one
+// with sign-in that kettu serve serves,
 // node-pty as this checkout built it, node-datachannel with its prebuilt addon for this platform,
 // and bin/kettu, which runs the CLI on that Node.js. --node takes
 // an unpacked Node.js release in place of downloading the pinned one; --build reads the builds from a
@@ -132,15 +133,22 @@ export async function packageDaemon({
   )
   must(path.join(build, 'web', 'index.html'), "The web client's build; run pnpm build first. It")
   must(
+    path.join(build, 'account-server', 'web', 'index.html'),
+    'The build of the web client of kettu serve; run pnpm build first. It',
+  )
+  must(
     path.join(build, 'viewers', 'document.js'),
     "The type viewers' build; run pnpm build first. It",
   )
   const stage = await mkdtemp(path.join(os.tmpdir(), 'kettu-daemon-package-'))
   try {
     const dir = path.join(stage, name)
-    // The daemon finds the web client beside its own folder, as in out/.
+    // The daemon finds the web clients beside its own folder, as in out/.
     await cp(path.join(build, 'daemon'), path.join(dir, 'daemon'), { recursive: true })
     await cp(path.join(build, 'web'), path.join(dir, 'web'), { recursive: true })
+    await cp(path.join(build, 'account-server', 'web'), path.join(dir, 'account-server', 'web'), {
+      recursive: true,
+    })
     await cp(path.join(build, 'viewers'), path.join(dir, 'viewers'), { recursive: true })
 
     // node-pty's loader and its binaries, which it loads from build/Release.

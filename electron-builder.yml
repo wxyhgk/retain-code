@@ -118,6 +118,7 @@ mac:
     - '!out/third-party-notices.txt'
     # The daemon's build, which ships as a package of its own.
     - '!out/daemon{,/**/*}'
+    - '!out/account-server{,/**/*}'
     # Helpers are shipped outside app.asar via extraResources.
     - '!out/helpers{,/**/*}'
     - '!out/dock-tile{,/**/*}'

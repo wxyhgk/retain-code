@@ -15,6 +15,15 @@ interface PolyfillModule {
 let loaded: Promise<RtcFactory | null> | null = null
 let warned = false
 
+async function endThreads(log: LogFn): Promise<void> {
+  try {
+    const { cleanup } = await import('node-datachannel')
+    cleanup()
+  } catch (error) {
+    log('warn', `Could not end WebRTC's idle threads: ${(error as Error).message}`)
+  }
+}
+
 /**
  * Loads `node-datachannel/polyfill` once and returns an `RtcFactory`, or `null` when unavailable.
  * Logs a single warning on load failure so older Linux hosts degrade gracefully.
@@ -39,6 +48,10 @@ export function loadPeers(log: LogFn): Promise<RtcFactory | null> {
       // caught cleanly at startup instead of throwing per punch attempt.
       const probe = new Ctor({ iceServers: [] })
       probe.close()
+      // The first connection starts the library's threads, one of which wakes a hundred times a
+      // second for as long as the process runs. Most hosts never need another connection, so they
+      // end here; the next one starts them again.
+      await endThreads(log)
       return (config: RtcConfig) => new Ctor(config)
     } catch (error) {
       if (!warned) {

@@ -26,7 +26,7 @@
       "connectTo": "Connect to {{name}}",
       "codeLabel": "Verification code {{code}}",
       "empty": {
-        "ownService": "Sign in to {{address}} on a computer with the same email address and password, and it appears here.",
+        "ownService": "In the Kettu app on a computer, not in its browser, sign in to {{address}} with the same email address and password, and it appears here.",
         "title": "No available computers",
         "body": "Computers signed in to the same Kettu account appear here once remote access, the Kettu relay, and “Let devices on your account find this computer” are on."
       },
@@ -101,11 +101,6 @@
       "other_relay": "This code doesn’t go through this relay. Open the browser link from Add device on the computer, which goes to the relay it uses."
     },
     "removed": "This browser was removed from the computer. Pair it again to use it here."
-  },
-  "insecure": {
-    "title": "This page is not protected on the network",
-    "show": "This page is not protected on the network. Show the notice",
-    "body": "Your conversation stays encrypted, but someone on this network could change the page itself. On a network you do not trust, use an SSH tunnel or HTTPS, such as Tailscale’s. Notifications need one of those too."
   },
   "connection": {
     "updated": "Kettu on the computer was updated.",

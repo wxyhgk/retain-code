@@ -7,6 +7,7 @@ import {
   createPublicKey,
   generateKeyPairSync,
   sign,
+  verify,
   type KeyObject,
 } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
@@ -91,6 +92,25 @@ export class RelaySigner {
     ).toString('base64url')
     const signature = sign(null, Buffer.from(`${TOKEN_CONTEXT}${payload}`), this.key)
     return { token: `kr1.${payload}.${signature.toString('base64url')}`, expiresAt }
+  }
+
+  /** The sign-in a relay token of this key is for; null for a token that is not valid now. */
+  caller(
+    token: string | undefined,
+    now: number,
+  ): { accountId: string; familyId: string; expiresAt: number } | null {
+    const [, payload, signature] = /^kr1\.([\w-]{1,1024})\.([\w-]{86})$/.exec(token ?? '') ?? []
+    if (!payload || !signature) return null
+    const text = Buffer.from(`${TOKEN_CONTEXT}${payload}`)
+    if (!verify(null, text, createPublicKey(this.key), Buffer.from(signature, 'base64url'))) {
+      return null
+    }
+    const { a, f, e } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      a: string
+      f: string
+      e: number
+    }
+    return e > now ? { accountId: a, familyId: f, expiresAt: e } : null
   }
 }
 

@@ -448,9 +448,10 @@ export class AccountApi {
 
   /**
    * Who may make an account, when this is a self-hosted service that signs in with a password;
-   * null for the project's own service, which signs in through the browser.
+   * null for the project's own service, which signs in through the browser. `computer` is the key
+   * of the computer the service runs on, when that is one of the account's.
    */
-  async passwordService(): Promise<{ signUp: SignUpState } | null> {
+  async passwordService(): Promise<{ signUp: SignUpState; computer: string | null } | null> {
     let body: Record<string, unknown> | null
     try {
       body = await this.request('/api/v1/server', { method: 'GET' })
@@ -459,8 +460,11 @@ export class AccountApi {
       throw error
     }
     if (body?.service !== PASSWORD_SERVICE || body.password !== true) return null
-    const { signUp } = body
-    return { signUp: signUp === 'open' || signUp === 'code' ? signUp : 'closed' }
+    const { signUp, computer } = body
+    return {
+      signUp: signUp === 'open' || signUp === 'code' ? signUp : 'closed',
+      computer: typeof computer === 'string' ? computer : null,
+    }
   }
 
   /** Signs in with the key made from a password, never the password; brings the sealed key. */
@@ -498,6 +502,15 @@ export class AccountApi {
       ...(input.code ? { code: input.code } : {}),
     })
     return this.tokensOf(body, '/api/v1/accounts')
+  }
+
+  /** Signs the computer the service runs on in, with the account's keys sealed to it. */
+  async joinComputer(accessToken: string, sealedKeys: string): Promise<void> {
+    await this.request('/api/v1/computer', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ keys: sealedKeys }),
+    })
   }
 
   /** The sealed account key, which only a change of the password needs once signed in. */

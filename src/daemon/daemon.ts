@@ -26,7 +26,8 @@ import {
   VERBOSE_PREFIX,
   verboseRecords,
 } from '@shared/log/process-log'
-import type { DiagnosticsStatus } from '@shared/remote/host-admin'
+import type { AccountKeys } from '@shared/account-key'
+import type { AccountAttachParams, DiagnosticsStatus } from '@shared/remote/host-admin'
 import { matchLocale, resolveLocale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
@@ -64,6 +65,7 @@ import type { HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
 import {
   ACCOUNT_URL,
+  ACCOUNT_URL_ENV,
   accountBaseUrl,
   AccountApi,
   clientInfo,
@@ -189,6 +191,8 @@ export interface DaemonOptions {
   /** `kettu run --debug`; a marker `kettu restart --debug` left asks for the same. */
   debug: boolean
   timings?: HostTimings
+  /** The account service and relay `kettu serve` runs with this daemon, in place of any named. */
+  service?: string
 }
 
 /** Something already listens on the data folder's control socket. */
@@ -206,6 +210,10 @@ export class AlreadyRunning extends Error {
 export interface RunningDaemon {
   /** Stops the hosts, then lets the control socket go; the same promise for every call. */
   stop(): Promise<void>
+  /** What this computer is called on the account's other devices. */
+  hostName(): string
+  /** Signs in with a token and the keys of the account, as `kettu serve` is handed them. */
+  signIn(params: AccountAttachParams, keys: AccountKeys): Promise<void>
   /** 无头守护进程托管的 Tier 3 原生插件运行时（自动屏蔽桌面专属插件）。 */
   readonly nativePlugins: DaemonNativePlugins
 }
@@ -782,6 +790,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     // The daemon always serves devices; the first run picks the direct connections' port, which
     // hold on while the relay is not in use.
     if (!settings.get().remote.enabled) settings.update({ remote: { enabled: true } })
+    // The relay of `kettu serve` is how its own page reaches this computer.
+    if (options.service && !settings.get().remote.communityRelay) {
+      settings.update({ remote: { communityRelay: true } })
+    }
     await clearReports(options.dataPath)
   } catch (error) {
     await release(server, options.controlSocket)
@@ -830,7 +842,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
     return accessKeys.default ?? null
   }
-  const serviceEnv = await accountEnv(options.env, options.dataPath, (text) => log.warn(text))
+  const serviceEnv = options.service
+    ? { ...options.env, [ACCOUNT_URL_ENV]: options.service, [RELAY_URL_ENV]: options.service }
+    : await accountEnv(options.env, options.dataPath, (text) => log.warn(text))
   let relayUrl = RELAY_URL
   try {
     relayUrl = relayUrlFrom(serviceEnv[RELAY_URL_ENV])
@@ -914,6 +928,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       ? { name: status.account.name, email: status.account.email }
       : null
   }
+
+  const attachAccount = createDaemonAccountAttacher({
+    file: accountFile(options.dataPath),
+    ...(accountBase ? { server: accountBase } : {}),
+    cipher: NO_SYSTEM_ENCRYPTION,
+    account,
+    log,
+  })
 
   let admin: HostAdmin | null = null
   const daemonDiagnosticsStatus = (
@@ -1565,13 +1587,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       // refresh lock and never races with relay/market token rotations.
       return submitBundle(shelved.file, shelved.request.description, options.version, account)
     },
-    attachAccount: createDaemonAccountAttacher({
-      file: accountFile(options.dataPath),
-      ...(accountBase ? { server: accountBase } : {}),
-      cipher: NO_SYSTEM_ENCRYPTION,
-      account,
-      log,
-    }),
+    attachAccount: (params) => attachAccount(params),
     diagnostics: {
       status: () => daemonDiagnosticsStatus(),
       clearVerbose: async () => {
@@ -1707,6 +1723,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       stopping,
       dataPath: options.dataPath,
       service: options.env[SERVICE_ENV] === '1',
+      ...(options.service ? { serves: options.service } : {}),
       key: { storage: 'file', path: keyFile, private: await keyIsPrivate(keyFile) },
       hosts: hosts?.status() ?? { agent: idle, terminal: idle, remote: idle },
       connectedDevices: hosts?.connectedDevices() ?? null,
@@ -1753,6 +1770,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let stopped: Promise<void> | null = null
   return {
     nativePlugins,
+    hostName,
+    signIn: async (params, keys) => {
+      const { status: outcome } = await attachAccount(params, keys)
+      if (outcome !== 'attached') throw new Error(`The sign-in was not taken: ${outcome}`)
+    },
     stop: () => {
       stopped ??= (async () => {
         stopping = true

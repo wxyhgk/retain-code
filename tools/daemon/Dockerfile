@@ -50,7 +50,8 @@ USER node
 WORKDIR /workspace
 # The host's identity, settings, sessions and the agents' sign-ins; losing it unpairs every device.
 VOLUME /home/node
-EXPOSE 4567
+# The second is for `serve --listen 0.0.0.0:8799`, in place of `run`.
+EXPOSE 4567 8799
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
   CMD kettu status > /dev/null
 ENTRYPOINT ["tini", "--", "kettu"]

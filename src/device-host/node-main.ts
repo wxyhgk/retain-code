@@ -8,10 +8,12 @@ import { startHostLog } from '@shared/log/process-log'
 import type { MainToDeviceHost, DeviceHostToMain } from '@shared/host-control'
 import { identifyPort } from '@shared/remote/device'
 import { listenPorts } from '@shared/socket-port'
+import { ownCompileCache } from '../daemon/compile-cache'
 import { startDeviceHost } from './start'
 
 startHostLog('device-host')
 watchLoopStalls()
+ownCompileCache()
 startHostInspector()
 
 // A port from the socket comes from no window, which main writes as -1.

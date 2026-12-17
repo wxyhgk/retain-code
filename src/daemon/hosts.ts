@@ -132,6 +132,7 @@ import {
   resolveBotWebhookRoute,
   sameRelayFeatureList,
 } from '../main/webhook-route'
+import { compileCacheEnv } from './compile-cache'
 import { ControlError, type DeviceSummary, type HostName, type HostStatus } from './control'
 import { DaemonHostPool } from './host-pool'
 import { PluginHost } from './plugin-host'
@@ -430,12 +431,16 @@ export class Hosts {
     this.sshPort = options.sshPort
     this.sentLocale = this.locale()
     const bundle = (name: string): string => path.join(options.bundleDir, name)
+    const env = {
+      ...options.env,
+      ...compileCacheEnv(options.dataPath, options.version, options.env),
+    }
     this.agent = new ForkedHost<MainToHost, HostToMain>({
       log: agentLog,
       modulePath: bundle('agent-host.cjs'),
       socketName: 'agent-host',
       env: {
-        ...options.env,
+        ...env,
         UV_THREADPOOL_SIZE: options.env.UV_THREADPOOL_SIZE || '16',
       },
       inspector: (url) => options.inspector?.('agent-host', url),
@@ -492,7 +497,7 @@ export class Hosts {
       log: createLogger('terminal-host'),
       modulePath: bundle('terminal-host.cjs'),
       socketName: 'terminal-host',
-      env: options.env,
+      env,
       inspector: (url) => options.inspector?.('terminal-host', url),
       timings: options.timings,
       initMessage: (socketPath) => ({
@@ -541,7 +546,7 @@ export class Hosts {
       log: createLogger('device-host'),
       modulePath: bundle('device-host.cjs'),
       socketName: 'device-host',
-      env: options.env,
+      env,
       inspector: (url) => options.inspector?.('device-host', url),
       timings: options.timings,
       initMessage: (socketPath) => ({
@@ -577,7 +582,7 @@ export class Hosts {
     this.pluginHost = new PluginHost({
       modulePath: bundle('plugin-host.cjs'),
       wasmPath: bundle('quickjs.wasm'),
-      env: options.env,
+      env,
       inspector: (url) => options.inspector?.('plugin-host', url),
       timings: options.timings,
       ready: (socketPath) => this.agent.post({ type: 'host:plugin-port', socketPath }),
@@ -644,7 +649,7 @@ export class Hosts {
       log: remoteLog,
       modulePath: bundle('remote-host.cjs'),
       socketName: null,
-      env: options.env,
+      env,
       inspector: (url) => options.inspector?.('remote-host', url),
       timings: options.timings,
       initMessage: () => ({

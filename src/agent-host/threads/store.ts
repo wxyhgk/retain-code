@@ -96,6 +96,8 @@ export interface ThreadStoreOptions {
   log: LogFn
   /** How long closing waits for the worker to fold the WAL before stopping it. */
   closeTimeoutMs?: number
+  /** Starts the reader with the first session that is read, not at once; the writer reads till then. */
+  readerOnDemand?: boolean
 }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -227,6 +229,8 @@ export class ThreadStore {
   private searchRebuildDepth = 0
   /** Counts the reader's starts, so only the latest becomes the reader. */
   private readerStarts = 0
+  /** Whether the reader was asked for, which starting on demand puts off. */
+  private readerWanted = false
   private readonly restarts: Record<SlotKind, number[]> = { writer: [], reader: [] }
   private readonly inflight = new Set<Promise<unknown>>()
   /** Each session's writes in flight, which a read of the session waits for. */
@@ -241,6 +245,13 @@ export class ThreadStore {
   constructor(private readonly options: ThreadStoreOptions) {
     this.writer = this.spawn('writer')
     this.ready = this.writer.ready
+    if (!options.readerOnDemand) this.wantReader()
+  }
+
+  /** Starts the reader the first time it is of use. */
+  private wantReader(): void {
+    if (this.readerWanted) return
+    this.readerWanted = true
     void this.startReader()
   }
 
@@ -297,6 +308,7 @@ export class ThreadStore {
 
   /** Starts the reader once the writer has the file at this version, which it then opens. */
   private async startReader(): Promise<void> {
+    if (!this.readerWanted) return
     const start = ++this.readerStarts
     const writer = this.writer
     const status = await writer.ready
@@ -501,11 +513,13 @@ export class ThreadStore {
 
   /** A read of a session, by the reader after the session's writes in flight. */
   private read<T>(request: Request, sessionId: string): Promise<T> {
+    this.wantReader()
     return this.readAfter(request, this.writes.get(sessionId))
   }
 
   /** A read of every session, by the reader after all the writes in flight. */
   private readAll<T>(request: Request): Promise<T> {
+    this.wantReader()
     const writes = new Set<Promise<unknown>>()
     for (const pending of this.writes.values()) for (const write of pending) writes.add(write)
     return this.readAfter(request, writes)
@@ -606,6 +620,7 @@ export class ThreadStore {
 
   /** The whole thread; null when the session has none, or part of it does not parse. */
   load(sessionId: string): Promise<StoredThread | null> {
+    this.wantReader()
     return this.request({ op: 'load', sessionId })
   }
 

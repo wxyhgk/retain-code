@@ -96,6 +96,7 @@ export function runningReport(status: DaemonStatus, account: string): string {
   return `Kettu daemon ${status.version} ${state} (pid ${status.pid})
 ${rows([
   ['Data folder', status.dataPath],
+  ...(status.serves ? ([['Account server', status.serves]] as [string, string][]) : []),
   ['Private key', key],
   ['Agent host', host(status.hosts.agent)],
   ['Terminal host', host(status.hosts.terminal)],

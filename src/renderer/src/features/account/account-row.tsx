@@ -2,7 +2,6 @@ import { useEffect } from 'react'
 import { Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon, type AppShellProps } from '@renderer/components/affect/app-shell'
-import { InsecureMark } from '@renderer/features/sidebar/insecure-card'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -76,7 +75,6 @@ export function useAccountShell(): Pick<
 
 const USER_TOOLS = (
   <>
-    <InsecureMark />
     <PlanRing />
     <RemoteButton />
   </>

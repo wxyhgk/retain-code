@@ -9,11 +9,15 @@ import { startHostLog } from '@shared/log/process-log'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
 import type { PortDevice } from '@shared/remote/device'
 import { connectPort } from '@shared/socket-port'
+import { ownCompileCache } from '../daemon/compile-cache'
+import { trimIdleHeap } from '../daemon/idle-heap'
 import { startRemoteHost } from './start'
 import { listenTransports } from './stream-transport'
 
 startHostLog('remote-host')
 watchLoopStalls()
+ownCompileCache()
+trimIdleHeap()
 startHostInspector()
 
 function send(message: RemoteHostToMain): void {

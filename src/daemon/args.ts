@@ -33,6 +33,8 @@ export type Command =
   | { kind: 'version' }
   /** `debug`: this run opens the daemon's and its hosts' inspectors on 127.0.0.1. */
   | { kind: 'run'; debug: boolean }
+  /** `run` with the account service, the relay and the web client on one port, at `listen`. */
+  | { kind: 'serve'; listen?: string; debug: boolean }
   /** Restarts the service; `debug` makes the next run a debug run, `force` skips busy-work confirmation. */
   | { kind: 'restart'; debug: boolean; force: boolean }
   | { kind: 'status' }
@@ -186,6 +188,10 @@ Commands:
   proxy set <url>              Configure a custom proxy URL (supports --no-proxy and --mode)
   proxy clear                  Reset proxy mode to environment and clear any custom proxy URL
   proxy off                    Disable proxy (force direct connections, ignoring environment proxy)
+  serve [--listen <address:port>]
+                               Run the daemon with an account server and the web client in one
+                               program: open the address, make the account there, and this
+                               computer is in it, as is any other that signs in to the address
   service install              Run the daemon as a service that starts with the computer
   service uninstall            Stop the service and remove it
   update [--force|-y] [--beta|--channel <stable|beta>]
@@ -221,7 +227,7 @@ Commands:
   sync reset --yes             Reset the encrypted remote sync vault and increment generation
 
 Options:
-  --debug                      With run or restart: open the daemon's and its hosts' Node.js
+  --debug                      With run, serve or restart: open the daemon's and its hosts' Node.js
                                inspectors on 127.0.0.1 for that run only. They have no password,
                                so any program on this computer can run code in the daemon
   -y, --yes                    kettu pair: approve the device for this one-time code without asking;
@@ -236,6 +242,8 @@ Options:
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
   --server <url>               kettu login: your own account server; https://www.kettu.sh goes back
                                to Kettu's
+  --listen <address:port>      kettu serve: where to listen, such as 0.0.0.0:8799 for the whole
+                               network; 127.0.0.1:8799, this computer alone, without it
   --create                     kettu login: make the account on that server first
   -w, --watch                  kettu requests: stay open and approve incoming requests interactively
   --reverse                    kettu hosts pair: also let the remote host connect back here
@@ -318,6 +326,7 @@ const OPTIONS = {
   link: { type: 'boolean' },
   'no-qr': { type: 'boolean' },
   server: { type: 'string' },
+  listen: { type: 'string' },
   create: { type: 'boolean' },
   watch: { type: 'boolean', short: 'w' },
   reverse: { type: 'boolean' },
@@ -349,6 +358,7 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   channel: 'update',
   link: 'pair',
   server: 'login',
+  listen: 'serve',
   create: 'login',
   watch: 'requests',
   reverse: 'hosts-pair',
@@ -446,8 +456,16 @@ export function parseCommand(argv: readonly string[]): Command {
   }
   const debug = given.has('debug')
   if (command.kind === 'run') return { ...command, debug }
+  if (command.kind === 'serve') {
+    const listen = given.get('listen')?.value
+    return { ...command, debug, ...(listen !== undefined ? { listen } : {}) }
+  }
   if (command.kind === 'restart') return { ...command, debug, force: force || yes }
-  if (debug) return { kind: 'usage', message: "'--debug' is only for kettu run and kettu restart" }
+  if (debug)
+    return {
+      kind: 'usage',
+      message: "'--debug' is only for kettu run, kettu serve and kettu restart",
+    }
   if (command.kind === 'update') {
     const channelOpt = given.get('channel')?.value
     const beta = given.has('beta')
@@ -611,6 +629,8 @@ function parseWords(words: string[], yes: boolean): Command {
       return extra(0) ?? { kind: 'help' }
     case 'run':
       return extra(0) ?? { kind: 'run', debug: false }
+    case 'serve':
+      return extra(0) ?? { kind: 'serve', debug: false }
     case 'restart':
       return extra(0) ?? { kind: 'restart', debug: false, force: false }
     case 'status':

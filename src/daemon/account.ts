@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { AccountAttachParams, AccountAttachResult } from '@shared/remote/host-admin'
 import type { Account } from '../main/account'
 import type { IdentityCipher } from '../main/remote-identity'
-import { MIN_PASSWORD_CHARS } from '@shared/account-key'
+import { MIN_PASSWORD_CHARS, type AccountKeys } from '@shared/account-key'
 import { parsePasswordSignIn, signInWithPassword } from '@shared/account-password'
 import {
   AccountNetworkError,
@@ -290,9 +290,9 @@ export function createDaemonAccountAttacher(deps: {
   cipher: IdentityCipher
   account: Pick<Account, 'signedIn' | 'reload'> | null
   log: { info(message: string): void; warn(message: string): void }
-}): (params: AccountAttachParams) => Promise<AccountAttachResult> {
+}): (params: AccountAttachParams, keys?: AccountKeys) => Promise<AccountAttachResult> {
   let queue: Promise<unknown> = Promise.resolve()
-  return (params) => {
+  return (params, keys) => {
     const run = queue.then(async (): Promise<AccountAttachResult> => {
       if (!deps.account) {
         return { status: 'unsupported', accountId: null, clientId: null }
@@ -300,7 +300,8 @@ export function createDaemonAccountAttacher(deps: {
       const existing = await readAccount(deps.file, (text) => deps.log.warn(text)).catch(() => null)
       const current = deps.account.signedIn()
       const activeId = existing?.profile.id ?? current?.id ?? null
-      if (activeId !== null) {
+      // With keys it comes from the service this daemon runs, which looked at the sign-in before.
+      if (activeId !== null && !keys) {
         if (existing && !current) await deps.account.reload()
         if (activeId === params.account.id) {
           return { status: 'already_signed_in', accountId: activeId, clientId: null }
@@ -312,9 +313,12 @@ export function createDaemonAccountAttacher(deps: {
         profile: params.account,
         subscription: params.subscription,
         ...(await sealToken(params.refreshToken, deps.cipher)),
+        ...(keys ? { keys: await sealKeys(keys, deps.cipher) } : {}),
       })
       await deps.account.reload()
-      deps.log.info(`Attached Kettu account ${params.account.id} via paired device`)
+      deps.log.info(
+        `Attached Kettu account ${params.account.id} via ${keys ? 'its own server' : 'paired device'}`,
+      )
       return { status: 'attached', accountId: params.account.id, clientId: null }
     })
     queue = run.then(

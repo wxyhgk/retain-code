@@ -6,7 +6,6 @@ import {
   CancelCircleIcon,
   ComputerIcon,
   RefreshIcon,
-  Shield01Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -15,7 +14,7 @@ import { DEFAULT_SHORT_PAIRING_BASE, redeemShortPairingCode } from '@shared/remo
 import type { PairProgress } from '@shared/remote/pair'
 import { BrandIcon } from '@renderer/components/brand'
 import { SystemLogo } from '@renderer/components/system-logo'
-import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
+import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
 import { Field, FieldError, FieldLabel } from '@renderer/components/ui/field'
 import { Input } from '@renderer/components/ui/input'
@@ -532,8 +531,6 @@ export function PairingView({
         )}
 
         <RefreshCacheFooter onRefresh={onRefreshCache} />
-
-        <InsecureNote />
       </div>
     </main>
   )
@@ -925,18 +922,5 @@ function LinkPairingForm({
         )}
       </div>
     </form>
-  )
-}
-
-/** On a page opened over plain http, what that leaves open; nothing on https or localhost. */
-export function InsecureNote({ className }: { className?: string }) {
-  const { t } = useTranslation('web')
-  if (typeof window === 'undefined' || window.isSecureContext) return null
-  return (
-    <Alert variant="warning" className={className}>
-      <HugeiconsIcon icon={Shield01Icon} strokeWidth={1.9} aria-hidden />
-      <AlertTitle>{t('insecure.title')}</AlertTitle>
-      <AlertDescription>{t('insecure.body')}</AlertDescription>
-    </Alert>
   )
 }

@@ -26,6 +26,7 @@ import {
   type Me,
   type TokenSet,
 } from '@shared/account-api'
+import { sealForComputer } from '@shared/account-computer'
 import { signInWithPassword, type PasswordSignIn } from '@shared/account-password'
 import {
   decodeRelayBytes,
@@ -281,6 +282,12 @@ export class HostedAccount {
     try {
       const info = clientInfo({ kind: 'web', arch: 'unknown', ...this.options.client })
       const { tokens, keys } = await signInWithPassword(service, WEB_CLIENT, info, form)
+      const computer = (await service.passwordService().catch(() => null))?.computer
+      if (computer) {
+        await sealForComputer(keys, computer)
+          .then((sealed) => service.joinComputer(tokens.accessToken, sealed))
+          .catch((error: unknown) => console.error('This server did not join the account', error))
+      }
       await this.signedIn(tokens, encodeRelayBytes(keys.pairing))
     } catch (error) {
       this.signedOut = { reason: null, failure: signInFailure(error) }

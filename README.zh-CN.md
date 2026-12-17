@@ -91,6 +91,17 @@ _（在无头 NAS 或 Docker 主机上，可通过 `-e KETTU_WEB_REMOTE_ADMIN=1`
 curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example.com
 ```
 
+**单机一体运行**（网页、账号服务器和被控制的电脑在同一个程序、同一个端口里，不用另外搭中继；需要带有 `kettu serve` 的版本）：
+
+```sh
+kettu serve --listen 0.0.0.0:8799
+# 或在本仓库里构建成一个容器运行：
+docker build -t kettu-serve -f tools/daemon/serve.Dockerfile .
+docker run -d --name kettu --restart unless-stopped -p 8799:8799 -v kettu:/home/node -v ~/code:/workspace kettu-serve
+```
+
+启动后马上打开 `http://<地址>:8799` 创建账号：第一个账号控制这台电脑，之后服务器不再接受新账号。其他电脑运行 `kettu login --server http://<地址>:8799`，或在 **设置 › 账号 › 使用自己的服务器** 里登录即可加入。纯 http 只适合在可信的网络里使用；要从外网访问，请在前面加上 HTTPS。
+
 **自建账号服务器**（所有电脑和浏览器共用一个邮箱和密码，中继和网页版也在同一个地址上）：
 
 ```sh

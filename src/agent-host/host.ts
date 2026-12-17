@@ -2212,6 +2212,7 @@ export class AgentHost {
           contentDir,
           createWorker: options.threadWorker,
           log,
+          readerOnDemand: true,
         })
       : null
     this.artifacts = new ArtifactStore({

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -110,5 +111,67 @@ describe('the account service over HTTP', () => {
       body: 'grant_type=password',
     })
     expect(answer.status).toBe(415)
+  })
+
+  describe('with the computer it runs on', () => {
+    const DEVICE = randomUUID()
+    let joined: unknown[]
+    beforeEach(async () => {
+      joined = []
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+      server = accountServer({
+        accounts,
+        signer: await RelaySigner.load(folder),
+        relay: new URL('http://127.0.0.1:1'),
+        computer: {
+          key: 'its-key',
+          deviceId: DEVICE,
+          join: (_caller, sealed) => Promise.resolve(void joined.push(sealed)),
+        },
+        web: {} as never as WebClient,
+        trustProxy: false,
+        log: () => {},
+      })
+      base = `http://127.0.0.1:${await listen(server)}`
+    })
+
+    it('hands keys to it only for a signed-in client', async () => {
+      const { access_token } = await register()
+      const hand = (headers: Record<string, string>): Promise<Response> =>
+        fetch(`${base}/api/v1/computer`, { method: 'POST', body: '{"keys":"sealed"}', headers })
+      expect((await hand({})).status).toBe(401)
+      expect(joined).toEqual([])
+      expect((await hand({ authorization: `Bearer ${access_token}` })).status).toBe(200)
+      expect(joined).toEqual(['sealed'])
+    })
+
+    it("makes no account for another site's page", async () => {
+      const fields = { client_id: DESKTOP_CLIENT, email: 'a@example.com', password: KEY }
+      const refused = await post('/api/v1/accounts', fields, { origin: 'http://evil.example' })
+      expect(refused.status).toBe(403)
+      expect(accounts.signUp()).toBe('open')
+      // Its own page gets as far as the fields, which are not all here.
+      expect((await post('/api/v1/accounts', fields, { origin: base })).status).toBe(400)
+    })
+
+    it('stays signed in when the password changes, as no other client does', async () => {
+      const { access_token } = await register()
+      const caller = accounts.caller(access_token)!
+      const here = accounts.delegate(caller, { device_id: DEVICE })
+      const other = accounts.delegate(caller, { device_id: randomUUID() })
+      const changed = await post(
+        '/api/v1/me/password',
+        {
+          password: KEY,
+          new_password: 'n'.repeat(43),
+          account_key: await sealAccountKey(newAccountKey(), new Uint8Array(32), 'a@example.com'),
+        },
+        { authorization: `Bearer ${access_token}` },
+      )
+      expect(changed.status).toBe(200)
+      expect(accounts.alive(here.familyId)).toBe(true)
+      expect(accounts.alive(other.familyId)).toBe(false)
+    })
   })
 })

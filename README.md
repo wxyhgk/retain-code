@@ -91,6 +91,17 @@ _(On a headless NAS or Docker host, pass `-e KETTU_WEB_REMOTE_ADMIN=1` or run `k
 curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example.com
 ```
 
+**One program on your own machine** (the web page, the account server and the computer it controls on one port, with no relay to set up; needs a version with `kettu serve`):
+
+```sh
+kettu serve --listen 0.0.0.0:8799
+# or in a container, built from this repository:
+docker build -t kettu-serve -f tools/daemon/serve.Dockerfile .
+docker run -d --name kettu --restart unless-stopped -p 8799:8799 -v kettu:/home/node -v ~/code:/workspace kettu-serve
+```
+
+Open `http://<address>:8799` right away and make the account: the first one controls that computer, and after it the server takes no more. Other computers join with `kettu login --server http://<address>:8799` or **Settings › Account › Use your own server**. Over plain http, use it only on a network you trust; from outside, put HTTPS in front.
+
 **Self-hosted account server** (one email address and password for every computer and the browser, with the relay and the web client at the same address):
 
 ```sh

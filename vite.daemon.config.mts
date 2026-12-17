@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
+import { asciiChunks } from './tools/build/ascii-chunks'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { pageRuntime } from './tools/build/page-runtime'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
@@ -57,12 +58,12 @@ export default defineConfig({
       [protocolBridgeNotice(root)],
     ),
     pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
+    asciiChunks(),
   ],
   build: {
     ssr: true,
     outDir: source('out/daemon'),
     emptyOutDir: true,
-    minify: false,
     rolldownOptions: {
       input: {
         main: source('src/daemon/main.ts'),
@@ -80,6 +81,9 @@ export default defineConfig({
       external: [/^node:/, 'node-pty', /^node-datachannel(\/|$)/],
       output: {
         format: 'cjs',
+        // V8 keeps the source of what it runs in memory, so the bundles leave out comments and
+        // blanks. Names stay, for the stacks in logs and problem reports.
+        minify: { compress: false, mangle: false, codegen: { removeWhitespace: true } },
         entryFileNames: '[name].cjs',
         chunkFileNames: 'chunks/[name]-[hash].cjs',
       },

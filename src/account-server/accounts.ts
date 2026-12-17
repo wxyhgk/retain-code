@@ -56,6 +56,8 @@ export interface Caller {
   accountId: string
   familyId: string
   email: string
+  /** When the access token lapses. */
+  expiresAt: number
 }
 
 export type SignUp = 'first' | 'open' | 'closed'
@@ -245,10 +247,14 @@ export class Accounts {
     return row.sealed_key as string
   }
 
-  /** Changes the password, which takes the old one, and signs out every other client. */
+  /**
+   * Changes the password, which takes the old one, and signs out every other client but the
+   * computer at `keptDevice`, the one this service runs on.
+   */
   async changePassword(
     caller: Caller,
     input: { key: unknown; newKey: unknown; sealedKey: unknown },
+    keptDevice: string | null = null,
   ): Promise<void> {
     if (!isSignInKey(input.newKey) || !isSealedAccountKey(input.sealedKey)) {
       throw new Refused(400, 'invalid_request', 'Not a new password')
@@ -260,8 +266,11 @@ export class Accounts {
       .prepare('UPDATE accounts SET salt = ?, verifier = ?, sealed_key = ? WHERE id = ?')
       .run(salt, verifier, input.sealedKey, caller.accountId)
     this.db
-      .prepare('DELETE FROM families WHERE account_id = ? AND id <> ?')
-      .run(caller.accountId, caller.familyId)
+      .prepare(
+        `DELETE FROM families WHERE account_id = ? AND id <> ?
+           AND NOT (client_id = ? AND COALESCE(device_id = ?, 0))`,
+      )
+      .run(caller.accountId, caller.familyId, DAEMON_CLIENT, keptDevice)
   }
 
   private startFamily(accountId: string, clientId: string, client: ClientFields): Tokens {
@@ -370,7 +379,29 @@ export class Accounts {
       accountId: row.account_id as string,
       familyId: row.family_id as string,
       email: row.email as string,
+      expiresAt: row.expires_at as number,
     }
+  }
+
+  /** Whether the sign-in has not ended. */
+  alive(familyId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM families WHERE id = ?').get(familyId) !== undefined
+  }
+
+  /** The sign-in a refresh token belongs to, or null once it ended. */
+  signInOf(refreshToken: string): string | null {
+    return (this.token(refreshToken, 'refresh')?.family_id as string | undefined) ?? null
+  }
+
+  /** The first account made here, whose computer this one is when it is one. */
+  owner(): string | null {
+    const row = this.db.prepare('SELECT id FROM accounts ORDER BY created_at, rowid').get() as
+      Row | undefined
+    return (row?.id as string | undefined) ?? null
+  }
+
+  has(accountId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM accounts WHERE id = ?').get(accountId) !== undefined
   }
 
   /** Ends the sign-in a refresh token belongs to; an unknown one is no error (RFC 7009). */
