@@ -5,7 +5,7 @@ import { mkdir, realpath, rmdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { canonicalizePath, isAbsolutePath, pathKey } from './paths'
+import { canonicalizePath, isAbsolutePath, pathKey } from '../node/paths'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 

@@ -16,7 +16,7 @@ import { routeFolder, type InstallPlan } from './binary-install'
 import type { AdapterPlan, AgentDefinition } from './catalog'
 import { followsRegistry } from './registry'
 import { satisfiesNode, type NodeProbe } from './shell-env'
-import { compareVersions } from './versions'
+import { compareVersions } from '../node/versions'
 
 /** npm's configuration as `npm config get` printed it, by key; keys not set are left out. */
 export type NpmConfig = ReadonlyMap<string, string>

@@ -4,7 +4,7 @@
 import { join } from 'node:path'
 import { app, nativeImage } from 'electron'
 import type { BroughtSite } from '@shared/signins'
-import { createLogger, describeError } from '../../log'
+import { createLogger, describeError } from '../../../node/log'
 import { BroughtStore } from './brought'
 import { SignInWorkers } from './runner'
 import { SignIns } from './service'

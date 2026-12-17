@@ -19,7 +19,7 @@ import type {
   TurnUndoResult,
   TurnUndoRootSummary,
 } from '@shared/turn-undo'
-import { folderName, isAbsolutePath, pathKey } from './paths'
+import { folderName, isAbsolutePath, pathKey } from '../node/paths'
 
 const BINARY_PROBE_BYTES = 8_000
 const HUNK_CONTEXT_LINES = 3

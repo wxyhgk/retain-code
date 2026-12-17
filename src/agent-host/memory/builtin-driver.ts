@@ -17,7 +17,7 @@ import {
   BUILTIN_MEMORY_CAPABILITIES,
   type PluginMemoryStatusResult,
 } from '@shared/plugin-memory'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import { writeFileAtomic, type LogFn } from '../storage'
 import {
   matchesMemoryWords,

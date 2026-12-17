@@ -3,8 +3,8 @@
 
 import { join } from 'node:path'
 import { isSignInBrowserId, type BroughtSite } from '@shared/signins'
-import { JsonFileWriter, readJsonFile } from '../../json-file'
-import type { Logger } from '../../log'
+import { JsonFileWriter, readJsonFile } from '../../../node/json-file'
+import type { Logger } from '../../../node/log'
 import { siteOf } from './sites'
 
 /** The most sites kept; the one brought longest ago goes first. */

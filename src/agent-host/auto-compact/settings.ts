@@ -12,7 +12,7 @@ import {
 } from '../claude/user-settings'
 import { t } from '../i18n'
 import type { CodexRequest } from '../codex/rpc'
-import { versionAtLeast } from '../versions'
+import { versionAtLeast } from '../../node/versions'
 import {
   FILE_TARGETS,
   readDshThreshold,

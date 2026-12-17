@@ -2,8 +2,8 @@ import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
 import type { HostResetEvent } from '@shared/ipc'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { logEnvironment } from '@shared/log/process-log'
-import { createLogger, type Logger } from './log'
-import { RestartPolicy } from './restart-policy'
+import { createLogger, type Logger } from '../node/log'
+import { RestartPolicy } from '../node/restart-policy'
 
 export type UtilityHostState =
   | 'idle' // never started, or stopped cleanly after idle timeout

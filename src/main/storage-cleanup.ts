@@ -21,7 +21,7 @@ import {
   type StorageScanResult,
 } from '@shared/storage-cleanup'
 import type { AdminStorage } from './host-admin'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { RELEASE_HIGHLIGHT_CACHE_DIR } from './release-notes-highlight'
 import { updaterCacheDir as defaultUpdaterCacheDir } from './update-cache'

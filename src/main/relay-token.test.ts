@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
-import { CLOCK_JUMP_POLL_MS, CLOCK_JUMP_THRESHOLD_MS, watchClockJump } from './clock-jump'
+import { CLOCK_JUMP_POLL_MS, CLOCK_JUMP_THRESHOLD_MS, watchClockJump } from '../node/clock-jump'
 import {
   RELAY_TOKEN_RENEW_MS,
   RelayFeatures,

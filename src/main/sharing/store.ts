@@ -11,8 +11,8 @@ import {
   type ShareAccess,
   type SharingTarget,
 } from '@shared/sharing'
-import { JsonFileWriter, quarantineFile, readJsonFile } from '../json-file'
-import { createLogger } from '../log'
+import { JsonFileWriter, quarantineFile, readJsonFile } from '../../node/json-file'
+import { createLogger } from '../../node/log'
 
 const log = createLogger('sharing')
 

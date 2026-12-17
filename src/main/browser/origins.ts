@@ -10,8 +10,8 @@ import {
   type BrowserOriginRequest,
 } from '@shared/browser'
 import type { AllowedSites } from '@shared/ipc'
-import { JsonFileWriter, readJsonFile } from '../json-file'
-import { createLogger } from '../log'
+import { JsonFileWriter, readJsonFile } from '../../node/json-file'
+import { createLogger } from '../../node/log'
 import { isLocalAddress } from './policy'
 
 const log = createLogger('browser-origins')

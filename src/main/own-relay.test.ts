@@ -14,7 +14,7 @@ import {
   saveAccessKeys,
   setAccessKeyFor,
   type IdentityCipher,
-} from './remote-identity'
+} from '../node/remote-identity'
 import { SettingsStore } from './settings'
 import { parseSettingsFile } from './settings-schema'
 

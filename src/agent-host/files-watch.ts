@@ -7,7 +7,7 @@ import path from 'node:path'
 import type { FileList } from '@shared/files'
 import type { Platform } from '@shared/platform'
 import type { WatchFn } from './git/watch'
-import { pathKey } from './paths'
+import { pathKey } from '../node/paths'
 
 export interface FilesWatchesOptions {
   platform: Platform

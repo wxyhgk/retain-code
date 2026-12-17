@@ -41,9 +41,9 @@ import {
   writeAccountServer,
 } from '../main/account/server'
 import { accountFile, loadAccountDeviceId, readAccount } from '../main/account/store'
-import { readJsonFile } from '../main/json-file'
+import { readJsonFile } from '../node/json-file'
 import { parseSettingsFile } from '../main/settings-schema'
-import { nodeSystemReleaseForRun } from '../main/system-name'
+import { nodeSystemReleaseForRun } from '../node/system-name'
 import { accountLine, login, logout, passwordLogin } from './account'
 import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
 import {

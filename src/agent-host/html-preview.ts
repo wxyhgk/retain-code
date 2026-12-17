@@ -17,7 +17,7 @@ import {
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
 import { t } from './i18n'
-import { pathKey } from './paths'
+import { pathKey } from '../node/paths'
 
 export interface HtmlPreviewsDeps {
   platform: Platform

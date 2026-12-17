@@ -34,7 +34,7 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
-import { isAbsolutePath, pathKey } from './paths'
+import { isAbsolutePath, pathKey } from '../node/paths'
 
 const LINK_RENAME_FALLBACK: ReadonlySet<string> = new Set([
   'EXDEV',

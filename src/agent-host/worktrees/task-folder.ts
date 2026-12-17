@@ -17,7 +17,7 @@ import {
 import path from 'node:path'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { Platform } from '@shared/platform'
-import { folderName, isInside, pathKey, samePath } from '../paths'
+import { folderName, isInside, pathKey, samePath } from '../../node/paths'
 import { folderNameFor, insideRoot } from './names'
 
 export const TASK_FOLDER_CONCURRENCY = 4

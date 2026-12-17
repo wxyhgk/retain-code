@@ -1,7 +1,7 @@
 // Unit tests for POSIX `n` Node version-manager and global npm bin PATH discovery (#6038).
 
 import { describe, expect, it, vi } from 'vitest'
-import { findCommand } from './find-command'
+import { findCommand } from '../node/find-command'
 import { CLAUDE_CLI, findInstalledCli, packageCli, type CliFiles } from './installed-cli'
 import {
   discoverPosixToolchainPaths,

@@ -66,7 +66,7 @@ import type { ListEdit } from '@shared/settings'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import { modeOf, type DownloadedFile } from '../marketplace/community'
 import {
   branchHead,

@@ -11,7 +11,7 @@ import {
   portableProjectKeyForLabel,
 } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
-import { folderName, pathKey } from './paths'
+import { folderName, pathKey } from '../node/paths'
 
 const WINDOWS_PATH_RE = /^[A-Za-z]:[\\/]|^\\\\/
 const MAX_CANDIDATE_PARENT_DEPTH = 4

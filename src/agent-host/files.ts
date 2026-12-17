@@ -45,7 +45,7 @@ import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '
 import { canName } from './git/parse'
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
-import { isAbsolutePath, pathKey } from './paths'
+import { isAbsolutePath, pathKey } from '../node/paths'
 
 export interface FilesLimits {
   list: number

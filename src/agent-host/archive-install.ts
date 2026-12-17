@@ -37,7 +37,7 @@ import {
   removeTree,
   renameWithRetry,
 } from './adapter-install'
-import type { Env } from './find-command'
+import type { Env } from '../node/find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
 import { proxyFetch } from './proxy-fetch'

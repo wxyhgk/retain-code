@@ -112,11 +112,11 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
-import { readOsSystemProxy } from '../agent-host/proxy-resolve'
+import { readOsSystemProxy } from '../node/proxy-resolve'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-remote-dispatch'
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
-import { createLogger } from '../main/log'
+import { createLogger } from '../node/log'
 import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
 import type { MarketKeysPush } from '../main/market-keys'

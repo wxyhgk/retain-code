@@ -10,9 +10,9 @@ import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
-import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
+import { findCommand, findCommands, getEnv, needsShell, type Env } from '../node/find-command'
 import { t } from './i18n'
-import { compareVersions } from './versions'
+import { compareVersions } from '../node/versions'
 import {
   resolveZCodeDesktopCli,
   zcodeBundledCliFromDesktopBinary,

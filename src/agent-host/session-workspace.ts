@@ -2,7 +2,7 @@
 // first-turn multi-directory workspace context for agents.
 
 import type { Platform } from '@shared/platform'
-import { folderName, isInside, pathKey, samePath } from './paths'
+import { folderName, isInside, pathKey, samePath } from '../node/paths'
 import type { SessionRecord } from './storage'
 
 /** Resolved directories for one session: primary cwd, all authorized folders, and roots outside cwd. */

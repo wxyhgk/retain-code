@@ -30,7 +30,7 @@ import {
   resolveSshConfigAlias,
   type Resolve,
   type ResolvedSshConfig,
-} from '../../main/ssh-config'
+} from '../../node/ssh-config'
 import {
   buildEffectiveKnownHostsFiles,
   defaultUserKnownHostsFiles,
@@ -41,8 +41,8 @@ import {
   parseKnownHostsText,
   shortenHomePath,
   sshKnownHostsFile,
-} from '../../main/ssh-known-hosts'
-import { writeFileAtomic } from '../../main/json-file'
+} from '../../node/ssh-known-hosts'
+import { writeFileAtomic } from '../../node/json-file'
 import { CLOSE_GRACE_MS } from '../../remote-host/limits'
 import {
   lastLines,
@@ -51,7 +51,7 @@ import {
   SYSTEM_SSH,
   type SshProgram,
 } from '../../remote-host/ssh'
-import { quotePosix } from '../quote'
+import { quotePosix } from '../../node/quote'
 import {
   appendBounded,
   classifyAuthFailureReason,

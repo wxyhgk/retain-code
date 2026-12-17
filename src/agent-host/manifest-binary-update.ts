@@ -14,11 +14,11 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { Platform } from '@shared/platform'
 import { renameWithRetry } from './adapter-install'
 import { extractSingleTarGzEntry, type ArchiveExtractLimits } from './archive-install'
-import { getEnv, type Env } from './find-command'
+import { getEnv, type Env } from '../node/find-command'
 import { t } from './i18n'
 import { proxyFetch, type Fetch } from './proxy-fetch'
 import { readLimited } from './registry'
-import { normalizeVersion } from './versions'
+import { normalizeVersion } from '../node/versions'
 
 const MIB = 1024 * 1024
 /** How many bytes a download grows between two progress lines. */

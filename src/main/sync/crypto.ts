@@ -17,8 +17,8 @@ import {
   type EncryptedSyncBlob,
   type SyncKeyHandoffEnvelope,
 } from '@shared/config-sync'
-import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
-import type { IdentityCipher } from '../remote-identity'
+import { quarantineFile, readJsonFile, writeFileAtomic } from '../../node/json-file'
+import type { IdentityCipher } from '../../node/remote-identity'
 
 export const SYNC_MASTER_KEY_BYTES = 32
 export const SYNC_IV_BYTES = 12

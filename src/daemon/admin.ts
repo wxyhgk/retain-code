@@ -21,7 +21,7 @@ import {
 } from '../main/host-admin'
 import { t } from '../main/i18n'
 import type { SettingsStore } from '../main/settings'
-import { nodeSystemNameForRun } from '../main/system-name'
+import { nodeSystemNameForRun } from '../node/system-name'
 import {
   readPluginThemes,
   readThemeFolder,

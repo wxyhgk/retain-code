@@ -16,8 +16,8 @@ import type { Locale } from '@shared/locale'
 import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import type { ReportSubmitFailure } from '@shared/report'
 import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
-import type { Logger } from '../log'
-import type { IdentityCipher } from '../remote-identity'
+import type { Logger } from '../../node/log'
+import type { IdentityCipher } from '../../node/remote-identity'
 import { listenLoopback, type Loopback } from './loopback'
 import {
   AccountNetworkError,

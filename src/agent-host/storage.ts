@@ -79,7 +79,7 @@ import {
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
 import { RESTART_RESUME_LOOP_MAX } from './restart-resume'
-import { isVersion } from './versions'
+import { isVersion } from '../node/versions'
 
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
 

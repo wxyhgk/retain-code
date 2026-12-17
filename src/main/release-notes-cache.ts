@@ -5,8 +5,8 @@ import {
   releaseUrl,
   type ReleaseNotes,
 } from '@shared/updates'
-import { readJsonFile, writeFileAtomic } from './json-file'
-import { createLogger, describeError, type Logger } from './log'
+import { readJsonFile, writeFileAtomic } from '../node/json-file'
+import { createLogger, describeError, type Logger } from '../node/log'
 
 export const RELEASE_NOTES_CACHE_FILE = 'release-notes-cache.json'
 export const RELEASE_NOTES_CACHE_LIMIT = 40

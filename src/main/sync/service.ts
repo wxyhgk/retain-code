@@ -47,8 +47,8 @@ import type {
   RemoteSyncPeerNotificationWire,
 } from '@shared/host-control'
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
-import { readJsonFile, writeFileAtomic } from '../json-file'
-import type { IdentityCipher } from '../remote-identity'
+import { readJsonFile, writeFileAtomic } from '../../node/json-file'
+import type { IdentityCipher } from '../../node/remote-identity'
 import { KettuCloudSyncBackend } from './cloud-backend'
 import {
   encodeRecoveryCode,

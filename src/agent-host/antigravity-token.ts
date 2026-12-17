@@ -10,8 +10,8 @@ import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'nod
 import path from 'node:path'
 import type { AgyFolderProbe } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
-import type { Env } from './find-command'
-import { versionAtLeast } from './versions'
+import type { Env } from '../node/find-command'
+import { versionAtLeast } from '../node/versions'
 
 /** Environment variable that forces `agy` (>= 1.5.16) to store OAuth tokens in a local file. */
 export const AGY_FILE_TOKEN_ENV = 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'

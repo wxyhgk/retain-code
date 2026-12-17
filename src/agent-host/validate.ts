@@ -271,7 +271,7 @@ import { t } from './i18n'
 import { bundleToken } from './marketplace/bundles'
 import { TASK_ID } from './workflow/model'
 import { isCompletablePath } from './path-completion'
-import { isAbsolutePath } from './paths'
+import { isAbsolutePath } from '../node/paths'
 import {
   PLUGIN_ID,
   PLUGIN_ITEM_NAME,

@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { isMap, parseDocument } from 'yaml'
 import type { AgentAccount } from '@shared/agent-host'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { t } from '../i18n'
 import { uniqueAtomicTempPath, withSettingsFileLock } from '../settings-file'
 

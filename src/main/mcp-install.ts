@@ -1,5 +1,5 @@
 import type { McpInstallEntry } from '@shared/mcp-discovery'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 import type { MarketKeys } from './market-keys'
 import { mergeSettings, validateSettingsPatch } from './settings-schema'
 import type { SettingsStore } from './settings'

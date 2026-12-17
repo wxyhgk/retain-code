@@ -8,10 +8,10 @@ import path from 'node:path'
 import type { AgentInstallMethod, ProgramMethod } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
-import { findCommand, getEnv, type Env } from './find-command'
+import { findCommand, getEnv, type Env } from '../node/find-command'
 import type { ManifestBinarySpec } from './manifest-binary-update'
-import { formatCommand, quotePowerShell } from './quote'
-import { isVersion } from './versions'
+import { formatCommand, quotePowerShell } from '../node/quote'
+import { isVersion } from '../node/versions'
 
 /** One platform's release archive, as the ACP Registry lists it. */
 export interface ArchiveEntry {

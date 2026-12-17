@@ -24,7 +24,7 @@ import {
   type SignInClient,
 } from '../connection'
 import type { HostedContext } from '../driver'
-import { deleteEnv, getEnv, type Env } from '../find-command'
+import { deleteEnv, getEnv, type Env } from '../../node/find-command'
 import { t } from '../i18n'
 import {
   formatZCodeError,

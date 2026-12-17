@@ -4,7 +4,7 @@
 import { BrowserWindow, type Session, type WebContents } from 'electron'
 import { limitBroadcasts } from '../events'
 import { t } from '../i18n'
-import { createLogger } from '../log'
+import { createLogger } from '../../node/log'
 
 const log = createLogger('artifacts')
 

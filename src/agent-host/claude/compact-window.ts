@@ -3,7 +3,7 @@
 // setting, and never wider than the model's own window.
 
 import { canonicalClaudeModel } from '@shared/agents'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 
 const ENV = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
 const MAX_CONTEXT_ENV = 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'

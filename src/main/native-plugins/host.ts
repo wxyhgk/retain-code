@@ -39,8 +39,8 @@ import {
 } from '@shared/plugin-stream-bus'
 import { REMOTE_DESKTOP_IPC_PROTOCOL_VERSION } from '@shared/remote-desktop'
 import { ISLAND_PROTOCOL, MAX_LINE_BYTES } from '../island/protocol'
-import { readJsonFile, quarantineFile, writeFileAtomic } from '../json-file'
-import type { Logger } from '../log'
+import { readJsonFile, quarantineFile, writeFileAtomic } from '../../node/json-file'
+import type { Logger } from '../../node/log'
 import { DOWNLOADS_URL } from '../update-sources'
 import { materializeRemoteDesktopHelperApp } from './helper-app'
 import {

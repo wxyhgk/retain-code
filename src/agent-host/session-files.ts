@@ -6,7 +6,7 @@ import path from 'node:path'
 import type { FileContent } from '@shared/files'
 import type { Platform } from '@shared/platform'
 import { isHostError } from './errors'
-import { isAbsolutePath, isInside } from './paths'
+import { isAbsolutePath, isInside } from '../node/paths'
 
 export interface SessionFilesDeps {
   platform: Platform

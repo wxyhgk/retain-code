@@ -9,7 +9,7 @@
 import { lstat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 
 /** Environment variable that overrides Codebuddy Code's local credential file path. */
 export const CODEBUDDY_AUTH_FILE_ENV = 'CODEBUDDY_AUTH_FILE_PATH'

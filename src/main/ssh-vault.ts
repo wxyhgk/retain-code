@@ -39,8 +39,8 @@ import {
   type SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
-import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
-import type { Logger } from './log'
+import { quarantineFile, readJsonFile, writeFileAtomic } from '../node/json-file'
+import type { Logger } from '../node/log'
 import {
   defaultSshConfigFile,
   listSshConfigEntries,
@@ -49,18 +49,18 @@ import {
   RESOLVE_CONCURRENCY,
   systemResolve,
   type Resolve,
-} from './ssh-config'
+} from '../node/ssh-config'
 import {
   formatKnownHostsHostPattern,
   sshKnownHostsFile,
   upsertKettuKnownHost,
-} from './ssh-known-hosts'
+} from '../node/ssh-known-hosts'
 import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
 import {
   deriveSshKeyFingerprint,
   parseSshPublicKeyFilter,
   type SshSecretsStore,
-} from './ssh-secrets'
+} from '../node/ssh-secrets'
 
 const VERSION = 1
 const MAX_NOTE_CHARS = 240

@@ -22,7 +22,7 @@ import type { AgentId } from '@shared/thread'
 import type { AgentInit, McpServer } from '../connection'
 import { serverPath, type ServerCommand } from '../mcp-router/router'
 import type { Access } from './connections'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import { isBridgeSpec } from './mcp-terminal-files'
 
 /** The values of each server's inputs, by server id and input name. */

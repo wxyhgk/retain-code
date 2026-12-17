@@ -312,7 +312,7 @@ import {
   isExecutableFile,
   needsShell,
   type Env,
-} from './find-command'
+} from '../node/find-command'
 import {
   fetchManifest,
   inNpmRange,
@@ -369,13 +369,18 @@ import {
 import { OpenCodeFolders } from './opencode/folders'
 import type { OpenCodeSessions } from './model-requests/opencode'
 import { readProviderUsage, type ProviderUsage } from './opencode/provider-usage'
-import { pathKey, samePath } from './paths'
+import { pathKey, samePath } from '../node/paths'
 import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { watchSettings } from './prepared'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
 import { shellKindForPath } from '@shared/windows-shell'
-import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
+import {
+  formatCommand,
+  formatCommandForShell,
+  type CommandLine,
+  type ShellKind,
+} from '../node/quote'
 import {
   fetchRegistry,
   followsRegistry,
@@ -404,7 +409,7 @@ import type {
 } from './storage'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
 import { neutralCodexCwd } from './codex/neutral-cwd'
-import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
+import { compareVersions, normalizeVersion, versionAtLeast } from '../node/versions'
 
 /** The process a process driver speaks over. */
 export interface LaunchedAgent extends AgentRun {

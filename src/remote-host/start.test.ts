@@ -32,7 +32,7 @@ vi.mock('./peers', () => ({
   loadPeers: async () => null,
 }))
 
-vi.mock('./relay-net', () => ({
+vi.mock('../node/relay-net', () => ({
   jsonOf: (text: string) => JSON.parse(text) as unknown,
   openRelaySocket: (url: string, pin?: string) => {
     if (!mockState.relays) throw new Error('FakeRelays not initialized')

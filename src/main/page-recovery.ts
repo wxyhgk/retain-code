@@ -4,9 +4,9 @@
 
 import { app, BrowserWindow, dialog } from 'electron'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { loadRenderer } from './renderer'
-import { RestartPolicy, type RestartPolicyOptions } from './restart-policy'
+import { RestartPolicy, type RestartPolicyOptions } from '../node/restart-policy'
 
 const log = createLogger('window')
 

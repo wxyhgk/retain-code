@@ -6,7 +6,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AccountAttachParams, AccountAttachResult } from '@shared/remote/host-admin'
 import type { Account } from '../main/account'
-import type { IdentityCipher } from '../main/remote-identity'
+import type { IdentityCipher } from '../node/remote-identity'
 import { MIN_PASSWORD_CHARS, type AccountKeys } from '@shared/account-key'
 import { parsePasswordSignIn, signInWithPassword } from '@shared/account-password'
 import {

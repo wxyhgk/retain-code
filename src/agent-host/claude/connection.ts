@@ -46,7 +46,7 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import {
@@ -62,7 +62,7 @@ import {
 import { SERVICE_NAME } from '../service-name'
 import { GATEWAY_TOOL } from '../tool-gateway'
 import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
-import { versionAtLeast } from '../versions'
+import { versionAtLeast } from '../../node/versions'
 import {
   compactWindows,
   contextWindow,

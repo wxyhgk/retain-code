@@ -6,7 +6,7 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption, PermissionOption } from '@shared/thread'
 import { t } from '../i18n'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 
 export const AGY_PLAN_VERSION = '1.5.9'
 export const MODE_OPTION = 'mode'

@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 import { MarketKeys, MarketKeysError, marketKeysFile, type MarketKeysPush } from './market-keys'
-import type { IdentityCipher } from './remote-identity'
+import type { IdentityCipher } from '../node/remote-identity'
 
 const TOKEN = 'ghp_0123456789abcdefSECRET'
 

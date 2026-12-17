@@ -15,7 +15,7 @@ import type { Platform } from '@shared/platform'
 import { PLUGIN_DOWNLOAD_TIMEOUT_MS } from '@shared/plugin-host'
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
 import { domainCovers } from '@shared/plugins'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { t } from '../i18n'
 import {
   createProxyAgent,
@@ -24,7 +24,7 @@ import {
   resolveProxyForUrl,
   type ResolvedProxy,
   type SystemProxyResolver,
-} from '../proxy-resolve'
+} from '../../node/proxy-resolve'
 import { grantedDomains, type PluginApiCall } from './call'
 import { PLUGIN_FILE_MAX_BYTES, type PluginFiles } from './files'
 

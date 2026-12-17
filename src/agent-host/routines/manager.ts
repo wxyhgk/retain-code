@@ -47,7 +47,7 @@ import {
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { currentLocale, t } from '../i18n'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'

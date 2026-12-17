@@ -17,7 +17,7 @@ import {
   windowsTerminalSettingsPaths,
   type WindowsTerminalDefaultProfile,
 } from '@shared/windows-shell'
-import { deleteEnv, getEnv, pathEntries, type Env } from './find-command'
+import { deleteEnv, getEnv, pathEntries, type Env } from '../node/find-command'
 
 /** Injectable filesystem interface so Windows Git Bash resolution can be tested on any OS. */
 export interface WindowsGitBashFs {

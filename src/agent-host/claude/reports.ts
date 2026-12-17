@@ -4,7 +4,7 @@
 import { isAbsolute, relative, sep } from 'node:path'
 import type { AgentAccount, ContextBreakdown, ContextList, PlanLimit } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import { t } from '../i18n'
 import { WINDOW_LABELS } from '../session-updates'
 import { isObject } from '../settings-file'

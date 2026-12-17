@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import { artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
 import type { Platform } from '@shared/platform'
 import { readBytes } from '../../files'
-import { pathKey } from '../../paths'
+import { pathKey } from '../../../node/paths'
 import { CapabilityError, type CapabilityHandler } from './dispatcher'
 
 const realpath = promisify(realpathCallback.native)

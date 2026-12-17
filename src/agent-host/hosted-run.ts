@@ -6,7 +6,7 @@ import type { Platform } from '@shared/platform'
 import { spawnAgent, type AgentRun, type ExitInfo, type SpawnedAgent } from './agent-process'
 import type { AgentConnection } from './connection'
 import type { HostedSpawn } from './driver'
-import { needsShell } from './find-command'
+import { needsShell } from '../node/find-command'
 import { t } from './i18n'
 import type { ToolOptions } from './process-tree'
 

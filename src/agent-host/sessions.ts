@@ -590,7 +590,7 @@ import {
   normalizeLocalPath,
   pathKey,
   samePath,
-} from './paths'
+} from '../node/paths'
 import {
   sameProjectConfigSkipped,
   sortProjectConfigConsents,

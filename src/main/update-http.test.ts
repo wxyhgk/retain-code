@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CancellationToken } from 'electron-updater'
 import { GenericDifferentialDownloader } from 'electron-updater/out/differentialDownloader/GenericDifferentialDownloader'
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 import {
   guardUpdaterHttpExecutor,
   type GuardableUpdater,

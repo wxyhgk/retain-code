@@ -5,7 +5,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { artifactFileType } from '@shared/artifact-files'
 import { CLOUDFLARE_ACCOUNT_ID, type CloudflareAccountChoice } from '@shared/sharing'
-import { createLogger } from '../log'
+import { createLogger } from '../../node/log'
 import { headersFile } from './page'
 import { SharingError, type PageFile, type Published, type SharingProvider } from './provider'
 

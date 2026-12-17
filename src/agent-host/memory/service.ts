@@ -46,7 +46,7 @@ import {
   type PluginMemoryBackendInfo,
   type PluginMemoryCapabilities,
 } from '@shared/plugin-memory'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import { resolvePortableProjectKey } from '../portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
 import type { InstalledMemoryBackend } from '../plugins/service'

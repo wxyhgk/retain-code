@@ -9,7 +9,7 @@ import { writeReport } from '@shared/log/report-bundle'
 import type { ReportBuildResult, ReportRequest, ReportSubmitResult } from '@shared/report'
 import type { SettingsFile } from '@shared/settings'
 import type { HostName, HostStatus } from './control'
-import { nodeSystemNameForRun } from '../main/system-name'
+import { nodeSystemNameForRun } from '../node/system-name'
 import type { Hosts } from './hosts'
 import type { DaemonSignIn } from './sign-in'
 

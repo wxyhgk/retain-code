@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import type { ForkPoint } from '../connection'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 
 // The first version of each agent seen to honour it: the fake agent and agy 1.5.28+.
 const FORK_POINT_SINCE: ReadonlyMap<string, string> = new Map([

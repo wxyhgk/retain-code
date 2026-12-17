@@ -15,7 +15,7 @@ import {
   type TrayWidgetItem,
 } from '@shared/tray'
 import { limitBroadcasts, sendCommand } from './events'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { loadRenderer, rendererPage } from './renderer'
 import { LimitReads } from './tray-limit-reads'
 import { markPanel, showMainWindow } from './window'

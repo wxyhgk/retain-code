@@ -15,7 +15,7 @@ import type { DirectAddress } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
 import installScript from '../../tools/daemon/install.sh?raw'
 import uninstallScript from '../../tools/daemon/uninstall.sh?raw'
-import { quotePosix } from '../agent-host/quote'
+import { quotePosix } from '../node/quote'
 import { downloadVerifiedPackage } from '../daemon/package-download'
 import { signedChecksums, type SignedRequests } from '../daemon/signed-release'
 import {

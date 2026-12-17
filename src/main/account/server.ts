@@ -7,7 +7,7 @@ import { isIP } from 'node:net'
 import { join } from 'node:path'
 import { isLocalHost } from '@shared/remote/address'
 import { RELAY_URL_ENV } from '@shared/remote/relay'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile, writeFileAtomic } from '../../node/json-file'
 import { ACCOUNT_URL, ACCOUNT_URL_ENV } from './service'
 
 const VERSION = 1

@@ -10,7 +10,7 @@ import type { SuggestedFolder } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { GIT_TIMEOUT_MS, type Exec } from './git/exec'
 import { mapLimit } from './map-limit'
-import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey } from './paths'
+import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey } from '../node/paths'
 
 export const MAX_DISCOVERED_REPOSITORIES = 64
 export const MAX_IGNORED_REPOSITORIES = 200

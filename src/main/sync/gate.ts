@@ -7,7 +7,7 @@ import {
   type PendingExecutableApproval,
   type PendingExecutableKind,
 } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile, writeFileAtomic } from '../../node/json-file'
 import { computeSyncChecksum } from './merge'
 import type { PortableMcpItem, PortablePluginItem, PortableWorkflowItem } from './provider'
 

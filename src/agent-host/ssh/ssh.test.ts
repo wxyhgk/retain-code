@@ -13,7 +13,7 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import type { SshExecEntry } from '@shared/thread'
-import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
+import { formatHostKeyFingerprint } from '../../node/ssh-secrets'
 import {
   probeManagedSshServer,
   probeManagedSshServers,

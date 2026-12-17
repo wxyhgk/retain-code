@@ -12,8 +12,8 @@ import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { isRetiredHarness } from '@shared/agents'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
-import { JsonFileWriter, quarantineFile, readJsonFile } from './json-file'
-import { createLogger } from './log'
+import { JsonFileWriter, quarantineFile, readJsonFile } from '../node/json-file'
+import { createLogger } from '../node/log'
 import {
   changedSections,
   mergeSettings,

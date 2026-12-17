@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { CommitDetails, FileDiff, LogCommit } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { LocalizedError } from '../localized-error'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import {
   changedPathspecs,

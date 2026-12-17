@@ -27,7 +27,7 @@ import {
 } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
-import { normalizeLocalPath } from '../paths'
+import { normalizeLocalPath } from '../../node/paths'
 import { parseAutoReview } from './agy-auto-review'
 import {
   appendContent,

@@ -36,7 +36,7 @@ import type { AppStateStore } from './app-state'
 import { loadAutoUpdater } from './auto-updater'
 import { broadcast } from './events'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { sessionProxy } from './proxy'
 import type { QuitRequestOptions, UpdateRestartPrepareResult } from './quit'
 import { RELEASE_HIGHLIGHT_CACHE_DIR, ReleaseNotesHighlightLoader } from './release-notes-highlight'
@@ -51,7 +51,7 @@ import {
   type CachedReleaseNotesEntry,
 } from './release-notes-cache'
 import type { SettingsSection } from './settings-schema'
-import { readBody } from './read-body'
+import { readBody } from '../node/read-body'
 import { cleanupStaleUpdateCache, updaterCacheDir } from './update-cache'
 import {
   clearUpdateHandoff,

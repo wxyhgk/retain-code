@@ -37,7 +37,7 @@ import type { Attachment } from '@shared/thread'
 import type { PromptBlock } from './connection'
 import { HostError, invalidParams, notFound } from './errors'
 import { t } from './i18n'
-import { canonicalizePath, folderName, isAbsolutePath } from './paths'
+import { canonicalizePath, folderName, isAbsolutePath } from '../node/paths'
 import { JsonFile, notifyStorageWrite, type LogFn } from './storage'
 import type { StoredBlob } from './threads/model'
 

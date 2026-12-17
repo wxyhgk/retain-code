@@ -10,7 +10,7 @@ import type { RequestOptions } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import type { AppUpdater, CancellationToken } from 'electron-updater'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 import {
   buildRangeHeaders,
   DEFAULT_PART_TTL_MS,

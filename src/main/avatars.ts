@@ -1,8 +1,8 @@
 // 拉取 PR 作者、提交作者及 Kettu 账号头像。由于渲染进程 CSP 禁止加载远程图片，
 // 主进程仅从白名单头像主机拉取图片并以 data: URL 返回给渲染进程。
 
-import { createLogger, describeError } from './log'
-import { readBody } from './read-body'
+import { createLogger, describeError } from '../node/log'
+import { readBody } from '../node/read-body'
 
 const log = createLogger('avatars')
 

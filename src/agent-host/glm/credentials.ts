@@ -5,7 +5,7 @@
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import {
   isObject,
   readSettings,

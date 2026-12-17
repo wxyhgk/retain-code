@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, posix } from 'node:path'
 import { app } from 'electron'
 import type { LoginItemStatus } from '@shared/ipc'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('login-item')
 

@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
-import { needsShell, type Env } from './find-command'
+import { needsShell, type Env } from '../node/find-command'
 
 const LOGIN_START_TIMEOUT_MS = 30_000
 const LOGIN_FINISH_TIMEOUT_MS = 60_000

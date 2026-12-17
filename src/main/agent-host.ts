@@ -100,7 +100,7 @@ import { GrantRequests } from './grant-requests'
 import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import { updaterUserAgent } from './update-sources'
 import {

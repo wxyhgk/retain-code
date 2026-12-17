@@ -222,7 +222,7 @@ import {
   WorkflowTools,
   type WorkflowToolsDeps,
 } from '../workflow/tools'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import type { Platform } from '@shared/platform'
 import {
   isReportToolName,

@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
-import type { Env } from '../agent-host/find-command'
+import type { Env } from '../node/find-command'
 
 const DEFAULT_ADB_PORT = 5037
 const PORT_PROBE_TIMEOUT_MS = 250

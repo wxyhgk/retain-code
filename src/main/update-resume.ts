@@ -6,8 +6,8 @@ import {
   type UpdateResumeFile,
   type UpdateResumeSession,
 } from '@shared/update-resume'
-import { writeFileAtomic } from './json-file'
-import { createLogger } from './log'
+import { writeFileAtomic } from '../node/json-file'
+import { createLogger } from '../node/log'
 
 const log = createLogger('update-resume')
 

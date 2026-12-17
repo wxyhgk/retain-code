@@ -87,7 +87,7 @@ import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
-import { isAbsolutePath, isInside, samePath } from '../paths'
+import { isAbsolutePath, isInside, samePath } from '../../node/paths'
 import { writeFileAtomic, type LogFn } from '../storage'
 
 /** Bot ID validation pattern preventing path traversal. */

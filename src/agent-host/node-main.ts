@@ -9,7 +9,7 @@ import { identifyPort } from '@shared/remote/device'
 import type { AgentToPluginHost } from '@shared/plugin-host'
 import { connectPort, listenPorts } from '@shared/socket-port'
 import { ownCompileCache } from '../daemon/compile-cache'
-import { trimIdleHeap } from '../daemon/idle-heap'
+import { trimIdleHeap } from '../node/idle-heap'
 import { startAgentHost } from './start'
 
 startHostLog('agent-host')

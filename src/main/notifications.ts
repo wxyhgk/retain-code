@@ -18,7 +18,7 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { sendCommand, sendEvent } from './events'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { notificationSoundPlayer } from './notification-sound'
 import { appFocused, currentWindow } from './window'
 

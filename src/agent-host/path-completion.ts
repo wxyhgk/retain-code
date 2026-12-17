@@ -8,10 +8,10 @@ import path from 'node:path'
 import { folderNameErrorMessage, validateFolderName } from '@shared/folder-name'
 import type { Platform } from '@shared/platform'
 import type { PathCompletion } from '@shared/remote/host-admin'
-import { isExecutableFile } from '../main/executable'
+import { isExecutableFile } from '../node/executable'
 import { HostError, invalidParams, notFound } from './errors'
 import { t } from './i18n'
-import { isAbsolutePath } from './paths'
+import { isAbsolutePath } from '../node/paths'
 
 /** The most entries one completion lists. */
 export const MAX_COMPLETIONS = 200

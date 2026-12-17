@@ -14,7 +14,7 @@ import {
   type SyncConflictCopy,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile, writeFileAtomic } from '../../node/json-file'
 
 const BACKUP_FILE_MODE = 0o600
 const BACKUP_INDEX_VERSION = 1

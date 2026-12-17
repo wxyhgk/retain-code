@@ -3,7 +3,7 @@
 // still has it after `/compact` and after its process starts again and resumes the session, so
 // load and resume pass nothing (1.5.9 measured).
 
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 
 export const SYSTEM_PROMPT_VERSION = '1.5.9'
 

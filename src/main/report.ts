@@ -27,7 +27,7 @@ import type { ReportRecording } from '@shared/ipc'
 import type { DeviceReport } from '@shared/remote/host-admin'
 import type { ReportUpload } from './account/service'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('report')
 

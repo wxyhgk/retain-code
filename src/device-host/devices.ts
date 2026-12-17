@@ -3,7 +3,7 @@
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { Env } from '../agent-host/find-command'
+import type { Env } from '../node/find-command'
 import { t } from '@shared/hosts-text'
 import {
   SurfaceControls,

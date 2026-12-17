@@ -13,7 +13,7 @@ import {
   newRelayKey,
   type IdentityCipher,
   type RemoteIdentity,
-} from '../main/remote-identity'
+} from '../node/remote-identity'
 import { deviceKeyPath, keyPath } from './paths'
 
 const PRIVATE_FOLDER = 0o700

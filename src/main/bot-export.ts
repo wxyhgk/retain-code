@@ -8,7 +8,7 @@ import { BOT_EXPORT_MAX_BYTES } from '@shared/bots'
 import { safeName } from '@shared/file-name'
 import type { Platform } from '@shared/platform'
 import { BOT_ID_RE } from '../agent-host/bots/storage'
-import { isAbsolutePath, isInside } from '../agent-host/paths'
+import { isAbsolutePath, isInside } from '../node/paths'
 import { t } from './i18n'
 
 const MAX_NAME_CHARS = 1000

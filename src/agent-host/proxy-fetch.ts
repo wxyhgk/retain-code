@@ -10,7 +10,7 @@ import type { LookupFunction } from 'node:net'
 import { pipeline, Readable, type Transform } from 'node:stream'
 import zlib from 'node:zlib'
 import type { Platform } from '@shared/platform'
-import { getEnv, type Env } from './find-command'
+import { getEnv, type Env } from '../node/find-command'
 import {
   createProxyAgent,
   isLoopbackHost,
@@ -18,7 +18,7 @@ import {
   resolveProxyForUrl,
   type ResolvedProxy,
   type SystemProxyResolver,
-} from './proxy-resolve'
+} from '../node/proxy-resolve'
 
 export type Fetch = typeof fetch
 

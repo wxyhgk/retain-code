@@ -10,9 +10,9 @@ import type {
   SshCredentialSecret,
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
-import { parseResolvedConfig, systemResolve, type Resolve } from '../ssh-config'
+import { parseResolvedConfig, systemResolve, type Resolve } from '../../node/ssh-config'
 import { inspectLocalSshKeyFile, resolveLocalSshKeyPath } from '../ssh-key-file'
-import { deriveSshKeyFingerprint } from '../ssh-secrets'
+import { deriveSshKeyFingerprint } from '../../node/ssh-secrets'
 
 /** `ssh -G` runs once per server in this long, as a sync runs often and the file seldom changes. */
 const RESOLVED_FOR_MS = 10 * 60_000

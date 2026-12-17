@@ -1,7 +1,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import type { AgentDefinition } from '../catalog'
-import { getEnv } from '../find-command'
+import { getEnv } from '../../node/find-command'
 import type { AdapterCli } from '../installed-cli'
 
 // Pi runs as found, a `.cmd` shim on Windows included: npm installs it as a script, which Kettu

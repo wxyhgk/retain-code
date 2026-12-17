@@ -46,7 +46,7 @@ import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
 import { limitBroadcasts } from '../events'
 import { sendEvent } from '../events'
-import { createLogger } from '../log'
+import { createLogger } from '../../node/log'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
 import {

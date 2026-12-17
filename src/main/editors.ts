@@ -11,10 +11,10 @@ import { app, dialog, nativeImage, type BrowserWindow } from 'electron'
 import type { EditorApp, EditorKind, EditorList } from '@shared/editors'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
-import { findCommand, isExecutableFile, type Env } from '../agent-host/find-command'
+import { findCommand, isExecutableFile, type Env } from '../node/find-command'
 import { t } from './i18n'
-import { JsonFileWriter, readJsonFile } from './json-file'
-import { createLogger } from './log'
+import { JsonFileWriter, readJsonFile } from '../node/json-file'
+import { createLogger } from '../node/log'
 
 const log = createLogger('editors')
 

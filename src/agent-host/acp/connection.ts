@@ -69,7 +69,7 @@ import {
 import { agentEntryBefore } from '../artifacts/entries'
 import type { LaunchSpec, MovedAccounts } from '../catalog'
 import type { AgentTransport, MessageTransport } from '../driver'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import {
   findCommandRoots,
   findUniqueDirectChild,
@@ -87,7 +87,7 @@ import {
   isAgyTransientNetworkError,
 } from '../antigravity-token'
 import { t } from '../i18n'
-import { normalizeLocalPath } from '../paths'
+import { normalizeLocalPath } from '../../node/paths'
 import {
   AgySuggestionStripper,
   type MarkerOutcome,
@@ -107,7 +107,7 @@ import {
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
-import { compareVersions, versionAtLeast } from '../versions'
+import { compareVersions, versionAtLeast } from '../../node/versions'
 import {
   ANTIGRAVITY_ACP_USAGE_VERSION,
   ANTIGRAVITY_TIER_VERSION,

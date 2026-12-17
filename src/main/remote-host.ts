@@ -77,9 +77,9 @@ import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/rel
 import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
 import { locale as currentLocale, t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import type { StoredDevices } from './remote-devices'
-import type { RemoteIdentity } from './remote-identity'
+import type { RemoteIdentity } from '../node/remote-identity'
 import { UtilityHost } from './utility-host'
 
 const log = createLogger('remote-host')

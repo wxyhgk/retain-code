@@ -28,7 +28,7 @@ import {
 import { appIconPath } from './app-icon'
 import { isDebugRun } from './debug-mode'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { buildAppIconTrayImage, buildTintedNativeImage } from './tray-image'
 import {
   isWindowsAccentDark,

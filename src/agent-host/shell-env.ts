@@ -22,7 +22,7 @@ import {
   isExecutableFile,
   pathEntries,
   type Env,
-} from './find-command'
+} from '../node/find-command'
 import { t, translate, type HostMessage } from './i18n'
 import { runTool } from './process-tree'
 import {
@@ -30,7 +30,7 @@ import {
   type NpmGlobalPrefixReader,
   type PosixToolchainFs,
 } from './posix-toolchain-path'
-import { quotePosix } from './quote'
+import { quotePosix } from '../node/quote'
 import { withWindowsGitBashEnv, type WindowsGitBashFs } from './windows-git-bash'
 import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
 

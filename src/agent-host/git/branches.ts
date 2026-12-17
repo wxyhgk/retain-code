@@ -3,7 +3,7 @@
 import { realpath } from 'node:fs/promises'
 import type { BranchInfo, GitRemote, RemoteBranchInfo } from '@shared/git'
 import type { Platform } from '@shared/platform'
-import { canonicalizePath, samePath } from '../paths'
+import { canonicalizePath, samePath } from '../../node/paths'
 import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import {
   parseConfigEntries,

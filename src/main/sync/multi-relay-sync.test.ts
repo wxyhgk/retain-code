@@ -17,7 +17,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
-import { deleteAccessKeyFor, loadAccessKeys, setAccessKeyFor } from '../remote-identity'
+import { deleteAccessKeyFor, loadAccessKeys, setAccessKeyFor } from '../../node/remote-identity'
 import { SettingsStore } from '../settings'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'

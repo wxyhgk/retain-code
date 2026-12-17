@@ -33,7 +33,7 @@ import { serveArtifacts, type ArtifactSource } from './protocol'
 import { parseLayout, parsePage, parseSize, THUMBNAIL_PARTITION, Thumbnails } from './thumbnails'
 import { ViewerFiles } from './viewers'
 import { SHEET_LIMITS } from '@shared/artifact-sheet'
-import { createLogger } from '../log'
+import { createLogger } from '../../node/log'
 
 const log = createLogger('artifacts')
 

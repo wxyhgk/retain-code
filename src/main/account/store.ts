@@ -7,8 +7,8 @@ import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { ACCOUNT_URL, normalizeDeviceId } from '@shared/account-api'
 import { encodeAccountKeys, parseAccountKeys, type AccountKeys } from '@shared/account-key'
-import type { IdentityCipher } from '../remote-identity'
-import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
+import type { IdentityCipher } from '../../node/remote-identity'
+import { quarantineFile, readJsonFile, writeFileAtomic } from '../../node/json-file'
 
 const VERSION = 1
 const DEVICE_ID_VERSION = 1

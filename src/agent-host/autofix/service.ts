@@ -14,7 +14,7 @@ import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import type { Exec } from '../git/exec'
 import type { GitServiceApi } from '../git/api'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import type { LogFn } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import {

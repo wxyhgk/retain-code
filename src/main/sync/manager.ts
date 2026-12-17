@@ -28,7 +28,7 @@ import {
   type SyncStatusSummary,
   type SyncStorageBackend,
 } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile, writeFileAtomic } from '../../node/json-file'
 import { SyncBackendError } from './cloud-backend'
 import {
   decodeKeyHandoff,

@@ -1,5 +1,5 @@
 import type { WebContents, WebFrameMain } from 'electron'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('window')
 

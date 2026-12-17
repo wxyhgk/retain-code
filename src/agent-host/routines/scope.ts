@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { PermissionKind, ToolKind } from '@shared/thread'
-import { isAbsolutePath, normalizeLocalPath, pathKey } from '../paths'
+import { isAbsolutePath, normalizeLocalPath, pathKey } from '../../node/paths'
 
 export { askingModeForScope }
 

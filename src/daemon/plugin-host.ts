@@ -3,7 +3,7 @@
 
 import type { MainToPluginHost, PluginHostToMain } from '@shared/plugin-host'
 import { PluginHostWatch } from '@shared/plugin-host-watch'
-import { createLogger } from '../main/log'
+import { createLogger } from '../node/log'
 import { ForkedHost, type HostTimings } from './forked-host'
 
 type Host = ForkedHost<MainToPluginHost, PluginHostToMain>

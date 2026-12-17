@@ -43,7 +43,7 @@ import type { MarketPublishAsk, MarketPublishChange, MarketPublishOutcome } from
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import { writeFileAtomic } from '../storage'
 import { parseWorkflow } from '../workflow/format'
 import { sameFlow } from '../workflow/graph'

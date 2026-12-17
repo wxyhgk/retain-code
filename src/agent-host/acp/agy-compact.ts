@@ -3,7 +3,7 @@
 // compaction update comes in between.
 
 import type { PromptBlock } from '../connection'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 
 export const AGY_COMPACT_VERSION = '1.5.9'
 

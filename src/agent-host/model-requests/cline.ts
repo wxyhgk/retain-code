@@ -15,7 +15,7 @@ import {
   type RequestTokens,
   type RequestTurn,
 } from '@shared/model-requests'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { t } from '../i18n'
 import { withoutKettu } from './acp-messages'
 import { arr, emptyTokens, num, obj, preview, str, summarizeActions } from './claude-transcript'

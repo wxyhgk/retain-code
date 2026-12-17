@@ -7,7 +7,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
 import type { LaunchSpec } from '../catalog'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { withHome } from '../shell-env'
 import { agyGeminiDir, DEFAULT_AGY_APP_DATA_DIR, isSafeAgySessionId } from './agy-store'
 

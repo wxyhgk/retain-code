@@ -3,7 +3,7 @@
 
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { getEnv, type Env } from '../agent-host/find-command'
+import { getEnv, type Env } from '../node/find-command'
 
 const WINDOWS_DRIVE_PATH = /^[a-z]:[\\/]/i
 

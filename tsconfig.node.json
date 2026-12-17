@@ -33,6 +33,7 @@
     "native/bridge/version.json",
     "src/preload/**/*",
     "src/shared/**/*",
+    "src/node/**/*",
     "src/agent-host/**/*",
     "src/terminal-host/**/*",
     "src/device-host/**/*",

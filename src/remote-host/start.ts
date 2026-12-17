@@ -133,7 +133,7 @@ import {
 } from './plugin-stream-bus'
 import { PluginRemoteBridge } from './plugin-remote'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
-import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-net'
+import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from '../node/relay-net'
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
 import { RemoteServer } from './server'

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
-import { JsonFileWriter, quarantineFile, readJsonFile } from './json-file'
-import { createLogger } from './log'
+import { JsonFileWriter, quarantineFile, readJsonFile } from '../node/json-file'
+import { createLogger } from '../node/log'
 import type { SignedSourceList } from './update-sources'
 
 const log = createLogger('app-state')

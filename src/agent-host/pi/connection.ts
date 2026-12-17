@@ -54,7 +54,7 @@ import {
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 import {
   autoCompactWord,
   commandList,

@@ -5,7 +5,7 @@ import type { AgentAccount } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { AgentRequestError, type AuthMethodInfo, type SignInClient } from '../connection'
 import type { HostedSpawn } from '../driver'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { t } from '../i18n'
 import {
   applyZCodeEnvCompat,

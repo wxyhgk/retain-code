@@ -53,7 +53,7 @@ import {
   type ThemeMode,
 } from '@shared/themes'
 import { locale, t } from './i18n'
-import { readBody } from './read-body'
+import { readBody } from '../node/read-body'
 
 const TIMEOUT_MS = 120_000
 const ICON_TIMEOUT_MS = 20_000

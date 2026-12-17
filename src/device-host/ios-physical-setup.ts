@@ -6,7 +6,7 @@ import { open, realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { DeviceProblem } from '@shared/device-host'
-import type { Env } from '../agent-host/find-command'
+import type { Env } from '../node/find-command'
 
 export type PhysicalIosRunnerProblem = 'runner-unsigned' | 'runner-untrusted' | 'ui-automation-off'
 

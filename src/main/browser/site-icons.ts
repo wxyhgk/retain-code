@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { parse } from 'tldts'
 import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
 import { classifyHost, isPrivateNetworkHost } from '@shared/network-host'
-import { JsonFileWriter, readJsonFile } from '../json-file'
-import { createLogger, describeError } from '../log'
-import { readBody } from '../read-body'
+import { JsonFileWriter, readJsonFile } from '../../node/json-file'
+import { createLogger, describeError } from '../../node/log'
+import { readBody } from '../../node/read-body'
 import { originOf } from './origins'
 
 const log = createLogger('site-icons')

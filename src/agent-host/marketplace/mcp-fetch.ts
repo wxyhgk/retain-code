@@ -5,10 +5,10 @@
 import type { LookupFunction } from 'node:net'
 import type { MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { isPublicHost, publicLookup } from '../plugin-runtime/network'
 import { proxyFetch, stripCrossOriginHeaders, type Fetch } from '../proxy-fetch'
-import type { SystemProxyResolver } from '../proxy-resolve'
+import type { SystemProxyResolver } from '../../node/proxy-resolve'
 import { isCuratedLocalServer } from './catalog'
 
 export const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Env } from './find-command'
+import type { Env } from '../node/find-command'
 import {
   resolveWindowsGitBash,
   standardWindowsGitBashCandidates,

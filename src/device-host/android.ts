@@ -4,7 +4,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomInt } from 'node:crypto'
 import { connect, type Socket } from 'node:net'
-import type { Env } from '../agent-host/find-command'
+import type { Env } from '../node/find-command'
 import type { DeviceInput, DeviceScreen } from '@shared/device-host'
 import { t } from '@shared/hosts-text'
 import { prepareAdbServer } from './adb-server'

@@ -8,7 +8,7 @@ import path from 'node:path'
 import { shell } from 'electron'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
-import type { Env } from '../agent-host/find-command'
+import type { Env } from '../node/find-command'
 import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
 import { t } from './i18n'
 

@@ -14,7 +14,7 @@ import {
 } from '../adapter-install'
 import type { PluginListResponse } from '../codex/protocol'
 import type { CodexRequest } from '../codex/rpc'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { LocalizedError } from '../localized-error'
 
 const SKILLS_DIR = 'skills-dir'

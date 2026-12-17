@@ -14,7 +14,7 @@ import {
 import { AccountServiceError } from './account/service'
 import { NotSignedIn } from './account'
 import type { AppStateStore } from './app-state'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 
 export const DEFAULT_BETA_INITIAL_FETCH_DELAY_MS = 30_000
 export const DEFAULT_BETA_CACHE_TTL_MS = 10 * 60 * 1000

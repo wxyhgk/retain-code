@@ -19,7 +19,7 @@ import {
   type RequestsToolGroup,
 } from '@shared/model-requests'
 import { harnessOf, type AgentId } from '@shared/thread'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { t } from '../i18n'
 import { typedText } from '../pi/mapper'
 import { findSessionFile, piFolders } from '../pi/session-files'

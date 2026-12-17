@@ -9,7 +9,7 @@ import {
 } from '@shared/terminal-agent'
 import terminalHostPath from '../terminal-host/index?modulePath'
 import { locale as currentLocale, t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import {
   queryUtilityHostBusy,
   UtilityHost,

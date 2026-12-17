@@ -1,7 +1,7 @@
 // A serve-sim keeps its simulator's lock until it exits. One whose device host was killed keeps
 // running under launchd and holds that lock, so the next stream of the simulator cannot start.
 
-import type { Env } from '../agent-host/find-command'
+import type { Env } from '../node/find-command'
 import { run } from './discovery'
 
 const STOP_WAIT_MS = 3_000

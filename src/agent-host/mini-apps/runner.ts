@@ -14,7 +14,13 @@ import type { NodeRuntime } from '@shared/host-control'
 import type { AppDev, AppRunState } from '@shared/mini-apps'
 import type { Platform } from '@shared/platform'
 import type { AgentTrees } from '../agent-trees'
-import { deleteEnv, findCommand, isExecutableFile, needsShell, type Env } from '../find-command'
+import {
+  deleteEnv,
+  findCommand,
+  isExecutableFile,
+  needsShell,
+  type Env,
+} from '../../node/find-command'
 import { t } from '../i18n'
 import {
   killSurvivors,
@@ -23,7 +29,7 @@ import {
   type ProcessId,
   type Terminated,
 } from '../process-tree'
-import { quoteCmd } from '../quote'
+import { quoteCmd } from '../../node/quote'
 import type { LogFn } from '../storage'
 
 const LOOPBACK = '127.0.0.1'

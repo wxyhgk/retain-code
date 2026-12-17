@@ -22,7 +22,7 @@ const answers = vi.hoisted(() => ({
   regionRequests: [] as { url: string; pin?: string }[],
 }))
 
-vi.mock('./relay-net', () => ({
+vi.mock('../node/relay-net', () => ({
   jsonOf: (text: string) => JSON.parse(text) as unknown,
   relayRequest: async (
     url: string,

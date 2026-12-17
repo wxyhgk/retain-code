@@ -7,7 +7,7 @@ import path from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
 import type { Platform } from '@shared/platform'
 import { resolveGeminiHome } from './acp/gemini-auth'
-import { getEnv, type Env } from './find-command'
+import { getEnv, type Env } from '../node/find-command'
 import { syncGeminiHome, type SymlinkFn } from './providers/gemini-home'
 
 type Json = Record<string, unknown>

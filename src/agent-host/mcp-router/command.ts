@@ -8,7 +8,7 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { Platform } from '@shared/platform'
 import { spawnAgent, type SpawnedAgent, type StopTimings } from '../agent-process'
 import type { AgentTrees } from '../agent-trees'
-import { findCommand, isExecutableFile, needsShell } from '../find-command'
+import { findCommand, isExecutableFile, needsShell } from '../../node/find-command'
 import type { ServerCommand } from './router'
 
 export interface CommandDeps {

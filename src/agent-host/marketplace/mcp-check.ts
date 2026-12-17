@@ -10,7 +10,7 @@ import type { McpCheck } from '@shared/mcp-discovery'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
 import type { NodeRuntime } from '@shared/host-control'
-import { findCommand, isExecutableFile, type Env } from '../find-command'
+import { findCommand, isExecutableFile, type Env } from '../../node/find-command'
 import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
 
 import { resolveMcpReference } from './servers'

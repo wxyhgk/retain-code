@@ -13,8 +13,8 @@ import {
   type ReleaseHighlightRequestOptions,
   type ReleaseHighlightTheme,
 } from '@shared/updates'
-import { createLogger, describeError, type Logger } from './log'
-import { readBody } from './read-body'
+import { createLogger, describeError, type Logger } from '../node/log'
+import { readBody } from '../node/read-body'
 import { releaseFileUrl, type UpdateSource } from './update-sources'
 
 export const RELEASE_HIGHLIGHT_CACHE_DIR = 'release-notes-highlights'

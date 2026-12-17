@@ -16,7 +16,7 @@ import {
 } from '@shared/control'
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
-import { createLogger } from '../log'
+import { createLogger } from '../../node/log'
 import { overlayEntry } from '../renderer'
 import { markOverlay } from '../window'
 import {

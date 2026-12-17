@@ -11,7 +11,7 @@ import { FORGET_MEMORY_TOOL, REMEMBER_TOOL, UPDATE_MEMORY_TOOL } from './memory/
 import { SUGGEST_TOOL } from './next-message'
 import { REPORT_TOOL } from './report-tool'
 import { SERVICE_NAME } from './service-name'
-import { versionAtLeast } from './versions'
+import { versionAtLeast } from '../node/versions'
 
 export const PLAN_TOOL = 'set_plan'
 /** First agy version whose built-in `update_steps` tool replaces Kettu's `set_plan` MCP tool. */

@@ -8,7 +8,7 @@ import type { Platform } from '@shared/platform'
 import { harnessOf, isAgentId, type AgentId, type HarnessId } from '@shared/thread'
 import { configLocations } from './agent-details'
 import { openCodeUserWatchTargets } from './opencode/config-fingerprint'
-import { pathKey } from './paths'
+import { pathKey } from '../node/paths'
 import { JsonFile, type LogFn } from './storage'
 
 /** An agent's session opened for New session and neither adopted nor removed yet. */

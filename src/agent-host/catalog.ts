@@ -68,7 +68,7 @@ import { listArchiveInstalls, programPath, type InstalledArchive } from './archi
 import type { BinaryInstalls } from './binary-install'
 import type { AdapterLookup } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
-import { findCommand, findCommands, needsShell, type Env } from './find-command'
+import { findCommand, findCommands, needsShell, type Env } from '../node/find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, type HostKey } from './i18n'
 import {
@@ -82,10 +82,10 @@ import {
   type FoundCli,
 } from './installed-cli'
 import { orderInstalls, type VersionChoice } from './harness-versions'
-import { formatCommand, quotePowerShell } from './quote'
+import { formatCommand, quotePowerShell } from '../node/quote'
 import { satisfiesNode, type ConfigFolder, type NodeProbe } from './shell-env'
 import { readUvxVersion } from './uvx-install'
-import { compareVersions } from './versions'
+import { compareVersions } from '../node/versions'
 
 /** The router's flag that starts each session's process in the session's folder. */
 export const FOLDER_PER_SESSION = '--folder-per-session'

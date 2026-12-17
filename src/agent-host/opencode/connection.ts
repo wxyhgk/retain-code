@@ -45,7 +45,7 @@ import {
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import type { OpenCodeSessions } from '../model-requests/opencode'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import {
   addTokenTotals,
   toolEntryId,

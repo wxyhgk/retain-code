@@ -11,7 +11,7 @@ import type {
   SignInSite,
   SignInSource,
 } from '@shared/signins'
-import type { Logger } from '../../log'
+import type { Logger } from '../../../node/log'
 import { t } from '../../i18n'
 import type { BroughtStore } from './brought'
 import { readLog, type WorkerRequest } from './protocol'

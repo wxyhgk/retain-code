@@ -17,7 +17,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { expectOk, GIT_TIMEOUT_MS, type Exec } from '../git/exec'
-import { isAbsolutePath } from '../paths'
+import { isAbsolutePath } from '../../node/paths'
 import type { CopyResult } from './api'
 import { insideRoot } from './names'
 

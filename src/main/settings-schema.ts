@@ -168,7 +168,7 @@ import {
   DEFAULT_WORKFLOW_STEP_AGENT,
   WORKING_STEP_LIMITS,
 } from '@shared/workflow'
-import { isAbsolutePath } from '../agent-host/paths'
+import { isAbsolutePath } from '../node/paths'
 import {
   validateScratchRootOnDisk,
   validateScratchRootPath,

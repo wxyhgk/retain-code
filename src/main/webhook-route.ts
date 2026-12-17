@@ -7,7 +7,7 @@
 import type { BotWebhookRoute } from '@shared/bots'
 import { parseRelayInfo, relayInfoPath, WEBHOOKS_FEATURE } from '@shared/remote/relay'
 import type { HostWebhookRouteInfo } from '@shared/settings'
-import { readRelayInfo } from '../remote-host/relay-net'
+import { readRelayInfo } from '../node/relay-net'
 
 export const DEFAULT_CONNECTORS_URL = 'https://connectors.kettu.sh'
 export const OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS = 3_000

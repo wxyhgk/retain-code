@@ -19,7 +19,7 @@ import {
   writeAgyTokenFile,
 } from './antigravity-token'
 import { AgentRequestError } from './connection'
-import { findCommand, getEnv, isExecutableFile, type Env } from './find-command'
+import { findCommand, getEnv, isExecutableFile, type Env } from '../node/find-command'
 import { t } from './i18n'
 import { AGY_CLI } from './installed-cli'
 import { withHome } from './shell-env'
@@ -30,7 +30,7 @@ import {
   parseAntigravityUsage,
   replyError,
 } from './vendor-usage/antigravity'
-import { versionAtLeast } from './versions'
+import { versionAtLeast } from '../node/versions'
 
 /** Lines agy prints when signed out (`-p` browser flow or `agy usage --json` error). */
 const SIGN_IN_PROMPT = /Authentication required|Please sign in to view account usage/i

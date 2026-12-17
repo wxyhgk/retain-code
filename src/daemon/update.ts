@@ -6,7 +6,7 @@
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { GITHUB_RELEASES_LIST_API_URL, type UpdateChannel } from '@shared/updates'
-import { readBody } from '../main/read-body'
+import { readBody } from '../node/read-body'
 import { normalizeEtag } from '../main/release-notes-cache'
 import { highestGitHubReleaseVersion } from '../main/update-sources'
 import { signedRelease, type SignedRelease } from './signed-release'

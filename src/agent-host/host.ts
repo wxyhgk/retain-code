@@ -333,7 +333,7 @@ import {
   SWITCH_EXTENSION,
 } from './marketplace/extension-tools'
 import { BotManager } from './bots/manager'
-import { pinnedConnect } from '../remote-host/relay-net'
+import { pinnedConnect } from '../node/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import { controlAccess, mountControlProviders } from './control-tree/providers'
@@ -373,13 +373,13 @@ import {
 } from './marketplace/mcp-config-paths'
 import { parseMcpPaste } from './marketplace/mcp-paste'
 import { importedServer, type ConfiguredMcp, type McpConfigFile } from './marketplace/mcp-config'
-import { findCommand, isExecutableFile, type Env } from './find-command'
+import { findCommand, isExecutableFile, type Env } from '../node/find-command'
 import type { GitServiceApi, GitServiceDeps } from './git/api'
 import { createExec, type ExecRunner } from './git/exec'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, createDirectory, listDrives } from './path-completion'
-import { folderName, pathKey, samePath } from './paths'
+import { folderName, pathKey, samePath } from '../node/paths'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { CardImageProxy } from './plugin-runtime/card-images'
@@ -433,7 +433,11 @@ import {
   type CacheTtlReader,
 } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
-import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
+import {
+  createProxyAgent,
+  resolveProxyForUrl,
+  type SystemProxyResolver,
+} from '../node/proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
 import { antigravityModelRequests } from './model-requests/antigravity'

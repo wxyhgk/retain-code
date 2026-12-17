@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Env } from './find-command'
+import type { Env } from '../node/find-command'
 import { isLoopback, proxyEnvFor, proxyFetch, stripCrossOriginHeaders } from './proxy-fetch'
 import { publicLookup } from './plugin-runtime/network'
 

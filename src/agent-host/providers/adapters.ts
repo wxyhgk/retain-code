@@ -41,7 +41,7 @@ import {
   resolveCodexHome,
 } from '../codex/originator'
 import type { SealedConfigBackups } from '../config-backup'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import { openCodeUserConfigFiles } from '../opencode/config-fingerprint'
 import { piAgentDir } from '../pi/session-files'
 import { isObject, readSettings } from '../settings-file'

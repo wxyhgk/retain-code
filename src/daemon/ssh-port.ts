@@ -3,7 +3,7 @@
 
 import path from 'node:path'
 import { isPort } from '@shared/remote/address'
-import { readJsonFile, writeFileAtomic } from '../main/json-file'
+import { readJsonFile, writeFileAtomic } from '../node/json-file'
 
 export function sshPortPath(data: string): string {
   return path.join(data, 'remote', 'ssh.json')

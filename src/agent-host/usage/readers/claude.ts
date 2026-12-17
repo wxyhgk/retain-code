@@ -9,7 +9,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { configLocations } from '../../agent-details'
-import { getEnv } from '../../find-command'
+import { getEnv } from '../../../node/find-command'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
   normalizeModel,

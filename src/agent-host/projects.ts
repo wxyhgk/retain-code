@@ -40,7 +40,14 @@ import type { Platform } from '@shared/platform'
 import { invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
-import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from './paths'
+import {
+  canonicalizePath,
+  folderName,
+  isAbsolutePath,
+  isInside,
+  pathKey,
+  samePath,
+} from '../node/paths'
 import {
   DEEP_DISCOVERY_MAX_DEPTH,
   DEEP_DISCOVERY_MAX_DIRS,

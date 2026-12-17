@@ -36,7 +36,7 @@ import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
 import { HostError, invalidParams } from './errors'
-import { isAbsolutePath, samePath } from './paths'
+import { isAbsolutePath, samePath } from '../node/paths'
 import { isRanked, normalizeModeAlias } from './started-mode'
 import { writeFileAtomic, type LogFn } from './storage'
 

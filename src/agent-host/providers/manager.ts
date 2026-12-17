@@ -22,7 +22,7 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
 import { AgentRequestError } from '../connection'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import type { ModelPick } from '../outline-titles'
 import {
   buildOpenCodeProviderEntry,

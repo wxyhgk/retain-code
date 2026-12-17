@@ -17,7 +17,7 @@ import {
   type RegistryAgents,
   type RegistryRelease,
 } from './registry'
-import { compareVersions, isVersion } from './versions'
+import { compareVersions, isVersion } from '../node/versions'
 
 /** A version Kettu keeps itself, for a harness the Registry does not list as Kettu installs it. */
 export interface KettuRelease {

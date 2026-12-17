@@ -36,10 +36,10 @@ import {
   type UpdateStatus,
 } from '@shared/updates'
 import type { RunningWork } from '@shared/ipc'
-import { quotePosix } from '../agent-host/quote'
+import { quotePosix } from '../node/quote'
 import { applyProxy } from '../agent-host/shell-env'
 import type { AdminUpdates } from '../main/host-admin'
-import { createLogger } from '../main/log'
+import { createLogger } from '../node/log'
 import type { SettingsSection } from '../main/settings-schema'
 import { parseServiceCgroup } from './cgroup-processes'
 import {

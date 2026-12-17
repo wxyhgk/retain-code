@@ -22,7 +22,7 @@ import type {
 } from '@shared/thread'
 import type { AuthMethodInfo } from '../../connection'
 import { currentLocale, t } from '../../i18n'
-import { normalizeLocalPath } from '../../paths'
+import { normalizeLocalPath } from '../../../node/paths'
 import {
   appendContent,
   attachmentCount,

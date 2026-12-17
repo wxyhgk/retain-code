@@ -17,7 +17,7 @@ import { canvasPagePath, versionUrlPath, type CanvasPage } from '@shared/artifac
 import { artifactPathProblem, isHtmlPath } from '@shared/artifact-files'
 import type { ArtifactContentResult } from '@shared/host-control'
 import { t } from '../i18n'
-import { createLogger } from '../log'
+import { createLogger } from '../../node/log'
 import { encodeNativeImageToPng } from '../browser/png-encoder'
 import { limitBroadcasts } from '../events'
 import { restrictPermissions } from '../permissions'

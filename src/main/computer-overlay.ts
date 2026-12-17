@@ -27,7 +27,7 @@ import type { Locale } from '@shared/locale'
 import type { RemoteDesktopIndicatorState } from '@shared/remote-desktop'
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { loadRenderer, rendererPage } from './renderer'
 import { appFocused, createOverlayWindow } from './window'
 

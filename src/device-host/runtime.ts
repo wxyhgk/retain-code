@@ -7,7 +7,7 @@ import { createServer } from 'node:net'
 import path from 'node:path'
 import { t } from '@shared/hosts-text'
 import { electronNodeRuntime, type ResolveNodeExecOptions } from '@shared/node-runtime'
-import { deleteEnv, isExecutableFile } from '../agent-host/find-command'
+import { deleteEnv, isExecutableFile } from '../node/find-command'
 
 const require = createRequire(__filename)
 

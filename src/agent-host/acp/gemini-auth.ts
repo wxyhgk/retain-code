@@ -7,7 +7,7 @@ import path from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
 import type { Platform } from '@shared/platform'
 import { AgentRequestError } from '../connection'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 
 const GEMINI_DIR = '.gemini'
 const AUTH_REQUIRED_CODE = -32000

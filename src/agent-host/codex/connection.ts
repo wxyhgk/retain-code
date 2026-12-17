@@ -50,7 +50,7 @@ import {
   type SideTurnSteerHandle,
 } from '../connection'
 import type { AgentTransport } from '../driver'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { t } from '../i18n'
 import { planMarkdown } from '../plan-revision'
 import {

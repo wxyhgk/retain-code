@@ -1,7 +1,7 @@
 // How an agent titles its own sessions, read from the name and version it gives in `initialize`.
 
 import type { OwnTitles } from '../connection'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 
 interface OwnTitlesRow {
   since: string // the first version seen to title its sessions itself

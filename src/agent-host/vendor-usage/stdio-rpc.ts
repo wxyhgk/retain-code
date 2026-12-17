@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { needsShell } from '../find-command'
+import { needsShell } from '../../node/find-command'
 import { t } from '../i18n'
 
 /** 单次短连接 stderr 诊断缓存上限（字节），避免子进程刷屏占用内存。 */

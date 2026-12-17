@@ -64,9 +64,9 @@ import {
   isAgyTransientNetworkError,
 } from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
-import { getEnv } from '../../find-command'
+import { getEnv } from '../../../node/find-command'
 import { t } from '../../i18n'
-import { normalizeLocalPath } from '../../paths'
+import { normalizeLocalPath } from '../../../node/paths'
 import { base64Size, fileBaseName } from '../../replayed-content'
 import { addTokenTotals, findToolEntryId, isStopReason, mergeConfig } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'

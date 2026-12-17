@@ -16,7 +16,7 @@ import {
 } from '@shared/updates'
 import { sendEvent } from './events'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'
 
 const log = createLogger('quit')

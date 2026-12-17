@@ -14,7 +14,7 @@ import type { ContextBreakdown, ContextDefinitionEstimate, ContextEstimates } fr
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
 import type { McpServer } from '../connection'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import { frontmatter } from '../marketplace/frontmatter'
 import { proxyFetch } from '../proxy-fetch'
 import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'

@@ -9,7 +9,7 @@ import { electronNodeRuntime } from '@shared/node-runtime'
 import type { PortDevice } from '@shared/remote/device'
 import deviceHostPath from '../device-host/index?modulePath'
 import { locale as currentLocale, t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './utility-host'
 
 const log = createLogger('device-host')

@@ -45,7 +45,7 @@ export const INTEGRATION_TESTS = [
   'src/remote-host/direct.test.ts',
   'src/remote-host/p2p.test.ts',
   'src/remote-host/plugin-remote.test.ts',
-  'src/remote-host/relay-net.test.ts',
+  'src/node/relay-net.test.ts',
   'src/remote-host/server.test.ts',
   'src/remote-host/ssh-install.test.ts',
   'src/remote-host/user-forwards.test.ts',

@@ -9,7 +9,7 @@ import type { MainToDeviceHost, DeviceHostToMain } from '@shared/host-control'
 import { identifyPort } from '@shared/remote/device'
 import { listenPorts } from '@shared/socket-port'
 import { ownCompileCache } from '../daemon/compile-cache'
-import { trimIdleHeap } from '../daemon/idle-heap'
+import { trimIdleHeap } from '../node/idle-heap'
 import { startDeviceHost } from './start'
 
 startHostLog('device-host')

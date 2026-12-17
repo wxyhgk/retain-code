@@ -44,6 +44,7 @@ export default defineConfig([
       'src/plugin-host/**/*.ts',
       'src/remote-host/**/*.ts',
       'src/daemon/**/*.ts',
+      'src/node/**/*.ts',
       'tools/**/*.{ts,mjs}',
     ],
     languageOptions: { globals: globals.node },
@@ -70,6 +71,7 @@ export default defineConfig([
       'src/plugin-host/**/*.ts',
       'src/remote-host/**/*.ts',
       'src/daemon/**/*.ts',
+      'src/node/**/*.ts',
     ],
     ignores: [
       'src/agent-host/index.ts',

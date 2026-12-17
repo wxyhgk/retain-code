@@ -13,7 +13,7 @@ import {
   VERBOSE_PREFIX,
   writeLog,
 } from '@shared/log/process-log'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { readPendingUpdateVersion, updaterCacheDir } from './update-cache'
 import {
   clearUpdateHandoff,

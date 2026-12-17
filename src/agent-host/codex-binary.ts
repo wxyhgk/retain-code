@@ -7,7 +7,7 @@
 
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import type { Env } from './find-command'
+import type { Env } from '../node/find-command'
 
 // Each platform's binaries by architecture; npm installs the one package that fits its Node.js.
 const TARGETS: Partial<Record<Platform, { package: string; triple: string }[]>> = {

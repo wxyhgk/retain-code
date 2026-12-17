@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import type { Platform } from '@shared/platform'
 import type { LaunchSpec } from './catalog'
 import type { StdioTransport } from './driver'
-import type { Env } from './find-command'
+import type { Env } from '../node/find-command'
 import {
   killSurvivors,
   processControl,
@@ -13,7 +13,7 @@ import {
   type Terminated,
   type ToolOptions,
 } from './process-tree'
-import { quoteCmd } from './quote'
+import { quoteCmd } from '../node/quote'
 
 export interface ExitInfo {
   code: number | null

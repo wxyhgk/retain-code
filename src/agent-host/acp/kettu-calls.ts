@@ -12,7 +12,7 @@ import {
   type MapperEffect,
   type TurnScope,
 } from '../session-updates'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 import { agyMcpOrigin, agyOwnKettuToolName, withAgyMcpOrigin } from './agy-tools'
 
 /**

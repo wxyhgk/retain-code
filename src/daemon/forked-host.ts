@@ -7,12 +7,12 @@ import { fork, type ChildProcess } from 'node:child_process'
 import { rm } from 'node:fs/promises'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { privateSocketPath, type SocketPath } from '@shared/socket-port'
-import type { Logger } from '../main/log'
+import type { Logger } from '../node/log'
 import {
   DEFAULT_RESTART_POLICY,
   RestartPolicy,
   type RestartPolicyOptions,
-} from '../main/restart-policy'
+} from '../node/restart-policy'
 
 export type HostState =
   | 'idle' // never started

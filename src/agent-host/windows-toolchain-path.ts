@@ -3,8 +3,8 @@
 
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { deleteEnv, getEnv, pathEntries, type Env } from './find-command'
-import { compareVersions, normalizeVersion } from './versions'
+import { deleteEnv, getEnv, pathEntries, type Env } from '../node/find-command'
+import { compareVersions, normalizeVersion } from '../node/versions'
 
 /** 探测 Windows 工具链目录所需的文件系统接口，方便在任意系统下进行单元测试。 */
 export interface WindowsToolchainFs {

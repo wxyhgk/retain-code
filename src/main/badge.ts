@@ -1,6 +1,6 @@
 import { app, BrowserWindow, nativeImage, type NativeImage } from 'electron'
 import { badgeLabel, encodePng, renderBadge } from './badge-image'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('badge')
 

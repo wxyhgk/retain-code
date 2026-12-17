@@ -10,7 +10,7 @@ import {
 import type { Platform } from '@shared/platform'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 import type { WorktreeRecord } from '../storage'
 import type {
   LinkedWorktreeResolution,

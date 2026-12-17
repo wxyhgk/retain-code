@@ -6,7 +6,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import {
   ZCODE_BUILTIN_PROVIDER_CONFIG_VAR,
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,

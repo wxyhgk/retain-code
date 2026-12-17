@@ -10,14 +10,14 @@ import type https from 'node:https'
 import WebSocket, { type RawData } from 'ws'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_WS_EVENTS, PLUGIN_WS_LIMITS } from '@shared/plugin-bot-channels'
-import type { Env } from '../find-command'
+import type { Env } from '../../node/find-command'
 import {
   createProxyAgent,
   resolveProxyForUrl,
   resolveProxyFromEnv,
   type ResolvedProxy,
   type SystemProxyResolver,
-} from '../proxy-resolve'
+} from '../../node/proxy-resolve'
 import type { PluginApiCall } from './call'
 import {
   checkPluginNetworkTarget,

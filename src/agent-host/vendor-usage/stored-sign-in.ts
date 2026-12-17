@@ -4,10 +4,10 @@
 
 import { readFile } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import { t } from '../i18n'
 import { proxyFetch } from '../proxy-fetch'
-import { versionAtLeast } from '../versions'
+import { versionAtLeast } from '../../node/versions'
 import { readBody, type VendorUsage } from './common'
 
 /** Where a read looks for the harness's sign-in, and how it asks. */

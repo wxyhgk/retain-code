@@ -16,7 +16,7 @@ import {
   type ShortcutDetails,
 } from 'electron'
 import { DEFAULT_SETTINGS, normalizeAppIcon, type AppIcon } from '@shared/settings'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('app-icon')
 

@@ -21,7 +21,7 @@ import {
 } from '@shared/swarm'
 import type { SessionTarget } from '../connection'
 import { addEntry, toLf, type MapperOutput, type SubagentState } from '../session-updates'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 import { sqliteWalStatSignature, statSqliteWithWal, withAgySqliteReadOnly } from './agy-sqlite'
 import { DEFAULT_AGY_APP_DATA_DIR, isSafeAgyAppDataDir } from './agy-store'
 import { expandSwarmAddNames } from './agy-swarm'

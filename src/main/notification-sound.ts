@@ -14,7 +14,7 @@ import {
   type NotificationSoundPreset,
   type PlayableNotificationSoundPreset,
 } from '@shared/notification-sounds'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('notification-sound')
 

@@ -4,7 +4,7 @@ import { readdir, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Platform } from '@shared/platform'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 import {
   cleanupStaleParts,
   DEFAULT_PART_TTL_MS,

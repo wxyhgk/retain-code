@@ -27,7 +27,7 @@ import type {
   ArtifactExportResult,
 } from '@shared/host-control'
 import { t } from '../i18n'
-import { createLogger } from '../log'
+import { createLogger } from '../../node/log'
 import { ContentCache } from './content-cache'
 
 const log = createLogger('artifacts')

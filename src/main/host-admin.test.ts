@@ -13,8 +13,8 @@ import zhMain from '@shared/locales/zh-CN/main.json'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { RemoteStatus } from '@shared/remote/status'
 import { setLocale } from './i18n'
-import { createLogger } from './log'
-import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
+import { createLogger } from '../node/log'
+import { SshSecretsStore, sshSecretsFile } from '../node/ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
 
 describe('host-admin-cloud', () => {

@@ -114,12 +114,12 @@ import {
   type UpdateStatus,
 } from '@shared/updates'
 import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
-import { isAbsolutePath } from '../agent-host/paths'
+import { isAbsolutePath } from '../node/paths'
 import type { AgentFolders } from './agent-folders'
 import type { Avatars } from './avatars'
-import { isExecutableFile } from './executable'
+import { isExecutableFile } from '../node/executable'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { MarketKeysError } from './market-keys'
 import type { SettingsStore } from './settings'
 import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
@@ -137,7 +137,7 @@ import type {
   UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
 import { isOwnRelayId, type RelayRoutingMode } from '@shared/remote/relay'
-import type { SshAuditLog } from './ssh-audit'
+import type { SshAuditLog } from '../node/ssh-audit'
 import { inspectLocalSshKeyFile } from './ssh-key-file'
 import type { SshVault } from './ssh-vault'
 import {

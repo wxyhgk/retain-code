@@ -3,7 +3,7 @@
 
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { createLogger } from '../log'
+import { createLogger } from '../../node/log'
 
 const log = createLogger('artifacts')
 

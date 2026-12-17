@@ -4,7 +4,7 @@
 import { harnessOf, type HarnessId } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { AgentInit, SessionOptions } from '../connection'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 import { JUNIE_USAGE_VERSION } from '../vendor-usage/junie'
 
 /**

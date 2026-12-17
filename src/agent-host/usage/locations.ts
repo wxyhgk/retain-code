@@ -5,7 +5,7 @@ import path from 'node:path'
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 
 export type RealpathFn = (value: string) => Promise<string>
 

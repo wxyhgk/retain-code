@@ -8,7 +8,7 @@ import type { PromptResponse } from '@agentclientprotocol/sdk/unstable'
 import type { TokenTotals } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import { addTokenTotals } from '../session-updates'
-import { versionAtLeast } from '../versions'
+import { versionAtLeast } from '../../node/versions'
 import { mapModelUsage, mapTokenTotals } from './mapper'
 
 export const AGY_STEERING_VERSION = '1.5.15'

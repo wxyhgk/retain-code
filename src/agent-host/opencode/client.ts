@@ -6,7 +6,7 @@ import os from 'node:os'
 import type { AgentProvider, AgentProviderAction } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import { t } from '../i18n'
 import { proxyFetch } from '../proxy-fetch'
 import {

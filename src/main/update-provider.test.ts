@@ -2,7 +2,7 @@ import { generateKeyPairSync, sign } from 'node:crypto'
 import type { CancellationToken, Provider } from 'electron-updater'
 import { describe, expect, it, vi } from 'vitest'
 import type { UpdateChannel } from '@shared/updates'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 import { sourcesProvider } from './update-provider'
 import {
   GITHUB_SOURCE,

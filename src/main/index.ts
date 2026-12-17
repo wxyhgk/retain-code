@@ -176,7 +176,7 @@ import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
 import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
 import { isOpenedAtLogin, startMode, syncLoginItem } from './login-item'
 import {
@@ -215,9 +215,9 @@ import {
   newRelayKey,
   setAccessKeyFor,
   type IdentityCipher,
-} from './remote-identity'
+} from '../node/remote-identity'
 import { watchPresence } from './presence'
-import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
+import { watchClockJump, type ClockJumpWatcher } from '../node/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from './own-relay'
 import {
@@ -226,13 +226,13 @@ import {
   resolveBotWebhookRoute,
   sameRelayFeatureList,
 } from './webhook-route'
-import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
+import { checkRelayHere, createPinnedRelayFetch } from '../node/relay-net'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
-import { readJsonFile } from './json-file'
+import { readJsonFile } from '../node/json-file'
 import { MarketKeys, marketKeysFile } from './market-keys'
-import { SshAuditLog, sshAuditFile } from './ssh-audit'
-import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
+import { SshAuditLog, sshAuditFile } from '../node/ssh-audit'
+import { SshSecretsStore, sshSecretsFile } from '../node/ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
 import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
 import {
@@ -248,7 +248,7 @@ import { MarketUnauthorized, runMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
-import { devicePlatformForRun, systemReleaseForRun } from './system-name'
+import { devicePlatformForRun, systemReleaseForRun } from '../node/system-name'
 import { rendererPage } from './renderer'
 import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'

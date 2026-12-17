@@ -86,8 +86,8 @@ import {
   type ThemeSafeModeState,
   type ThemesState,
 } from '@shared/themes'
-import { readJsonFile, writeFileAtomic } from './json-file'
-import { createLogger, describeError } from './log'
+import { readJsonFile, writeFileAtomic } from '../node/json-file'
+import { createLogger, describeError } from '../node/log'
 
 const log = createLogger('themes')
 

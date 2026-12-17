@@ -22,7 +22,7 @@ import {
   writeAccount,
   type StoredAccount,
 } from '../main/account/store'
-import type { IdentityCipher } from '../main/remote-identity'
+import type { IdentityCipher } from '../node/remote-identity'
 
 class NotSignedIn extends Error {}
 

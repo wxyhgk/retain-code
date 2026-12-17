@@ -7,7 +7,7 @@ import { ACP_FOLDERS_DRIVER } from './acp/driver'
 import { inspectGeminiSavedAuth } from './acp/gemini-auth'
 import { GEMINI } from './agents/gemini'
 import type { HostedContext } from './driver'
-import type { Env } from './find-command'
+import type { Env } from '../node/find-command'
 import { geminiFolderHold, qwenFolderHold } from './folder-holds'
 
 const dirs: string[] = []

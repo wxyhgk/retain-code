@@ -7,7 +7,7 @@ import { createReadStream } from 'node:fs'
 import { mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { t, tEnglish } from './i18n'
-import type { Logger } from './log'
+import type { Logger } from '../node/log'
 import { GITHUB_SOURCE, releaseFileUrl, SourceRun } from './update-sources'
 import { errorMessage } from './update-state'
 

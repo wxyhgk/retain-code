@@ -3,7 +3,7 @@
 // 2. 兼容未来上游在 ACP v1/v2 `sessionCapabilities.fork` 或 `_meta.antigravity` 开放原生消息点分叉；
 // 3. 识别旧版 CLI 或上游拒绝 `session/fork` 的方法不存在错误以便优雅降级提示。
 
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 
 /** Antigravity CLI 引入标准 ACP `session/fork` 支持的最低版本。 */
 export const AGY_FORK_MIN_VERSION = '1.5.23'

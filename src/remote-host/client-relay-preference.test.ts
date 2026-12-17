@@ -586,7 +586,7 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
   it('measures own relays without authorization headers and excludes them from official stats', async () => {
     const requests: { url: string; headers?: Record<string, string>; pin?: string }[] = []
     vi.resetModules()
-    vi.doMock('./relay-net', () => ({
+    vi.doMock('../node/relay-net', () => ({
       jsonOf: (text: string) => JSON.parse(text) as unknown,
       relayRequest: async (
         url: string,
@@ -617,7 +617,7 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
     })
     cleanups.push(async () => {
       await loaded.stop()
-      vi.doUnmock('./relay-net')
+      vi.doUnmock('../node/relay-net')
     })
 
     await loaded.measureOwnRelays([{ id: 'own', url: OWN, pin: PIN }], true)

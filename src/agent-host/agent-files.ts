@@ -9,7 +9,7 @@ import type { FileContent } from '@shared/files'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
 import { t } from './i18n'
-import { isAbsolutePath, isInside } from './paths'
+import { isAbsolutePath, isInside } from '../node/paths'
 import {
   DEFAULT_AGY_APP_DATA_DIR,
   isSafeAgyAppDataDir,

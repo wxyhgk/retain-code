@@ -6,8 +6,8 @@ import { execFile } from 'node:child_process'
 import { open, readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { findCommand, isExecutableFile, pathEntries, type Env } from './find-command'
-import { compareVersions, normalizeVersion } from './versions'
+import { findCommand, isExecutableFile, pathEntries, type Env } from '../node/find-command'
+import { compareVersions, normalizeVersion } from '../node/versions'
 
 const MAX_NPMRC_BYTES = 64 * 1024
 const NPM_PREFIX_TIMEOUT_MS = 3_000

@@ -11,7 +11,7 @@ import type { Platform } from '@shared/platform'
 import type { ProviderAuthKind, ProviderEndpoints, ProviderProtocol } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { resolveCodexHome } from '../codex/originator'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 import { isObject, readSettings } from '../settings-file'
 import {
   hostLabelOf,

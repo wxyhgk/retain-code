@@ -135,7 +135,7 @@ vi.mock('electron', () => ({
   screen: mocks.screen,
 }))
 
-vi.mock('./log', () => ({
+vi.mock('../node/log', () => ({
   createLogger: () => ({
     debug: vi.fn(),
     info: vi.fn(),

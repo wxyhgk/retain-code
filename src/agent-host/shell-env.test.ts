@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import type { AgentProxySettings, ProxySettings } from '@shared/settings'
-import type { Env } from './find-command'
+import type { Env } from '../node/find-command'
 import {
   applyAgentProxy,
   applyProxy,

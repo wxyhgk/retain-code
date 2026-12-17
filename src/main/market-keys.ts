@@ -19,9 +19,9 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
-import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
-import type { Logger } from './log'
-import type { IdentityCipher } from './remote-identity'
+import { quarantineFile, readJsonFile, writeFileAtomic } from '../node/json-file'
+import type { Logger } from '../node/log'
+import type { IdentityCipher } from '../node/remote-identity'
 import { MAX_MARKET_SERVERS } from './settings-schema'
 
 /** The values of each server's inputs, by server id and input name, for the agent host alone. */

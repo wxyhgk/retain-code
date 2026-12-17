@@ -14,11 +14,11 @@ import {
   type ProgramOptions,
   type ProgramRun,
 } from './adapter-install'
-import type { Env } from './find-command'
+import type { Env } from '../node/find-command'
 import { t } from './i18n'
 import type { Fetch } from './proxy-fetch'
 import { readLimited } from './registry'
-import { compareVersions, highestVersion, isVersion, normalizeVersion } from './versions'
+import { compareVersions, highestVersion, isVersion, normalizeVersion } from '../node/versions'
 
 /**
  * An npm version range, as a dependency names it. It reaches npm's command line, through cmd.exe

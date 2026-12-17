@@ -21,7 +21,7 @@ import {
 } from '../git/exec'
 import { t } from '../i18n'
 import { mapLimit } from '../map-limit'
-import { canonicalizePath, folderName, isInside, pathKey, samePath } from '../paths'
+import { canonicalizePath, folderName, isInside, pathKey, samePath } from '../../node/paths'
 import { processControl, type ProcessControl } from '../process-tree'
 import type { WorktreeRecord } from '../storage'
 import type {

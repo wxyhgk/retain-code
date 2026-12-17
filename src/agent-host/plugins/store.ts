@@ -28,7 +28,7 @@ import {
 } from '@shared/plugins'
 import { isAgentId, type AgentId } from '@shared/agents'
 import { SKILL_NAME } from '@shared/marketplace'
-import { isAbsolutePath } from '../paths'
+import { isAbsolutePath } from '../../node/paths'
 import { JsonFile, type LogFn, type Migration } from '../storage'
 import {
   parseActions,

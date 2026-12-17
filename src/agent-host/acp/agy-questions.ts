@@ -13,7 +13,7 @@ import type {
 import type { PendingQuestion, PermissionOption, QuestionAnswer } from '@shared/thread'
 import type { SessionTarget } from '../connection'
 import { t } from '../i18n'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 import { mapPermissionToolCall } from './mapper'
 
 export const AGY_QUESTIONS_VERSION = '1.5.15'

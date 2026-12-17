@@ -6,7 +6,7 @@ import {
   validateGlobalShortcut,
   type ToggleWindowShortcutStatus,
 } from '@shared/shortcuts'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('global-shortcut')
 

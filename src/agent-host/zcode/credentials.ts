@@ -7,7 +7,7 @@ import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:
 import path from 'node:path'
 import type { AgentAccount } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
-import { deleteEnv, getEnv, type Env } from '../find-command'
+import { deleteEnv, getEnv, type Env } from '../../node/find-command'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { mergeLoopbackNoProxy } from '../shell-env'
 import { notifyStorageWrite } from '../storage'

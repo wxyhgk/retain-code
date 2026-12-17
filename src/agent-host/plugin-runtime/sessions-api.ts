@@ -9,7 +9,7 @@ import type { Platform } from '@shared/platform'
 import { pluginStarter } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
 import { cutStart, trimTurnAssistant, type HistoryPage } from '../carried-context'
-import { samePath } from '../paths'
+import { samePath } from '../../node/paths'
 import {
   LIST_DEFAULT,
   LIST_LIMIT,

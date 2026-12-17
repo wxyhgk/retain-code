@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CONFIG_SYNC_DOMAINS } from '@shared/config-sync'
-import type { IdentityCipher } from '../remote-identity'
+import type { IdentityCipher } from '../../node/remote-identity'
 import {
   buildSyncAad,
   decodeKeyHandoff,

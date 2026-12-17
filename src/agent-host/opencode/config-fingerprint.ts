@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 
 /** One directory and the filenames within it whose changes affect OpenCode's configuration. */
 export interface OpenCodeWatchTarget {

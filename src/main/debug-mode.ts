@@ -21,7 +21,7 @@ import {
   removePortsFile,
 } from '@shared/log/debug-inspector'
 import { broadcast } from './events'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('debug')
 

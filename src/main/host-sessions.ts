@@ -15,7 +15,7 @@ import { DEVICE_ID } from '@shared/remote/device'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { MediaReadParams } from '@shared/remote/streams'
 import { t } from './i18n'
-import { createLogger } from './log'
+import { createLogger } from '../node/log'
 
 const log = createLogger('host-sessions')
 

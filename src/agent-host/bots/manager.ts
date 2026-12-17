@@ -245,7 +245,7 @@ import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sess
 import type { ToolDelivery } from '../session-tools'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
-import { canonicalizePath, pathKey, samePath } from '../paths'
+import { canonicalizePath, pathKey, samePath } from '../../node/paths'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
 import {

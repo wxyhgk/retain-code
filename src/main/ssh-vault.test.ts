@@ -3,16 +3,16 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createLogger } from './log'
-import type { IdentityCipher } from './remote-identity'
-import { SshAuditLog, sshAuditFile } from './ssh-audit'
+import { createLogger } from '../node/log'
+import type { IdentityCipher } from '../node/remote-identity'
+import { SshAuditLog, sshAuditFile } from '../node/ssh-audit'
 import {
   SshSecretsStore,
   deriveSshKeyFingerprint,
   parseSshPublicKeyFilter,
   sshSecretsFile,
-} from './ssh-secrets'
-import { sshKnownHostsFile } from './ssh-known-hosts'
+} from '../node/ssh-secrets'
+import { sshKnownHostsFile } from '../node/ssh-known-hosts'
 import { SshVault, isSshAgentSocketPath, sshVaultFile } from './ssh-vault'
 import { utils as sshUtils } from 'ssh2'
 

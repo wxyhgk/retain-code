@@ -6,7 +6,7 @@
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import { isConfigValue, type ConfigOption, type PendingConfig } from '@shared/thread'
 import { t } from '../i18n'
-import { compareVersions } from '../versions'
+import { compareVersions } from '../../node/versions'
 import { MODE_OPTION } from './agy-plan'
 import { isValidAgyModelId } from './agy-model'
 

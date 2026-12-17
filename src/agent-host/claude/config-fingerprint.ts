@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { pathKey } from '../paths'
+import { pathKey } from '../../node/paths'
 
 /** Claude Code 配置文件快照，用于检测外部设置变更（含原子替换与同秒覆写）。 */
 export interface ClaudeConfigSnapshot {

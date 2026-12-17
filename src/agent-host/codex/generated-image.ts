@@ -7,7 +7,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { readBytes } from '../files'
 import { imageType } from '../media'
-import { canonicalizePath, isAbsolutePath, isInside, samePath } from '../paths'
+import { canonicalizePath, isAbsolutePath, isInside, samePath } from '../../node/paths'
 import { IMAGE_GENERATION_MAX_BYTES } from './mapper'
 
 const SAFE_THREAD_ID = /^[^\\/\0]+$/

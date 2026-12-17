@@ -13,7 +13,7 @@ import type {
   SshSecretsPush,
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
-import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
+import { formatHostKeyFingerprint } from '../../node/ssh-secrets'
 import { parseRemoteListeningPorts, parseRemoteListeningPortsOutput } from './port-forward'
 import {
   SSH_FORWARD_PORT,

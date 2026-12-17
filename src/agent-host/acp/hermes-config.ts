@@ -13,7 +13,7 @@ import path from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
-import { getEnv, type Env } from '../find-command'
+import { getEnv, type Env } from '../../node/find-command'
 
 /** Internal `_meta` key used to carry legacy ACP `result.models` past SDK Zod parsing. */
 export const SESSION_MODELS_META = 'sh.kettu/session-models'

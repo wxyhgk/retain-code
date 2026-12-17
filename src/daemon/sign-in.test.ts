@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccountApi, type AccountFetch } from '../main/account/service'
 import { accountFile, readAccount, writeAccount } from '../main/account/store'
-import type { IdentityCipher } from '../main/remote-identity'
+import type { IdentityCipher } from '../node/remote-identity'
 import { DaemonSignIn } from './sign-in'
 
 const plainCipher: IdentityCipher = {

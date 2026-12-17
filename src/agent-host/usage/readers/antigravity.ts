@@ -31,7 +31,7 @@ import {
   isSafeAgyAppDataDir,
   isSafeAgySessionId,
 } from '../../acp/agy-store'
-import { normalizeLocalPath } from '../../paths'
+import { normalizeLocalPath } from '../../../node/paths'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
   normalizeModel,

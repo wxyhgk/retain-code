@@ -13,7 +13,7 @@ import type {
   SignedReleaseManifest,
 } from '@shared/native-plugins'
 import type { ProxySettings, SettingsFile } from '@shared/settings'
-import { createLogger } from '../main/log'
+import { createLogger } from '../node/log'
 import {
   NativePluginRuntime,
   type NativePluginDataSocketProvisioner,

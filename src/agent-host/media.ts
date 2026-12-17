@@ -27,7 +27,7 @@ import {
 } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { readBytes } from './files'
-import { isAbsolutePath, pathKey } from './paths'
+import { isAbsolutePath, pathKey } from '../node/paths'
 
 /** Enough for any signature, and for a JPEG's frame header behind its metadata. */
 const HEAD_BYTES = 64 * 1024

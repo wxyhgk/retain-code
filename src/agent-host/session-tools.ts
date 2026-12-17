@@ -54,7 +54,7 @@ import { folded, type Caller } from './artifacts/tools'
 import { formatHistoryTurn, HISTORY_TOOL, type HistoryPage } from './carried-context'
 import { allowsBypassPermissions as allowsClaudeBypass } from './claude/config'
 import { HostError } from './errors'
-import { samePath } from './paths'
+import { samePath } from '../node/paths'
 import type { SessionDispatcher } from './session-dispatcher'
 import {
   matchServiceTier,
