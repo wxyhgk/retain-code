@@ -34,6 +34,8 @@ export interface AccountHosts {
   hosts: HostedHost[]
   /** The relay id of the host the page shows, the last one chosen. */
   current: string | null
+  /** Relay ids of hosts removed here by hand, which the account's key does not bring back. */
+  forgotten?: string[]
 }
 
 /** How long the relays have to join a host. */
@@ -57,7 +59,14 @@ export async function loadHosts(accountId: string): Promise<AccountHosts> {
     Partial<AccountHosts> | undefined
   const hosts = Array.isArray(value?.hosts) ? value.hosts.filter(isHostedHost) : []
   const current = typeof value?.current === 'string' ? value.current : null
-  return { hosts, current: hosts.some((h) => h.relay.id === current) ? current : null }
+  const forgotten = Array.isArray(value?.forgotten)
+    ? value.forgotten.filter((id) => typeof id === 'string')
+    : []
+  return {
+    hosts,
+    current: hosts.some((h) => h.relay.id === current) ? current : null,
+    ...(forgotten.length > 0 ? { forgotten } : {}),
+  }
 }
 
 export async function saveHosts(accountId: string, hosts: AccountHosts): Promise<void> {
@@ -67,7 +76,26 @@ export async function saveHosts(accountId: string, hosts: AccountHosts): Promise
 /** The hosts with `host` added, or put in place of the one with its relay id; shown from now on. */
 export function withHost(hosts: AccountHosts, host: HostedHost): AccountHosts {
   const others = hosts.hosts.filter((h) => h.relay.id !== host.relay.id)
-  return { hosts: [...others, host], current: host.relay.id }
+  const forgotten = hosts.forgotten?.filter((id) => id !== host.relay.id) ?? []
+  return {
+    hosts: [...others, host],
+    current: host.relay.id,
+    ...(forgotten.length > 0 ? { forgotten } : {}),
+  }
+}
+
+/** The most removed hosts remembered, the newest ones. */
+const MAX_FORGOTTEN = 100
+
+/** The hosts without the one at `id`, which stays away until it is paired by hand again. */
+export function withoutHost(hosts: AccountHosts, id: string): AccountHosts {
+  const rest = hosts.hosts.filter((h) => h.relay.id !== id)
+  const forgotten = (hosts.forgotten ?? []).filter((known) => known !== id)
+  return {
+    hosts: rest,
+    current: rest[0]?.relay.id ?? null,
+    forgotten: [...forgotten, id].slice(-MAX_FORGOTTEN),
+  }
 }
 
 /** The host the page shows: the one chosen last, else the first. */

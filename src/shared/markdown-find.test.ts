@@ -20,7 +20,7 @@ const baseContext: MarkdownPreviewFindContext = {
   layerOpen: false,
   inFilesPanel: false,
   usedFilesPane: false,
-  hasVisibleMarkdownReader: true,
+  hasFindablePreview: true,
 }
 
 describe('canTriggerMarkdownPreviewFind', () => {
@@ -38,13 +38,13 @@ describe('canTriggerMarkdownPreviewFind', () => {
     ).toBe(false)
   })
 
-  it('does not trigger when the Files panel is not showing a Markdown preview', () => {
+  it('does not trigger when the Files panel is not showing a preview with a find bar', () => {
     expect(
       canTriggerMarkdownPreviewFind({
         ...baseContext,
         inFilesPanel: true,
         usedFilesPane: true,
-        hasVisibleMarkdownReader: false,
+        hasFindablePreview: false,
       }),
     ).toBe(false)
   })

@@ -14,6 +14,7 @@ import {
 } from '../main/account/service'
 import {
   openToken,
+  issuedBy,
   readAccount,
   removeAccount,
   sealToken,
@@ -100,7 +101,7 @@ export class DaemonSignIn {
       const tokens = await retryRefresh(
         async () => {
           const stored = await readAccount(this.file, this.warn)
-          if (!stored) throw new NotSignedIn()
+          if (!stored || !issuedBy(stored, this.api.base)) throw new NotSignedIn()
           latestStored = stored
           const refreshToken = await openToken(stored, this.cipher)
           return this.api.refresh(DAEMON_CLIENT, refreshToken)

@@ -93,6 +93,11 @@
       "description": "默认开启。更新重启后自动续跑被打断的运行中会话，跳过重启前等待你确认或输入的会话；关闭后改为仅标记中断，由你手动点击继续。",
       "keywords": "更新 重启 中断 自动续跑 自动继续 恢复 会话 update restart interrupt auto resume continue"
     },
+    "autoResumeAfterRestart": {
+      "name": "崩溃或重启后自动继续会话",
+      "description": "默认关闭。崩溃或普通重启打断运行中的会话后，自动发送一条提示，让它先确认哪些步骤已经生效，再接着做。等待你确认或输入的会话、24 小时以前被打断的会话，以及短时间内反复被打断的会话会跳过。",
+      "keywords": "崩溃 重启 退出 中断 自动续跑 自动继续 恢复 会话 crash restart interrupt auto resume continue"
+    },
     "confirmQuit": {
       "name": "退出前先询问",
       "keywords": "退出 确认 quit confirm",
@@ -122,6 +127,11 @@
       "name": "允许智能体输入密码",
       "description": "智能体可以输入你给它的或项目里写着的密码和验证码，比如测试账号的。它输入的内容会经过它的模型 API。",
       "keywords": "密码 登录 验证码 测试账号 password sudo ssh sign in login test account code"
+    },
+    "blockAgentPush": {
+      "name": "智能体可以提交，不能推送",
+      "description": "智能体运行的 git 照常提交和拉取，但推送不出去。这是提醒，不是沙箱：智能体有办法绕过，单独设置了推送地址的远程仓库和 gh 等工具也不受限制。你在 Kettu 里发起的推送、拉取请求和自动修复照常可用。智能体做完手头的工作、下次启动时生效。",
+      "keywords": "git push commit 推送 提交 远程 防护 阻止 智能体"
     },
     "lightModel": {
       "name": "轻量任务的模型",
@@ -972,7 +982,12 @@
       "service": "账号服务没能完成登录，请重试。",
       "disabled": "这个 Kettu 账号已被停用。如需帮助，请联系 hello@kettu.sh。",
       "device-limit": "这个账号的设备已满。请先在官网登出一台，再重新登录。",
-      "local": "Kettu 没能在浏览器中打开登录页面。"
+      "local": "Kettu 没能在浏览器中打开登录页面。",
+      "password": "邮箱或密码不对。",
+      "attempts": "密码错误次数过多，请过几分钟再试。",
+      "email-taken": "这个邮箱已经有账号了，请直接登录。",
+      "sign-up-closed": "这台服务器不接受新账号，请联系管理它的人。",
+      "sign-up-code": "注册码不对，请联系管理服务器的人。"
     },
     "plainText": "此系统没有钥匙串，登录信息会以不加密的方式保存。",
     "plan": {
@@ -1020,6 +1035,49 @@
     },
     "groups": {
       "storage": "云端存储"
+    },
+    "password": {
+      "email": "邮箱",
+      "password": "密码",
+      "again": "再输一次密码",
+      "current": "当前密码",
+      "new": "新密码",
+      "code": "注册码",
+      "create": "创建账号",
+      "createInstead": "创建新账号",
+      "haveOne": "我已有账号",
+      "noReset": "密码无法找回：它用来解锁你的密钥，服务器也看不到它。",
+      "change": "修改密码",
+      "changeHint": "其他设备会退出登录，已同步的内容不受影响。",
+      "changed": "密码已修改，其他设备已退出登录。",
+      "problems": {
+        "email": "请输入邮箱地址。",
+        "password": "请输入密码。",
+        "short_other": "至少 {{count}} 个字符。",
+        "mismatch": "两次输入的密码不一致。",
+        "code": "请输入注册码。"
+      }
+    },
+    "server": {
+      "title": "登录自己的服务器",
+      "intro": "在自己的服务器上用一个账号，就能连通所有电脑和浏览器，并同步 SSH 服务器和密钥。",
+      "at": "服务器：{{server}}",
+      "address": "服务器地址",
+      "addressHint": "运行 kettu-account 的地址。在自己的网络里没有证书时，以 http:// 开头。",
+      "continue": "继续",
+      "letIn": "允许我的其他设备连接这台电脑",
+      "letInHint": "会开启远程访问。登录同一账号的设备无需配对就能连上。",
+      "restarts": "Kettu 会重启，以使用这台服务器。",
+      "useOwn": "使用自己的服务器…",
+      "useOfficial": "改用 Kettu 官方服务",
+      "using": "未登录 {{server}}。",
+      "pending": "已登录 {{server}}，重启 Kettu 后生效。",
+      "restart": "重启",
+      "problems": {
+        "address": "请输入 https 地址；只有在自己的网络里才能用 http。",
+        "network": "连不上这台服务器，请检查地址和网络。",
+        "no-server": "这个地址不是 Kettu 账号服务器。"
+      }
     }
   },
   "browser": {
@@ -2100,6 +2158,14 @@
       "unarchived": {
         "name": "未归档的子会话数",
         "description": "一个父会话下最多同时保留几个未归档的子会话（留空表示无限制）。"
+      },
+      "tokens": {
+        "name": "每个会话的 token 数",
+        "description": "智能体开的一个会话最多用多少 token：按各轮实际用量计（不含缓存读取），上下文更大时按上下文计。超过后会停下这一轮，并拒绝智能体继续给它发消息；你仍然可以在里面发消息。有些智能体在一轮结束时才报告用量，可能会超出。开在其他电脑上的会话和 Bot 的工作不计入（留空表示无限制）。"
+      },
+      "refuseRepeats": {
+        "name": "拒绝重复的任务",
+        "description": "如果新任务和这个会话已经开出、仍在运行的任务几乎一样，并且用的是同一个智能体和项目，就拒绝再开。默认关闭。"
       }
     },
     "workflow": {
@@ -4353,6 +4419,18 @@
       "semanticPlaceholder": "语义搜索记忆…",
       "semanticBadge": "语义检索",
       "none": "没有和“{{query}}”匹配的记忆"
+    },
+    "upkeep": {
+      "group": "值得整理",
+      "note": "根据标题、内容和日期比对得出。在你编辑或删除之前，不会有任何改动。",
+      "pair": "{{first}} 和 {{second}}",
+      "conflict": "两条记忆标题相同，内容却不同",
+      "duplicate": "这两条记忆内容几乎一样",
+      "stale_other": "已有 {{count}} 个月没改动，请确认是否仍然成立",
+      "open": "打开",
+      "openOlder": "打开较旧的",
+      "openNewer": "打开较新的",
+      "dismiss": "忽略"
     },
     "loadMore": "加载更多",
     "showMore": "再显示 {{count}} 条"

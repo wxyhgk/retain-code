@@ -2008,11 +2008,12 @@ export class AgentManager {
         if (slot) await this.stopProcess(slot)
       }),
     )
-    // Recycle idle processes (and defer busy ones) whose effective proxy changed so the next start
-    // picks up the new proxy environment without interrupting running turns.
+    // Recycle idle processes (and defer busy ones) whose effective proxy, or whether they may push,
+    // changed so the next start picks up the new environment without interrupting running turns.
     const removedOrOff = new Set<AgentId>([...removed, ...turnedOff])
-    const proxyChangedSlots = [...this.slots.values()].filter((slot) => {
+    const envChangedSlots = [...this.slots.values()].filter((slot) => {
       if (removedOrOff.has(slot.id) || this.isDisabled(slot.id)) return false
+      if ((previous.blockAgentPush ?? false) !== (next.blockAgentPush ?? false)) return true
       const beforeProxy = resolveEffectiveAgentProxy(
         previous.proxy,
         previous.agentProxies?.[slot.id],
@@ -2020,7 +2021,7 @@ export class AgentManager {
       const afterProxy = resolveEffectiveAgentProxy(next.proxy, next.agentProxies?.[slot.id])
       return !sameEffectiveAgentProxy(beforeProxy, afterProxy)
     })
-    await Promise.all(proxyChangedSlots.map((slot) => this.reconcileProxyRuntime(slot)))
+    await Promise.all(envChangedSlots.map((slot) => this.reconcileProxyRuntime(slot)))
     // A default agent's folder from before agents could be added can only be cleared, which
     // gives its account, limits and prepared session back to the harness's default folder.
     for (const h of this.harnesses.values()) {

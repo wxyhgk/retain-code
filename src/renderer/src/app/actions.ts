@@ -169,6 +169,7 @@ import {
   showCreatedSession,
   useViewStore,
 } from '@renderer/stores/view'
+import { forgetDraftSync } from './draft-sync'
 import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
 import {
@@ -1137,6 +1138,7 @@ export function sessionRemoved(sessionId: string): void {
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
+  forgetDraftSync(sessionId)
   clearSessionCancelRestore(sessionId)
   dropAttachments(sessionId)
   removeStashedPromptsForDeletedSession(sessionId)

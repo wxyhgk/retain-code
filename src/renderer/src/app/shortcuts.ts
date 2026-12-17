@@ -618,7 +618,8 @@ export function useKeyboardShortcuts(): void {
       ) {
         return run(event, () => emitAppEvent({ kind: 'find-in-browser' }))
       }
-      // Finding in the Files pane's Markdown preview when Files holds focus or was used last.
+      // Finding in the Files pane's preview of Markdown, a PDF, a Word file or a workbook, when
+      // Files holds focus or was used last.
       // Edit mode (`editing`) stays untouched so CodeMirror handles its own search panel.
       if (key === 'f') {
         const lastPane = usedPane()
@@ -628,8 +629,8 @@ export function useKeyboardShortcuts(): void {
         const filesPanel =
           focusedFilesPanel ??
           (lastPane?.kind === 'files' ? visibleFilesPanel(lastPane.projectPath) : null)
-        const markdownReader = filesPanel ? visibleMarkdownReader(filesPanel) : null
-        const target = markdownReader?.dataset.markdownReader ?? ''
+        const preview = filesPanel ? visibleFindablePreview(filesPanel) : null
+        const target = preview?.dataset.fileFind ?? ''
         if (
           target !== '' &&
           canTriggerMarkdownPreviewFind({
@@ -641,7 +642,7 @@ export function useKeyboardShortcuts(): void {
             layerOpen: layerOpen(),
             inFilesPanel: focusedFilesPanel !== null,
             usedFilesPane: lastPane?.kind === 'files',
-            hasVisibleMarkdownReader: markdownReader !== null,
+            hasFindablePreview: preview !== null,
           })
         ) {
           return run(event, () => emitAppEvent({ kind: 'find-in-file', target }))
@@ -852,8 +853,8 @@ function visibleFilesPanel(projectPath: string): HTMLElement | null {
   return null
 }
 
-function visibleMarkdownReader(filesPanel: Element): HTMLElement | null {
-  for (const el of filesPanel.querySelectorAll<HTMLElement>('[data-markdown-reader]')) {
+function visibleFindablePreview(filesPanel: Element): HTMLElement | null {
+  for (const el of filesPanel.querySelectorAll<HTMLElement>('[data-file-find]')) {
     if (!el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true })) return el
   }
   return null

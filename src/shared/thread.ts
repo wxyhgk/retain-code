@@ -244,6 +244,11 @@ export interface SessionView {
    * background commands, or scheduled timers) while its prompt stays open.
    */
   waitingBackground?: boolean
+  /**
+   * Ephemeral: the agent sends a failed request to its model again; null once the model answers.
+   * One from before `turnStartedAt` is of an earlier turn, which ended while it still retried.
+   */
+  retry?: RequestRetry | null
   /** How fast the model writes, for an agent whose stream times its requests. */
   speed?: OutputSpeed
   /** Latest main-thread request, used for real cache hit rate and usage details. */
@@ -285,6 +290,36 @@ export interface SessionView {
   interrupted?: SessionInterrupted | null
   /** 当前会话关联的 Swarm 协同全量快照；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmSnapshot | null
+}
+
+/** A request an agent sends to its model again; what the agent did not report is null. */
+export interface RequestRetry {
+  /** Epoch ms when the agent reported it. */
+  at: number
+  /** Which retry it is, from 1. */
+  attempt: number | null
+  /** How many retries the agent makes before it gives up. */
+  max: number | null
+  /** How long the agent waits before it sends the request, in ms. */
+  waitMs: number | null
+}
+
+/** A retry from an agent's own numbers, each dropped when it makes no sense. */
+export function requestRetry(
+  at: number,
+  raw: { attempt?: unknown; max?: unknown; waitMs?: unknown },
+): RequestRetry {
+  const count = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+  const attempt = count(raw.attempt)
+  const max = count(raw.max)
+  const { waitMs } = raw
+  return {
+    at,
+    attempt,
+    max: attempt !== null && max !== null && max >= attempt ? max : null,
+    waitMs: typeof waitMs === 'number' && Number.isFinite(waitMs) && waitMs >= 0 ? waitMs : null,
+  }
 }
 
 /** Why an actively running session was interrupted before its turn finished. */

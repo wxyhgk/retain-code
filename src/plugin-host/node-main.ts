@@ -3,12 +3,14 @@
 // `plugin-host:init` names.
 
 import { startHostInspector } from '@shared/log/debug-inspector'
+import { watchLoopStalls } from '@shared/log/loop-stalls'
 import { startHostLog } from '@shared/log/process-log'
 import type { MainToPluginHost, PluginHostToMain } from '@shared/plugin-host'
 import { listenPorts } from '@shared/socket-port'
 import { startPluginHost } from './start'
 
 startHostLog('plugin-host')
+watchLoopStalls()
 startHostInspector()
 
 function send(message: PluginHostToMain): void {

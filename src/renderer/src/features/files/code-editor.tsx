@@ -32,17 +32,18 @@ import {
   fileNameFromPath,
   fileNameWithLowercaseExtension,
 } from '@shared/code-language'
-import type { FileContent } from '@shared/files'
+import { isMarkdownPath, type FileContent } from '@shared/files'
 import type { MarkdownModeAnchor } from '@shared/markdown-scroll-anchor'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDark } from '@renderer/hooks/use-dark'
 import { i18n } from '@renderer/lib/i18n'
-import type { FileReviewItem } from '@renderer/stores/file-reviews'
+import { moveFileReviews, type FileReviewItem } from '@renderer/stores/file-reviews'
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
 import { editorTheme } from './code-theme'
 import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
 import { noteRange } from './code-note-mark'
-import { lineBreakOf, lineChange } from './editor-text'
+import { lineBreakOf, lineChanges } from './editor-text'
+import { pastePictures } from './paste-picture'
 
 type TextContent = Extract<FileContent, { kind: 'text' }>
 
@@ -471,6 +472,7 @@ function createBuffer(
     language.of([]),
     loadLanguage(matchEditorLanguage(filenamePath)),
     readOnly.of(EditorState.readOnly.of(!content.editable)),
+    isMarkdownPath(filenamePath) ? pastePictures(projectPath, buffer) : [],
     marked,
     noteRange,
     reviewField,
@@ -488,6 +490,38 @@ function createBuffer(
   return buffer
 }
 
+/**
+ * Makes `text` the file's unsaved edits, whether the text editor shows or another editor of it:
+ * one step of the same history the text editor undoes, on the file as `content` read it.
+ */
+// Beside the extensions it needs; only the hot reload of this file pays for the second export.
+// eslint-disable-next-line react-refresh/only-export-components
+export function editBufferText(
+  projectPath: string,
+  path: string,
+  content: TextContent,
+  text: string,
+  filenamePath = path,
+): void {
+  let buffer = getBuffer(projectPath, path)
+  if (!buffer || (buffer.version !== content.version && buffer.state.doc.eq(buffer.base))) {
+    buffer = createBuffer(projectPath, path, content, [], filenamePath)
+    putBuffer(projectPath, buffer)
+  }
+  const { state } = buffer
+  const changes = textChanges(state, text.split(/\r\n?|\n/))
+  if (changes.length > 0 && buffer.view) {
+    buffer.view.dispatch({ changes, userEvent: 'input' })
+  } else if (changes.length > 0) buffer.state = state.update({ changes }).state
+  setDirty(projectPath, path, !buffer.state.doc.eq(buffer.base))
+}
+
+const textChanges = (state: EditorState, lines: string[]) =>
+  lineChanges(state.doc.toJSON(), lines).map((change) => ({
+    ...change,
+    insert: Text.of(change.insert),
+  }))
+
 /** Starts the file's buffer over from `content` and shows it in `editor`. */
 function startBuffer(
   editor: EditorView,
@@ -498,6 +532,7 @@ function startBuffer(
   filenamePath = path,
 ): void {
   const buffer = createBuffer(projectPath, path, content, colors, filenamePath)
+  buffer.view = editor
   putBuffer(projectPath, buffer)
   editor.setState(buffer.state)
 }
@@ -516,11 +551,8 @@ function reload(
     startBuffer(view, projectPath, buffer.path, content, colors, filenamePath)
     return
   }
-  const change = lineChange(state.doc.toJSON(), content.text.split(state.lineBreak))
   view.dispatch({
-    ...(change && {
-      changes: { ...change, insert: Text.of(change.insert.length ? change.insert : ['']) },
-    }),
+    changes: textChanges(state, content.text.split(state.lineBreak)),
     effects: readOnly.reconfigure(EditorState.readOnly.of(!content.editable)),
     annotations: [fromDisk.of(true), Transaction.addToHistory.of(false)],
   })
@@ -604,6 +636,18 @@ export default function CodeEditor({
     onEditorBlur?.()
   })
 
+  // A note stays on its lines while others come and go above them.
+  const moveReviews = useEffectEvent((tr: Transaction) => {
+    const { doc } = tr.startState
+    moveFileReviews(panel, file.path, ({ startLine, endLine }) => {
+      if (startLine < 1 || endLine > doc.lines || startLine > endLine) return null
+      const from = tr.changes.mapPos(doc.line(startLine).from, 1)
+      const to = tr.changes.mapPos(doc.line(endLine).to, -1)
+      const start = tr.newDoc.lineAt(Math.min(from, to)).number
+      return { startLine: start, endLine: Math.max(start, tr.newDoc.lineAt(to).number) }
+    })
+  })
+
   // Mount directly with the file's resolved buffer state; a cached buffer keeps its edits,
   // history and scroll position without an intermediate empty EditorView or redundant reconfigure.
   const mountEditor = useEffectEvent((parent: HTMLDivElement): EditorView => {
@@ -621,7 +665,15 @@ export default function CodeEditor({
       themeCompartment: theme,
       colors: colors.current,
       scroll: viewScroll.get(`${projectPath}\0${panel}\0${file.path}`),
-      createView: (state) => new EditorView({ parent, state }),
+      createView: (state) =>
+        new EditorView({
+          parent,
+          state,
+          dispatchTransactions: (transactions, view) => {
+            view.update(transactions)
+            for (const tr of transactions) if (tr.docChanged) moveReviews(tr)
+          },
+        }),
     })
     return editor
   })
@@ -631,6 +683,8 @@ export default function CodeEditor({
   useEffect(() => {
     const editor = mountEditor(box.current!)
     view.current = editor
+    const shown = getBuffer(projectPath, file.path)
+    if (shown) shown.view = editor
     // Taken as it scrolls: by the time this cleans up, the editor may be off the page and read 0.
     const remember = () => {
       const buffer = getBuffer(projectPath, file.path)
@@ -697,6 +751,8 @@ export default function CodeEditor({
       editor.dom.removeEventListener('pointerdown', onPointerDown)
       editor.destroy()
       view.current = null
+      const buffer = getBuffer(projectPath, file.path)
+      if (buffer?.view === editor) buffer.view = null
     }
   }, [projectPath, panel, file.path, file.resets])
 

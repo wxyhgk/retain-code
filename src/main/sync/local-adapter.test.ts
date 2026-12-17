@@ -55,7 +55,9 @@ import { loadAccessKey, saveAccessKey } from '../remote-identity'
 import { SettingsStore } from '../settings'
 import { Sharing } from '../sharing'
 import { SshSecretsStore } from '../ssh-secrets'
+import type { Resolve } from '../ssh-config'
 import { SshVault, sshVaultFile } from '../ssh-vault'
+import { SshKeyFiles } from './ssh-key-files'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../themes'
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
@@ -410,6 +412,15 @@ function makeFakeBotSessions(): BotSessionBridge {
   }
 }
 
+function generateValidEd25519Pem(): string {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const pair = sshUtils.generateKeyPairSync('ed25519')
+    const parsed = sshUtils.parseKey(pair.private)
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return pair.private
+  }
+  throw new Error('Failed to generate test Ed25519 key')
+}
+
 async function getBotOrNull(bots: BotManager, botId: string) {
   return bots.get(botId).catch(() => null)
 }
@@ -434,6 +445,9 @@ async function createDesktopDevice(params: {
   marketPackages: Record<string, MarketPackageSpec>
   projects?: Project[]
   enableNewDomains?: boolean
+  /** The account's own key, as from its password, and what `ssh -G` says here. */
+  accountKey?: Uint8Array
+  sshResolve?: Resolve
 }) {
   const userDataPath = path.join(root, params.deviceId)
   await mkdir(userDataPath, { recursive: true })
@@ -705,6 +719,10 @@ async function createDesktopDevice(params: {
       ? {
           marketKeys: marketKeysStub,
           sshSecrets,
+          sshKeyFiles: new SshKeyFiles({
+            enabled: () => params.accountKey !== undefined,
+            resolve: params.sshResolve ?? (async () => 'missing'),
+          }),
           ownRelayKey: {
             read: async () => ownRelayKeyValue,
             write: async (key) => {
@@ -730,6 +748,7 @@ async function createDesktopDevice(params: {
     getAccountStatus: () => PRO_ACCOUNT,
     isCloudEnabled: () => true,
     getAccessToken: async () => 'fake-access-token',
+    getAccountSyncKey: () => params.accountKey ?? null,
     keyStore,
     adapter,
     createBackend: () => params.vault,
@@ -3174,15 +3193,6 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
   })
 
   it('syncs SSH managed credentials, secrets, and bookmark credentialId/signIn bindings across devices while excluding local key_file/ssh_agent', async () => {
-    const generateValidEd25519Pem = (): string => {
-      for (let attempt = 0; attempt < 16; attempt++) {
-        const pair = sshUtils.generateKeyPairSync('ed25519')
-        const parsed = sshUtils.parseKey(pair.private)
-        if (!(parsed instanceof Error) && !Array.isArray(parsed)) return pair.private
-      }
-      throw new Error('Failed to generate test Ed25519 key')
-    }
-
     const vault = new FakeSyncVaultServer()
     const packages = makeStandardPackages()
     const devA = await createDesktopDevice({
@@ -3643,6 +3653,122 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
     } finally {
       await devA.dispose()
       await devB.dispose()
+    }
+  })
+
+  it('syncs every SSH server and key by the key of the account alone, those on disk included', async () => {
+    const vault = new FakeSyncVaultServer()
+    const marketPackages = makeStandardPackages()
+    const accountKey = new Uint8Array(32).fill(5)
+    const filePem = generateValidEd25519Pem()
+    const configPem = generateValidEd25519Pem()
+    const filePath = path.join(root, 'id_file')
+    const configPath = path.join(root, 'id_config')
+    await writeFile(filePath, filePem, { mode: 0o600 })
+    await writeFile(configPath, configPem, { mode: 0o600 })
+    const common = { vault, marketPackages, enableNewDomains: true, accountKey }
+    const devA = await createDesktopDevice({
+      ...common,
+      deviceId: 'key-a',
+      deviceName: 'Mac A',
+      sshResolve: async () => ({
+        stdout: `hostname 10.0.0.2\nuser ops\nport 22\nidentityfile ${configPath}\n`,
+      }),
+    })
+    const server = { port: 22, username: 'ops', groups: [], tier: 'standard' as const, note: '' }
+    const onFile = await devA.sshVault.upsertCredential({
+      name: 'On disk',
+      authType: 'key_file',
+      keyFilePath: filePath,
+    })
+    const fromFile = await devA.sshVault.upsertServer({
+      ...server,
+      alias: 'file-box',
+      host: '10.0.0.1',
+      signIn: 'credential',
+      credentialId: onFile.id,
+    })
+    const fromConfig = await devA.sshVault.upsertServer({
+      ...server,
+      alias: 'config-box',
+      host: '10.0.0.2',
+      signIn: 'ssh_config',
+      source: 'ssh_config',
+    })
+    await devA.service.syncNow()
+    // Signing in on another computer is all it takes: no recovery code, no handoff.
+    const devB = await createDesktopDevice({ ...common, deviceId: 'key-b', deviceName: 'Mac B' })
+    try {
+      const at = (id: string) => devB.sshVault.snapshot().servers.find((item) => item.id === id)
+      const keyOf = (id: string) => devB.sshSecrets.get(at(id)?.credentialId ?? '')?.privateKey
+      expect(keyOf(fromFile.id)).toBe(filePem.trim())
+      expect(keyOf(fromConfig.id)).toBe(configPem.trim())
+      expect(at(fromConfig.id)?.signIn).toBe('credential')
+      // The vault holds neither key, nor where it was, in the clear.
+      const dump = vault.allCiphertextUtf8()
+      for (const secret of [filePem.split('\n')[1]!, configPem.split('\n')[1]!, filePath]) {
+        expect(dump).not.toContain(secret)
+      }
+
+      // An edit made there leaves this computer signing in as it did.
+      await devB.sshVault.upsertServer({
+        ...server,
+        id: fromConfig.id,
+        alias: 'config-box',
+        host: '10.0.0.2',
+        note: 'edited on B',
+        signIn: 'credential',
+        credentialId: at(fromConfig.id)!.credentialId!,
+      })
+      await devB.service.syncNow()
+      await devA.service.syncNow()
+      const back = devA.sshVault.snapshot().servers.find((item) => item.id === fromConfig.id)
+      expect(back).toMatchObject({ note: 'edited on B', signIn: 'ssh_config' })
+      expect(devA.sshVault.snapshot().credentials).toMatchObject([
+        { id: onFile.id, authType: 'key_file', keyFilePath: filePath },
+      ])
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('syncs by itself soon after a change, for an account with its own key alone', async () => {
+    const make = async (accountKey?: Uint8Array) => {
+      const vault = new FakeSyncVaultServer()
+      const device = await createDesktopDevice({
+        vault,
+        marketPackages: makeStandardPackages(),
+        enableNewDomains: true,
+        deviceId: 'soon-a',
+        deviceName: 'Mac A',
+        ...(accountKey ? { accountKey } : {}),
+      })
+      const sync = vi.spyOn(device.service, 'syncNow').mockImplementation(async () => {
+        return device.service.getState()
+      })
+      return { device, sync }
+    }
+    const own = await make(new Uint8Array(32).fill(6))
+    const other = await make()
+    await other.device.service.enableFresh()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (const { device } of [own, other]) {
+        device.service.syncSoon()
+        device.service.syncSoon()
+      }
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(own.sync).toHaveBeenCalledTimes(1)
+      expect(other.sync).not.toHaveBeenCalled()
+      own.device.service.syncSoon()
+      own.device.service.stop()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(own.sync).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+      await own.device.dispose()
+      await other.device.dispose()
     }
   })
 })

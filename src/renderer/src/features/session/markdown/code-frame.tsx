@@ -3,12 +3,13 @@ import {
   lazy,
   Suspense,
   useContext,
+  useRef,
   useState,
   type ComponentProps,
   type ComponentType,
   type CSSProperties,
   type ReactNode,
-  type Ref,
+  type RefObject,
 } from 'react'
 import { TextWrapIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -18,6 +19,7 @@ import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { TurnDots } from '../turn-dots'
 import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
+import { useBlockSource } from './block-source'
 import {
   FOLD_OVER,
   fenceFileName,
@@ -135,8 +137,11 @@ export function CodeFrame({
   isIncomplete,
   name,
   frameRef,
-}: BlockProps & { name?: ReactNode; frameRef?: Ref<HTMLDivElement> }) {
+}: BlockProps & { name?: ReactNode; frameRef?: RefObject<HTMLDivElement | null> }) {
   const { t } = useTranslation('session')
+  const ownRef = useRef<HTMLDivElement>(null)
+  const sourceRef = frameRef ?? ownRef
+  useBlockSource(sourceRef, code, language)
   const defaultWrap = useSettingsStore((s) => s.settings.appearance.codeBlockWrap)
   const defaultExpand = useSettingsStore((s) => s.settings.appearance.codeBlockExpand)
   const [wrapOverride, setWrapOverride] = useState<boolean | null>(null)
@@ -156,7 +161,7 @@ export function CodeFrame({
   const compact = !isIncomplete && !name && !file && !foldable && lineCount <= 3
   return (
     <BlockFrame
-      ref={frameRef}
+      ref={sourceRef}
       data-wrap={wrap || undefined}
       data-compact={compact || undefined}
       // The number column fits the block's last line number.

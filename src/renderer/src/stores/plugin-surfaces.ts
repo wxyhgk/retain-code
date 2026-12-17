@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
+import type { FileEditorDecl } from '@shared/file-editors'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
   missingSettings,
@@ -37,7 +38,17 @@ export interface PluginSettingsSurface {
   settings: PluginSetting[]
 }
 
+/** A plugin that is on and gives files editors, which need no script. */
+export interface PluginEditorSurface {
+  pluginId: string
+  title: string
+  revision: string
+  editors: FileEditorDecl[]
+}
+
 interface HostSurfaces {
+  /** The plugins of the host that give files editors. */
+  editors: PluginEditorSurface[]
   /** The plugins of the host that give a pane or an action. */
   plugins: PluginSurface[]
   /** The plugins of the host that declare settings. */
@@ -51,7 +62,7 @@ interface PluginSurfacesStore {
   byHost: Record<string, HostSurfaces>
 }
 
-const NOT_READ: HostSurfaces = { plugins: [], settings: [], loaded: false }
+const NOT_READ: HostSurfaces = { editors: [], plugins: [], settings: [], loaded: false }
 
 export const usePluginSurfacesStore = create<PluginSurfacesStore>()(() => ({ byHost: {} }))
 
@@ -78,6 +89,15 @@ export function surfacesOf(plugins: readonly InstalledKettuPlugin[]): PluginSurf
         missing: missingSettings(plugin),
       },
     ]
+  })
+}
+
+function editorsOf(plugins: readonly InstalledKettuPlugin[]): PluginEditorSurface[] {
+  return plugins.flatMap((plugin) => {
+    const editors = plugin.enabled ? (plugin.contents.editors ?? []) : []
+    if (editors.length === 0) return []
+    const { title } = plugin.contents
+    return [{ pluginId: plugin.id, title, revision: pluginViewRevision(plugin), editors }]
   })
 }
 
@@ -114,7 +134,12 @@ export function loadPluginSurfaces(hostId: string | null): Promise<void> {
         usePluginSurfacesStore.setState((s) => ({
           byHost: {
             ...s.byHost,
-            [key]: { plugins: surfacesOf(plugins), settings: settingsOf(plugins), loaded: true },
+            [key]: {
+              editors: editorsOf(plugins),
+              plugins: surfacesOf(plugins),
+              settings: settingsOf(plugins),
+              loaded: true,
+            },
           },
         }))
       },

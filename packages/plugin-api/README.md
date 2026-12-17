@@ -21,6 +21,7 @@ permission fails with an error that names it.
 | `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots; no PII or extra provider requests)                   |
 | `sessions.content`                  | high    | `sessions.read`                                                                                                            |
 | `sessions.start`                    | high    | `sessions.start`, `sessions.send`                                                                                          |
+| `files.editors`                     | caution | none of a script's; the manifest's `editors` open the user's files                                                         |
 | `tools`                             | normal  | the functions the manifest's `tools` name, which agents call                                                               |
 | `requests.answer`                   | high    | `requests.answer`; the commands and paths of the requests a channel tells it of                                            |
 | `prompt.attach`, `requests.check`   | caution | `session.beforeSend` and `session.permissionRequested`; with `prompt.attach`, `@` sources                                  |
@@ -160,6 +161,47 @@ view. A plugin that declares actions needs a script.
 "actions": [{ "id": "show-issues", "title": "Show my issues", "icon": "list" }]
 ```
 
+## File editors
+
+A manifest may declare editors for the Files pane under `extensions["sh.kettu"].editors`, at most 16,
+with the `files.editors` permission. They need no script. The pane then lists them under "Open with"
+for the files they take, and keeps the user's pick for each file type.
+
+```json
+"permissions": ["files.editors"],
+"editors": [
+  {
+    "id": "board",
+    "title": { "en": "Board", "zh-CN": "看板" },
+    "extensions": [".board.json"],
+    "filenames": ["board.json"],
+    "entry": "./sh.kettu/editors/board.html",
+    "priority": "default",
+    "content": "text"
+  }
+]
+```
+
+- `extensions` start with their dot and may have several parts; `filenames` are whole names. One of
+  the two is needed, case does not count, and a whole name goes before a longer extension, which goes
+  before a shorter one.
+- `priority` is `option`, the default, for an editor the user picks, or `default` for one that opens
+  its files until the user picks another.
+- `content` is `text`, the default, for an editor that reads and changes the file's text, or `bytes`
+  for a viewer of any file up to 32 MB, which changes nothing. A file of text past 1 MB opens only in
+  a viewer of bytes.
+- `contains` narrows an editor to files that hold one of its texts in their first 16 KB, such as a
+  program's banner for `.log`: up to 8 of at most 120 characters, matched as written. Other files of
+  the type neither open in the editor nor list it.
+- `entry` is one HTML page of at most 4 MB that holds its own scripts and styles. It runs in a
+  sandbox of its own without a network: it reaches no other file, no storage and no other page.
+
+The page has one global of Kettu's, `kettuEditor`, typed as `KettuFileEditor` in `index.d.ts`. Its
+`onOpen` listener gets the file, and again whenever it changed outside the page. `change(text)` makes
+the whole text the file's unsaved edits, which the user saves, undoes and drops as any other; it
+counts only while the user works in the page. `Mod+S` in the page saves. Kettu's color tokens, such
+as `--bg-surface`, `--text-primary` and `--border-default`, are set on the page and follow the theme.
+
 ## Mentions and links
 
 A manifest may declare sources for the composer's `@` menu under `extensions["sh.kettu"].mentions`,
@@ -261,6 +303,9 @@ for as long as Kettu lists it.
 `sample/` is a complete plugin: a manifest and a script that counts the sessions that work and
 posts the count to a webhook. `pnpm typecheck` checks its script against `index.d.ts`.
 
+`sample-editors/` is a plugin of file editors alone: a checklist that edits `.todo` files and a viewer
+of a file's bytes. `../plugin-chemistry` is a larger one, whose pages are built from modules.
+
 ## License
 
-This folder, the types, this README and the sample, is under the [MIT license](./LICENSE), so a plugin may copy `index.d.ts` into its own repository. The rest of Kettu is under AGPL-3.0.
+This folder, the types, this README and the samples, is under the [MIT license](./LICENSE), so a plugin may copy `index.d.ts` into its own repository. The rest of Kettu is under AGPL-3.0.

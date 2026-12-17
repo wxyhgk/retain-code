@@ -91,6 +91,15 @@ _（在无头 NAS 或 Docker 主机上，可通过 `-e KETTU_WEB_REMOTE_ADMIN=1`
 curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example.com
 ```
 
+**自建账号服务器**（所有电脑和浏览器共用一个邮箱和密码，中继和网页版也在同一个地址上）：
+
+```sh
+git clone --depth 1 https://github.com/KettuAI/Kettu && cd Kettu
+KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.yaml up -d
+```
+
+打开这个地址创建账号；第一个账号创建后，服务器不再接受新账号。然后在每台电脑的 **设置 › 账号 › 使用自己的服务器** 里用同一个密码登录，没有桌面应用的机器运行 `kettu login --server https://kettu.example.com`。同一账号的电脑会自动互相识别，不用配对；浏览器只要密码；SSH 服务器、密钥和其他同步的机密会同步到每台电脑。服务器拿不到你的密码，也拿不到能解开同步内容的密钥，所以忘记密码后无法重置。
+
 </details>
 
 ## 核心体验
@@ -146,6 +155,10 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 - **原生移动端与 Web 客户端**：iOS、Android、HarmonyOS 与 [`app.kettu.sh`](https://app.kettu.sh) 随时连回你的电脑，待处理请求置顶，随时审批 Diff、回答提问或发起任务。
 - **局域网、SSH 或自建中继**：局域网 / Tailscale / SSH 免账号扫码直连，或用开源 [`kettu-relay`](https://github.com/KettuAI/relay) 一条命令私有化部署。
+- **由插件提供的文件编辑器**：CSV 用表格打开，Notebook 直接预览，JSON 按树形查看；其他文件可以用[插件](./packages/plugin-api)添加编辑器，每种文件类型用哪个打开由你选。
+- **放心改文件**：你编辑时智能体也改了同一个文件，会按行自动合并；保存过的文件能找回旧版本，差异里可以单独还原某一处改动，搜索可以在整个项目里替换。
+- **计算化学文件**：[化学插件](./packages/plugin-chemistry)用三维视图打开 Gaussian 和 ORCA 输出、分子结构和 cube 文件，用表单编辑 Gaussian 输入，并绘制反应能量图。
+- **换台设备接着做**：没发出去的消息会在你的设备之间同步，搜索里会列出其他设备正在查看的会话。
 - **本地优先与端到端加密**：代码、会话与凭据始终留在本地、零对话遥测；远程连接与可选工作区配置同步均采用端到端加密。_（下载服务仅记录版本、系统、地区和 IP 用于统计；可在「设置 › 关于 › 下载来源」切为「仅 GitHub」关闭。）_
 
 <a id="支持的-agent"></a>

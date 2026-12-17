@@ -157,9 +157,9 @@ import {
   serializeRelayPreference,
 } from '@shared/remote/relay-regions'
 import {
-  isStartedLimitOrNull,
-  STARTED_LIMIT_MAX,
-  STARTED_LIMIT_MIN,
+  isStartedLimit,
+  STARTED_LIMIT_RANGES,
+  type StartedLimitKey,
 } from '@shared/started-sessions'
 import { THEME_ID, THEME_MIX_PARTS } from '@shared/themes'
 import {
@@ -208,10 +208,12 @@ const oneOf =
 const isBoolean: Check = (value, path) =>
   typeof value === 'boolean' ? null : `"${path}" must be a boolean`
 
-const isStartedLimitValue: Check = (value, path) =>
-  isStartedLimitOrNull(value)
-    ? null
-    : `"${path}" must be null or a whole number from ${STARTED_LIMIT_MIN} to ${STARTED_LIMIT_MAX}`
+const startedLimitOf =
+  (key: StartedLimitKey): Check =>
+  (value, path) =>
+    value === null || isStartedLimit(key, value)
+      ? null
+      : `"${path}" must be null or a whole number from ${STARTED_LIMIT_RANGES[key].min} to ${STARTED_LIMIT_RANGES[key].max}`
 
 /** Detailed records may be turned on for a day at most; a time in the past means off. */
 export const VERBOSE_FOR_MS = 24 * 60 * 60 * 1000
@@ -665,10 +667,12 @@ const SECTION_FIELDS = {
     promptSuggestions: isBoolean,
     continueAfterLimit: isBoolean,
     autoResumeAfterUpdate: isBoolean,
+    autoResumeAfterRestart: isBoolean,
     autoSwitchAccountOnLimit: isBoolean,
     autoArchiveFinishedSessions: isBoolean,
     autoArchiveFinishedBotWork: isBoolean,
     agentPasswords: isBoolean,
+    blockAgentPush: isBoolean,
     strictPermissions: isBoolean,
     documentProjectFiles: isBoolean,
     lightModel: isLightModel,
@@ -781,9 +785,11 @@ const SECTION_FIELDS = {
     customModelTiers: isWorkflowCustomModelTiers,
   },
   startedSessions: {
-    working: isStartedLimitValue,
-    reports: isStartedLimitValue,
-    unarchived: isStartedLimitValue,
+    working: startedLimitOf('working'),
+    reports: startedLimitOf('reports'),
+    unarchived: startedLimitOf('unarchived'),
+    tokens: startedLimitOf('tokens'),
+    refuseRepeats: isBoolean,
   },
   bots: {
     maxConcurrent: (value: unknown, path: string): string | null =>
@@ -3663,11 +3669,13 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     promptSuggestions: settings.general.promptSuggestions,
     continueAfterLimit: settings.general.continueAfterLimit,
     autoResumeAfterUpdate: settings.general.autoResumeAfterUpdate,
+    autoResumeAfterRestart: settings.general.autoResumeAfterRestart,
     autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,
     autoArchiveFinishedSessions: settings.general.autoArchiveFinishedSessions,
     autoArchiveFinishedBotWork: settings.general.autoArchiveFinishedBotWork,
     botWorkNotifications: settings.notifications.botWork,
     agentPasswords: settings.general.agentPasswords,
+    blockAgentPush: settings.general.blockAgentPush,
     strictPermissions: settings.general.strictPermissions,
     documentProjectFiles: settings.general.documentProjectFiles,
     lightModel: structuredClone(settings.general.lightModel),

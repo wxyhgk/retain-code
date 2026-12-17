@@ -34,6 +34,7 @@ import { useTranslation } from 'react-i18next'
 import { resolveMarkdownFileLink, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
 import {
   blockLineRanges,
+  blocksOfLines,
   findPreviewAnchorLine,
   findPreviewScrollTopForLine,
   type MarkdownModeAnchor,
@@ -84,6 +85,7 @@ import {
   hasHtmlImages,
   isStandaloneHtmlImages,
   replaceInlineHtmlImages,
+  replaceMarkdownImages,
   syncGrantedHtmlImages,
 } from './markdown-reader-html-images'
 import { buildSafeHtmlBlock, resolveMarkdownAnchor } from './markdown-reader-safe-html'
@@ -176,6 +178,20 @@ function withImages(content: JSONContent, granted: ReadonlyMap<string, MediaGran
   return { ...content, content: content.content.map((child) => withImages(child, granted)) }
 }
 
+/** The Markdown images in the blocks of `content` kept as written, which are drawn from it. */
+function rawMarkdownImages(content: JSONContent): string[] {
+  const { source, kind } = content.attrs ?? {}
+  if (content.type === 'rawBlock' && typeof source === 'string') {
+    if (kind === 'HTMLBlock' || RAW_HIDDEN.has(String(kind)) || !source.includes('![')) return []
+    try {
+      return collectReaderImages({ type: 'doc', content: codec.nodesOf(source) })
+    } catch {
+      return []
+    }
+  }
+  return (content.content ?? []).flatMap(rawMarkdownImages)
+}
+
 /** The images of the file `preview` names, read from its project as the pane reads its files. */
 function useGrantedImages(sources: readonly string[], preview: PreviewFile | null) {
   const [granted, setGranted] = useState<ReadonlyMap<string, MediaGrant>>(() => new Map())
@@ -223,6 +239,10 @@ function passageOf(editor: Editor, text: string, spans: readonly (readonly [numb
 }
 
 const readerScroll = new BoundedMap<string, number>(100)
+/** The last request for lines each view answered, so coming back to its tab leaves the scroll. */
+const readerJumps = new BoundedMap<string, number>(100)
+/** How long cited blocks stay marked (ms); the fade in markdown-reader.css ends with it. */
+const CITED_MS = 2400
 /** Width threshold (px) where the TOC docks beside the reading column instead of floating over it. */
 const TOC_DOCK_WIDTH = 960
 /** Top breathing offset (px) when smooth-scrolling a heading into view. */
@@ -231,6 +251,13 @@ const TOC_LAND_OFFSET = 20
 const TOC_ACTIVATION_OFFSET = 56
 /** Grace window (ms) to keep a clicked heading highlighted during smooth scroll. */
 const TOC_PICK_SETTLE_MS = 650
+
+export interface CitedLines {
+  line: number
+  endLine: number | null
+  /** Counts the requests, so asking for the same lines again shows them again. */
+  jump: number
+}
 
 export default function MarkdownReader({
   viewKey,
@@ -245,6 +272,7 @@ export default function MarkdownReader({
   onComment,
   onAsk,
   onOpenFile,
+  cited = null,
   initialAnchor,
   onConsumeInitialAnchor,
   registerAnchorCapture,
@@ -272,6 +300,8 @@ export default function MarkdownReader({
   onAsk: (passage: FilePassage) => void
   /** Opens a workspace-internal file/folder reference in the right-side Files pane. */
   onOpenFile?: (target: ResolvedMarkdownFileLink) => void
+  /** The source lines a reference asked for, shown and briefly marked once per `jump`. */
+  cited?: CitedLines | null
   /** One-shot source anchor when switching from Edit mode into Preview mode (#4758). */
   initialAnchor?: MarkdownModeAnchor | null
   onConsumeInitialAnchor?: () => void
@@ -312,7 +342,10 @@ export default function MarkdownReader({
     return map
   }, [spans])
   const granted = useGrantedImages(
-    useMemo(() => collectReaderImages(read.content), [read]),
+    useMemo(
+      () => [...collectReaderImages(read.content), ...rawMarkdownImages(read.content)],
+      [read],
+    ),
     preview,
   )
   const content = useMemo(() => withImages(read.content, granted), [read, granted])
@@ -340,6 +373,7 @@ export default function MarkdownReader({
             const dom = document.createElement('div')
             dom.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
             hydrateRawMath(dom)
+            replaceMarkdownImages(dom)
             replaceInlineHtmlImages(dom, NO_GRANTS)
             return dom
           } catch {
@@ -456,6 +490,39 @@ export default function MarkdownReader({
     scroller.scrollTop = readerScroll.get(viewKey) ?? 0
     return undefined
   }, [viewKey, initialAnchor, onConsumeInitialAnchor])
+
+  const [marked, setMarked] = useState<{ top: number; height: number; jump: number } | null>(null)
+  const citedLine = cited?.line ?? null
+  const citedEnd = cited?.endLine ?? null
+  const citedJump = cited?.jump ?? 0
+  useEffect(() => {
+    if (citedLine === null || readerJumps.get(viewKey) === citedJump) return
+    const show = () => {
+      const scroller = box.current
+      const blocks = measureBlockMetrics.current()
+      const range = blocksOfLines(
+        blocks.map((block) => [block.startLine, block.endLine] as const),
+        citedLine,
+        citedEnd,
+      )
+      if (!scroller || !range) return
+      readerJumps.set(viewKey, citedJump)
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      const at = findPreviewScrollTopForLine(blocks, { line: citedLine, ratio: 1 }, maxScroll)
+      scroller.scrollTop = Math.max(0, at - TOC_LAND_OFFSET)
+      readerScroll.set(viewKey, scroller.scrollTop)
+      const { top } = blocks[range[0]]!
+      setMarked({ top, height: blocks[range[1]]!.bottom - top, jump: citedJump })
+    }
+    // The effects that fill the editor and place its scroll have run by then.
+    const frame = requestAnimationFrame(show)
+    const timer = setTimeout(() => setMarked(null), CITED_MS)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+      setMarked(null)
+    }
+  }, [viewKey, citedLine, citedEnd, citedJump])
 
   const [selected, setSelected] = useState<{
     passage: FilePassage
@@ -826,7 +893,7 @@ export default function MarkdownReader({
   return (
     <div
       ref={shell}
-      data-markdown-reader={viewKey}
+      data-file-find={viewKey}
       className="absolute inset-0 flex min-h-0 min-w-0 bg-app"
       style={{ '--k-toc-width': `${tocWidth}px` } as CSSProperties}
     >
@@ -882,6 +949,14 @@ export default function MarkdownReader({
           >
             <EditorContent editor={editor} />
           </article>
+          {marked && (
+            <div
+              key={marked.jump}
+              aria-hidden
+              className="kd-cited"
+              style={{ top: marked.top, height: marked.height }}
+            />
+          )}
           {selected && (canComment || agent) && (
             <PassageActions
               key={`${selected.passage.lines?.join('-')}:${selected.passage.text}`}

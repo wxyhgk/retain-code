@@ -8,7 +8,13 @@ import {
   type RefObject,
 } from 'react'
 import type { SelectedLineRange } from '@pierre/diffs'
-import { ArrowDown01Icon, ArrowUp01Icon, AtIcon, File01Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  ArrowTurnBackwardIcon,
+  ArrowUp01Icon,
+  AtIcon,
+  File01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { FileDiff } from '@shared/git'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -32,6 +38,7 @@ import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
 import { Lines, Notice } from './file-preview'
 import { stepChange, useParsedDiff } from './diff-nav'
+import { changeRange, changesAt, changesIn, revertChanges } from './diff-revert'
 import {
   extractDiffSelectionContext,
   measureSelectedDiffLinesRect,
@@ -100,19 +107,33 @@ function Bar({
   diff,
   counts,
   hunks = 0,
+  drawn,
   scroller,
+  onStep,
 }: {
   projectPath: string
   diff: DiffTarget
   counts?: ReactNode
   hunks?: number
+  /** The parsed change the steps go through. */
+  drawn?: object
   scroller?: RefObject<HTMLDivElement | null>
+  /** A step went to the change `index`, from 0, of `total` drawn. */
+  onStep?: (index: number, total: number) => void
 }) {
   const { t } = useTranslation('files')
   // Where the last step went, among the runs of changed lines the diff draws.
-  const [at, setAt] = useState<{ current: number; total: number } | null>(null)
+  const [stepped, setStepped] = useState<{
+    of: object | undefined
+    current: number
+    total: number
+  } | null>(null)
+  // The runs are counted anew once the change itself is another.
+  const at = stepped?.of === drawn ? stepped : null
   const step = (direction: 1 | -1): void => {
-    if (scroller) setAt(stepChange(scroller, direction, at?.current ?? null))
+    const next = scroller ? stepChange(scroller, direction, at?.current ?? null) : null
+    setStepped(next && { of: drawn, ...next })
+    if (next) onStep?.(next.current - 1, next.total)
   }
   return (
     <PaneContext
@@ -217,6 +238,12 @@ function Changes({
   // Lines of a commit are not the file as it is now, so only the working tree's are mentioned.
   const mentionable = diff.ref === null && diff.projectFile !== null
   const lines = mentionable ? selectedLines(selected) : null
+  // Taking a new file back would delete it, which the Git pane does.
+  const revertible = mentionable && result.oldText !== null
+  const touched = useMemo(
+    () => (revertible ? changesAt(fileDiff, selected) : []),
+    [revertible, fileDiff, selected],
+  )
 
   const lineContext = useMemo(
     () =>
@@ -351,13 +378,25 @@ function Changes({
     if (!missed) setSelected(null)
   }
 
+  const revert = (): void => {
+    const { projectFile } = diff
+    if (projectFile === null || touched.length === 0) return
+    setSelected(null)
+    void revertChanges(projectPath, { ...diff, projectFile }, fileDiff, touched)
+  }
+
   return (
     <>
       <Bar
         projectPath={projectPath}
         diff={diff}
         hunks={fileDiff.hunks.length}
+        drawn={fileDiff}
         scroller={scroller}
+        onStep={(index, total) => {
+          const changes = changesIn(fileDiff)
+          if (revertible && changes.length === total) onSelect(changeRange(changes[index]!))
+        }}
         counts={
           <LineCounts
             insertions={fileDiff.hunks.reduce((sum, hunk) => sum + hunk.additionLines, 0)}
@@ -401,16 +440,30 @@ function Changes({
             <span className="kp-doc__hint" data-tone="error">
               {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
             </span>
-          ) : lines ? (
-            <button type="button" className="kp-lines" onClick={mention}>
-              <PaneIcon icon={AtIcon} size={13} />
-              {lines[0] === lines[1]
-                ? t('diff.mentionLine', { line: lines[0] })
-                : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
-            </button>
+          ) : lines || touched.length > 0 ? (
+            <div className="kp-lines-bar">
+              {lines && (
+                <button type="button" className="kp-lines" onClick={mention}>
+                  <PaneIcon icon={AtIcon} size={13} />
+                  {lines[0] === lines[1]
+                    ? t('diff.mentionLine', { line: lines[0] })
+                    : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
+                </button>
+              )}
+              {touched.length > 0 && (
+                <button type="button" className="kp-lines" onClick={revert}>
+                  <PaneIcon icon={ArrowTurnBackwardIcon} size={13} />
+                  {t('diff.revert', { count: touched.length })}
+                </button>
+              )}
+            </div>
           ) : (
             <span className="kp-doc__hint">
-              {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
+              {revertible
+                ? t('diff.reviewHint')
+                : mentionable
+                  ? t('diff.selectHint')
+                  : t('diff.atCommit')}
             </span>
           ))}
       </div>

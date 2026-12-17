@@ -21,6 +21,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { FILE_EDITORS_PERMISSION } from '@shared/file-editors'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   missingSettings,
@@ -506,6 +507,19 @@ function PluginBody({
         <WhereSection plugin={plugin} />
         <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
         <PluginItemsSection rows={nonCommandRoleRows} resolveOpen={resolveOpenItem} />
+        {!contents.script && !!contents.editors?.length && (
+          <section className="k-plug-sec">
+            <h3>{t('plugin.editors.heading')}</h3>
+            <div className="k-mkt-list">
+              {permissions
+                .filter((row) => row.permission === FILE_EDITORS_PERMISSION)
+                .map((row) => (
+                  <PermissionLine key={row.permission} row={row} />
+                ))}
+            </div>
+            <p className="k-plug-sec__hint">{t('plugin.note.editors')}</p>
+          </section>
+        )}
         {contents.script && (
           <section className="k-plug-sec">
             <h3>

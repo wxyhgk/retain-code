@@ -1,4 +1,10 @@
 import type { AccountStatus } from './account'
+import type { PasswordSignIn } from './account-password'
+import type {
+  AccountServerCheck,
+  AccountServerStatus,
+  PasswordSignInResult,
+} from './account-server'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
 import type {
@@ -590,6 +596,8 @@ export interface IpcInvokeContract {
   'artifact:close': { args: [url: string]; result: void }
   /** Registers an isolated Tier-2 GenUI HTML document bound to the calling window and returns its URL. */
   'genui:open-frame': { args: [html: string]; result: string }
+  /** The same for the page of a plugin's file editor, which may be larger. */
+  'genui:open-editor-frame': { args: [html: string]; result: string }
   /** Releases and revokes an isolated Tier-2 GenUI frame URL previously opened by the calling window. */
   'genui:close-frame': { args: [url: string]; result: void }
   'artifact:thumbnail': {
@@ -642,6 +650,14 @@ export interface IpcInvokeContract {
   'account:sign-in': { args: []; result: AccountStatus }
   'account:cancel-sign-in': { args: []; result: AccountStatus }
   'account:sign-out': { args: []; result: AccountStatus }
+  'account:server': { args: []; result: AccountServerStatus }
+  'account:check-server': { args: [address: string]; result: AccountServerCheck }
+  'account:password-sign-in': {
+    args: [address: string, form: PasswordSignIn, letIn: boolean]
+    result: PasswordSignInResult
+  }
+  'account:use-official': { args: []; result: void }
+  'account:restart': { args: []; result: void }
   'sharing:status': { args: []; result: SharingStatus }
   'sharing:refresh': { args: []; result: SharingStatus }
   // `accountId`: the account the user chose, or null to use the one the token reaches.
@@ -1326,6 +1342,8 @@ export interface KettuApi {
   genui?: {
     /** Registers an isolated HTML document bound to this window and returns its `kettu-genui://` URL. */
     openFrame(html: string): Promise<string>
+    /** The same for the page of a plugin's file editor, which may be larger. */
+    openEditorFrame(html: string): Promise<string>
     /** Revokes and frees a previously opened `kettu-genui://` frame URL. */
     closeFrame(url: string): Promise<void>
   }
@@ -1344,6 +1362,18 @@ export interface KettuApi {
      * browser, signs out, and clears all the browser keeps; the page then starts over.
      */
     signOutAndClear?(): Promise<void>
+    /** The account service the desktop app uses, which can be a self-hosted one. */
+    server?: {
+      status(): Promise<AccountServerStatus>
+      /** Whether an address is a service that signs in with a password, and who may join. */
+      check(address: string): Promise<AccountServerCheck>
+      /** `letIn` also lets the account's other devices reach this computer. */
+      signIn(address: string, form: PasswordSignIn, letIn: boolean): Promise<PasswordSignInResult>
+      /** Signs out and goes back to the project's own service, with a restart. */
+      useOfficial(): Promise<void>
+      /** Restarts into the address kept for the next start. */
+      restart(): Promise<void>
+    }
     onChanged(listener: (status: AccountStatus) => void): () => void
   }
   /** Publishing artifacts online; main holds the account's token and makes every request. */

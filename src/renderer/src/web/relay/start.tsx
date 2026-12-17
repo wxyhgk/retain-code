@@ -11,6 +11,7 @@ import type { Dial } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
+import { leavePage } from '@renderer/stores/back-layers'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
@@ -304,9 +305,9 @@ async function showApp(
 ): Promise<void> {
   let kept = hosts
   let shown = host
-  const keep = (next: AccountHosts): void => {
+  const keep = (next: AccountHosts): Promise<void> => {
     kept = next
-    void saveHosts(recordKey(), next).catch((error: unknown) =>
+    return saveHosts(recordKey(), next).catch((error: unknown) =>
       console.error('Could not keep the hosts', error),
     )
   }
@@ -315,8 +316,8 @@ async function showApp(
     return { hosts: rest, current: rest[0]?.relay.id ?? null }
   }
   const open = (id: string): void => {
-    keep({ ...kept, current: id })
-    location.replace('/')
+    leavePage()
+    void keep({ ...kept, current: id }).then(() => location.replace('/'))
   }
   const { launchApp } = await import('../launch')
   await launchApp(
@@ -338,11 +339,11 @@ async function showApp(
       storage: localStore(),
       forget: async (link) => {
         link.stop()
-        keep(without())
+        void keep(without())
         location.replace('/')
       },
       removed: () => {
-        keep(without())
+        void keep(without())
         try {
           sessionStorage.setItem(NOTICE_KEY, 'removed')
         } catch {
@@ -354,7 +355,10 @@ async function showApp(
         // A host that moved to another relay is no longer reached from this page.
         const relay = welcome?.relay && throughHere(welcome.relay) ? welcome.relay : shown.relay
         shown = { ...shown, ...names, relay }
-        keep({ ...kept, hosts: kept.hosts.map((h) => (h.relay.id === shown.relay.id ? shown : h)) })
+        void keep({
+          ...kept,
+          hosts: kept.hosts.map((h) => (h.relay.id === shown.relay.id ? shown : h)),
+        })
         useWebHostStore.setState({ others: othersOf(kept, shown) })
       },
       virtualFrames: true,
@@ -367,7 +371,10 @@ async function showApp(
           actions: state.actions && {
             ...state.actions,
             open,
-            add: () => location.assign(BROWSER_PAIRING_PATH),
+            add: () => {
+              leavePage()
+              location.assign(BROWSER_PAIRING_PATH)
+            },
           },
         }))
       },

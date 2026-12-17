@@ -116,17 +116,16 @@ describe('isMarkdownPath & isMarkdownRendered', () => {
     expect(isMarkdownPath('src/readme.md.bak')).toBe(false)
   })
 
-  it('renders Markdown unless source view is active or a target line is requested', () => {
-    expect(isMarkdownRendered('README.md', false, null)).toBe(true)
-    expect(isMarkdownRendered('README.md', true, null)).toBe(false)
-    expect(isMarkdownRendered('README.md', false, 12)).toBe(false)
-    expect(isMarkdownRendered('src/index.ts', false, null)).toBe(false)
+  it('renders Markdown unless source view is active', () => {
+    expect(isMarkdownRendered('README.md', false)).toBe(true)
+    expect(isMarkdownRendered('README.md', true)).toBe(false)
+    expect(isMarkdownRendered('src/index.ts', false)).toBe(false)
   })
 })
 
 describe('filePreviewHeaderNoteState', () => {
   it('omits the header note button in rendered Markdown preview regardless of selection', () => {
-    const rendered = isMarkdownRendered('README.md', false, null)
+    const rendered = isMarkdownRendered('README.md', false)
     expect(
       filePreviewHeaderNoteState({
         rendered,
@@ -157,9 +156,8 @@ describe('filePreviewHeaderNoteState', () => {
 
   it('keeps the button stably mounted in code and Markdown source modes and toggles unavailable by selection', () => {
     for (const rendered of [
-      isMarkdownRendered('src/index.ts', false, null),
-      isMarkdownRendered('README.md', true, null),
-      isMarkdownRendered('README.md', false, 42),
+      isMarkdownRendered('src/index.ts', false),
+      isMarkdownRendered('README.md', true),
     ]) {
       expect(
         filePreviewHeaderNoteState({

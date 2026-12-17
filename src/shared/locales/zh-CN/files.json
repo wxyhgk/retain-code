@@ -137,9 +137,39 @@
     "changedOnDisk": "这个文件在磁盘上被改动了。",
     "reload": "重新载入",
     "keepMine": "保留我的",
+    "clashesOnDisk_other": "这个文件在磁盘上被改动了，其中 {{count}} 处你也改过。",
+    "merge": "合并",
+    "mergeHint": "并入磁盘上的其他改动，两边都改过的地方保留你的内容",
+    "merged_other": "已把磁盘上的 {{count}} 处改动并入你在 {{name}} 中的编辑",
     "saveFailed": "无法保存：{{message}}",
     "readOnly": "只读：这个文件不是有效的 UTF-8，保存可能改变它的字节。",
     "agentFile": "只读：这是 {{agent}} 为这个会话保存的文件，不属于项目。"
+  },
+  "picture": {
+    "tooLarge": "“{{name}}”太大，无法添加。",
+    "failed": "无法添加图片"
+  },
+  "replace": {
+    "placeholder": "替换为…",
+    "matchCase": "区分大小写",
+    "all": "全部替换",
+    "tooMany": "匹配的行太多，请先缩小搜索范围。",
+    "ask_other": "在 {{count}} 个文件中替换？",
+    "change": "所有“{{query}}”将替换为“{{replacement}}”。{{versions}}",
+    "remove": "所有“{{query}}”将被删除。{{versions}}",
+    "versions": "每个文件现在的内容会留在“旧版本”里，可能含有密钥的文件除外。",
+    "done_other": "已在 {{files}}中替换 {{count}} 处",
+    "files_other": "{{count}} 个文件",
+    "failed": "未改动：{{names}}"
+  },
+  "versions": {
+    "open": "旧版本…",
+    "title": "{{name}} 的旧版本",
+    "list": "版本",
+    "none": "还没有旧版本。在这里保存文件时，Kettu 会留下保存前的内容。",
+    "same": "与文件现在的内容相同。",
+    "hint": "恢复后是一次未保存的编辑，可以撤销。",
+    "restore": "恢复"
   },
   "tabs": {
     "agentFile": "{{agent}} 的文件，只读",
@@ -244,6 +274,11 @@
     "mentionLine": "提及第 {{line}} 行",
     "mentionLines": "提及第 {{start}}–{{end}} 行",
     "selectHint": "点击行号即可提及这些行",
+    "reviewHint": "逐处查看改动，或点击行号，即可还原或提及",
+    "undo": "撤销",
+    "revert_other": "还原 {{count}} 处改动",
+    "reverted_other": "已还原 {{name}} 中的 {{count}} 处改动",
+    "changedSince": "读取这份对比之后文件又变了，请先重新查看。",
     "atCommit": "此提交中的改动",
     "noComposer": "先打开一个会话再提及",
     "hunks_one": "{{count}} 处改动",
@@ -338,6 +373,7 @@
   },
   "upload": {
     "choose": "上传文件…",
+    "chooseFolder": "上传文件夹…",
     "uploading": "正在上传 {{name}}…",
     "uploadingOf": "正在上传第 {{current}} 个，共 {{total}} 个：{{name}}…",
     "doneOne": "已把 {{name}} 上传到 {{place}}",
@@ -351,6 +387,7 @@
     "moreFailed_other": "另有 {{count}} 项失败",
     "skipped_other": "跳过了 {{count}} 项",
     "noFolders": "这里只能上传文件，不能上传文件夹",
+    "folderTooLarge": "这个文件夹里的文件和文件夹超过了 {{limit}} 个，或者嵌套得太深",
     "tooLarge": "超过了 {{limit}}，一次上传最多这么大",
     "unreadable": "没能读取这个文件",
     "hostTooOld": "那台电脑上的 Kettu 版本太旧，还不能上传。请先在那台电脑上更新。",
@@ -486,5 +523,17 @@
     "saved": "已保存文件",
     "copiedPath": "已复制路径",
     "confirmDelete": "确定要删除“{{name}}”吗？"
+  },
+  "editors": {
+    "openWith": "{{type}} 文件的打开方式",
+    "kettu": "Kettu",
+    "builtin": {
+      "table": "表格",
+      "notebook": "Notebook",
+      "json": "树形"
+    },
+    "failed": "{{editor}} 打不开这个文件",
+    "noStart": "编辑器没有启动。",
+    "openDefault": "用 Kettu 打开"
   }
 }

@@ -7,8 +7,9 @@
 // plugin host runs a script, from what `scripts` lists.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { FILE_EDITOR_LIMITS } from '@shared/file-editors'
 import { isAgentId, type AgentId } from '@shared/agents'
 import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
@@ -402,6 +403,24 @@ export class PluginsService {
   views(id: string): PluginViewDecl[] {
     const record = this.data?.plugins[id]
     return record?.enabled && record.contents.script ? [...record.contents.views] : []
+  }
+
+  /** The page of a file editor of a plugin that is on, read from its package. */
+  async editorPage(id: string, editorId: string): Promise<{ html: string }> {
+    const record = await this.record(id)
+    const editor = record.enabled
+      ? record.contents.editors?.find((item) => item.id === editorId)
+      : undefined
+    if (!editor) throw new HostError('not_found', t('plugins.editorGone'))
+    const root = await realpath(this.packageDir(record))
+    const file = await realpath(path.join(root, ...editor.entry.split('/')))
+    if (!file.startsWith(root + path.sep)) {
+      throw new HostError('not_found', t('plugins.editorGone'))
+    }
+    if ((await stat(file)).size > FILE_EDITOR_LIMITS.html) {
+      throw new HostError('not_found', t('plugins.editorGone'))
+    }
+    return { html: await readFile(file, 'utf8') }
   }
 
   /** The Search actions of a plugin that is on and has a script; none otherwise. */

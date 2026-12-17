@@ -4,7 +4,7 @@
 
 import path from 'node:path'
 import { addressKey } from '@shared/remote/address'
-import { deviceId } from '@shared/remote/device'
+import { DEVICE_ID, deviceId } from '@shared/remote/device'
 import {
   HOSTS_FILE,
   MAX_HOST_ADDRESSES,
@@ -18,10 +18,13 @@ import { publicKeyBytes } from './devices'
 const HOSTS_VERSION = 1
 const HOSTS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 const MAX_HOSTS = 100
+const MAX_FORGOTTEN = 200
 
 interface HostsFile {
   version: 1
   hosts: KnownHost[]
+  /** Ids of hosts the user forgot here, which pairing by the account alone does not bring back. */
+  forgotten?: string[]
 }
 
 function parseHostsFile(data: Record<string, unknown>): HostsFile | string {
@@ -32,7 +35,10 @@ function parseHostsFile(data: Record<string, unknown>): HostsFile | string {
     if (!host || !publicKeyBytes(host.publicKey)) return `host ${index} is malformed`
     hosts.push(host)
   }
-  return { version: 1, hosts }
+  const forgotten = Array.isArray(data.forgotten)
+    ? data.forgotten.filter((id) => typeof id === 'string' && DEVICE_ID.test(id))
+    : []
+  return { version: 1, hosts, forgotten: forgotten.slice(-MAX_FORGOTTEN) as string[] }
 }
 
 /** One entry per address, in order, at most as many as are kept. */
@@ -51,12 +57,15 @@ export function uniqueAddresses(addresses: DirectAddress[]): DirectAddress[] {
 
 export class HostStore {
   private readonly byId = new Map<string, KnownHost>()
+  private readonly forgotten: Set<string>
 
   private constructor(
     private readonly file: JsonFile<HostsFile>,
     hosts: KnownHost[],
+    forgotten: readonly string[],
     private readonly now: () => number,
   ) {
+    this.forgotten = new Set(forgotten)
     for (const host of hosts) this.byId.set(host.id, host)
   }
 
@@ -69,7 +78,7 @@ export class HostStore {
       empty: () => ({ version: 1, hosts: [] }),
       log,
     })
-    const { hosts } = await file.load()
+    const { hosts, forgotten = [] } = await file.load()
     // An id is derived from the key; an entry whose id is not is dropped rather than trusted.
     const checked = await Promise.all(
       hosts.map(async (host) =>
@@ -78,7 +87,7 @@ export class HostStore {
     )
     const kept = checked.filter((host): host is KnownHost => host !== null)
     if (kept.length !== hosts.length) log('warn', 'Dropped hosts whose id is not their key')
-    const store = new HostStore(file, kept, now)
+    const store = new HostStore(file, kept, forgotten, now)
     if (kept.length !== hosts.length) store.save()
     return store
   }
@@ -89,6 +98,11 @@ export class HostStore {
 
   get(id: string): KnownHost | null {
     return this.byId.get(id) ?? null
+  }
+
+  /** Whether the user forgot the host here and has not added it again since. */
+  wasForgotten(id: string): boolean {
+    return this.forgotten.has(id)
   }
 
   /**
@@ -117,6 +131,7 @@ export class HostStore {
     const checked = parseKnownHost(added)
     if (!checked) return null
     this.byId.set(id, checked)
+    this.forgotten.delete(id)
     this.save()
     await this.file.flush()
     return checked
@@ -144,6 +159,11 @@ export class HostStore {
 
   async remove(id: string): Promise<boolean> {
     if (!this.byId.delete(id)) return false
+    this.forgotten.add(id)
+    for (const old of this.forgotten) {
+      if (this.forgotten.size <= MAX_FORGOTTEN) break
+      this.forgotten.delete(old)
+    }
     this.save()
     await this.file.flush()
     return true
@@ -154,6 +174,10 @@ export class HostStore {
   }
 
   private save(): void {
-    this.file.save({ version: 1, hosts: this.list() })
+    this.file.save({
+      version: 1,
+      hosts: this.list(),
+      ...(this.forgotten.size > 0 ? { forgotten: [...this.forgotten] } : {}),
+    })
   }
 }

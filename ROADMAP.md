@@ -15,6 +15,16 @@ In [v0.1.13](https://github.com/KettuAI/Kettu/releases/tag/v0.1.13):
 - Mobile devices beside the session, for you and the agent, and computer use once you turn it on
 - Routines, usage and cost with each account's plan limits, the Marketplace for plugins, skills, MCP servers and workflows, and one command palette for everything
 - Your sessions everywhere: any browser at app.kettu.sh through the Kettu relay, your own network without an account, another computer's Kettu, and development machines added over SSH, all end-to-end encrypted
+- A self-hosted account server: one password for every computer and the browser, computers that know each other without pairing, and synced SSH servers and keys
+- File editors from plugins in the Files pane, picked for each file type, with a table, a notebook and a JSON tree built in
+- Merging an agent's edits into the file you are editing, earlier versions of files, reverting one change of a diff, and replacing across a project
+- A second opinion on a reply from other agents, each in a session under it that reports back
+- Comparing another agent's answer to the same question side by side, and folding long replies
+- Unsent messages that follow you between devices, and the sessions open on your other devices in search
+- Timers an agent sets to wake its own session, shown above the composer where you can cancel them
+- Finding text in PDF, Word and Excel previews, and suggestions for tidying memory
+- Scheduled tasks that stay quiet when there is nothing to report, sessions that go on after a crash or restart, and a switch that lets agents commit but not push
+- A plugin that shows Gaussian and ORCA outputs, molecular structures and cube files
 - The iPhone and iPad app, in [public beta on TestFlight](https://testflight.apple.com/join/zsbFyAPQ)
 - Light and dark modes, themes, English and Simplified Chinese, and problem reports sent from the app
 - Builds for macOS on Apple silicon and Intel, signed and notarized by Apple, and for Windows and Linux on x64 and Arm, plus a daemon and a Docker image for servers

@@ -106,6 +106,7 @@ import {
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
+import { agentTimersHostOpened, receiveAgentTimers } from '@renderer/stores/agent-timers'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
 import {
@@ -186,6 +187,11 @@ import {
   hostBrowserTabsOpened,
   receiveSessionBrowserTabs,
 } from '@renderer/stores/session-browser-tabs'
+import {
+  elsewhereHostClosed,
+  elsewhereHostOpened,
+  receiveElsewhere,
+} from '@renderer/stores/elsewhere'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
 import { initDebug } from '@renderer/stores/debug'
@@ -217,6 +223,12 @@ import {
   hostRequestsOpened,
 } from '@renderer/features/settings/host-requests'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
+import {
+  draftSyncHostClosed,
+  draftSyncHostOpened,
+  initDraftSync,
+  receiveSessionDraft,
+} from './draft-sync'
 import { followWindowTitle } from './window-title'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
@@ -299,6 +311,12 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'session.viewers':
       receiveViewers(event.sessionId, event.viewers)
+      return
+    case 'sessions.elsewhere':
+      receiveElsewhere(hostId, event.elsewhere)
+      return
+    case 'session.draft':
+      receiveSessionDraft(event.draft, hostId)
       return
     case 'browser.tabs':
       receiveSessionBrowserTabs(event.sessionId, event.tabs)
@@ -411,6 +429,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'host.load':
       receiveLoad(hostId, event.load)
       return
+    case 'timers.changed':
+      receiveAgentTimers(hostId, event.sessionId, event.timers)
+      return
     case 'ssh.leases':
       receiveSshLeases(hostId, event.leases)
       return
@@ -502,7 +523,11 @@ function loadSessionState(): Promise<unknown> {
     useTasksStore.getState().load(),
     useAgentInboxStore.getState().load(null),
     loadAgentOptions(),
-  ])
+  ]).then((settled) => {
+    void draftSyncHostOpened(null)
+    elsewhereHostOpened(null)
+    return settled
+  })
 }
 
 /**
@@ -559,6 +584,7 @@ export async function loadHostState(): Promise<void> {
   useIdleReleaseStore.getState().reload(null)
   hostLoadOpened(null)
   refreshLocalArtifacts()
+  agentTimersHostOpened(null)
   await Promise.allSettled([
     loadSessionState(),
     loadAgents(),
@@ -854,6 +880,8 @@ export function bootstrap(): Promise<unknown> {
     if (state !== 'connected') {
       wasDisconnected = true
       clearHostSessionBrowserTabs(null)
+      draftSyncHostClosed(null)
+      elsewhereHostClosed(null)
       return
     }
     if (!wasDisconnected) return
@@ -953,6 +981,8 @@ export function bootstrap(): Promise<unknown> {
       event: (hostId, event) => onHostEvent(event, hostId),
       opened: (hostId) => {
         hostBrowserTabsOpened(hostId)
+        void draftSyncHostOpened(hostId)
+        elsewhereHostOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
         botsHostOpened(hostId)
@@ -972,11 +1002,14 @@ export function bootstrap(): Promise<unknown> {
         void loadGitTools(hostId)
         void loadAutoFixSnapshot(hostId)
         void loadHostSshForwards(hostId)
+        agentTimersHostOpened(hostId)
         rewatchFiles(hostId)
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
       },
       closed: (hostId) => {
         clearHostSessionBrowserTabs(hostId)
+        draftSyncHostClosed(hostId)
+        elsewhereHostClosed(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
@@ -1045,6 +1078,7 @@ export function bootstrap(): Promise<unknown> {
       console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
     )
   })
+  initDraftSync()
   // Before any composer shows, so each finds its draft's attachments.
   void restoreDraftAttachments()
   void takeReturnedMessages()

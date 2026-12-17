@@ -75,7 +75,10 @@ export function useMobileHistory(): void {
       getLayers: readMobileLayers,
     })
 
-    const onChange = (): void => controller.notify()
+    const onChange = (): void => {
+      if (useBackLayersStore.getState().leaving) controller.stop()
+      else controller.notify()
+    }
     const narrowMedia = window.matchMedia(NARROW_WINDOW)
     const phoneMedia = window.matchMedia(PHONE_WINDOW)
     narrowMedia.addEventListener('change', onChange)

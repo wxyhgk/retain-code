@@ -1022,6 +1022,8 @@ export type MainToRemoteHost =
        * Local mode: hosts turn away devices of another account, and hellos name it.
        */
       account?: string | null
+      /** That account's pairing key in base64url, for one that signs in with a password. */
+      accountKey?: string | null
       /**
        * The desktop app's client takes another computer as a host when a device asks, so
        * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
@@ -1150,8 +1152,9 @@ export type MainToRemoteHost =
   // which closes every relay socket; with it, once the main relay takes them, a relay token that
   // the relays get in its place. Never logged.
   | { type: 'remote-host:token'; token: string | null; relay?: string | null }
-  // The account this computer is signed in to changed, null once signed in to none.
-  | { type: 'remote-host:account'; account: string | null }
+  // The account this computer is signed in to changed, null once signed in to none, with its
+  // pairing key, if it has one. Never logged.
+  | { type: 'remote-host:account'; account: string | null; accountKey?: string | null }
   // Retry on the relay: tries every relay now, a conflict included.
   | { type: 'remote-host:relay-retry' }
   // Measures latency to every official relay region; answered by remote-host:relay-measured.

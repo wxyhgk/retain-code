@@ -469,6 +469,52 @@ describe('RoutinesManager', () => {
     expect(h.events.at(-1)).toBe(`removed ${ID}`)
   })
 
+  it('tells nobody of a quiet run, and always tells of one that failed', async () => {
+    const quiet = { ...ROUTINE, quiet: true }
+    const end = async (
+      initialRoutines: (typeof ROUTINE)[],
+      result: Partial<typeof ENDED>,
+    ): Promise<{ attention: string[]; prompt: string; run: RoutineRun | undefined }> => {
+      const h = setup({ initialRoutines })
+      const put = vi.spyOn(h.store, 'routine')
+      const sessionId = await h.running()
+      h.manager.hooks.turnEnded(sessionId, { ...ENDED, ...result })
+      await settle()
+      const records = put.mock.calls.flatMap(([name, params]) =>
+        name === 'put' ? [(params as { run: RoutineRun }).run] : [],
+      )
+      return { attention: h.attention, prompt: h.createdRuns[0]!.prompt, run: records.at(-1) }
+    }
+
+    const found = await end([quiet], { output: 'Looked at 3 feeds.\n\n[Quiet]\n' })
+    expect(found.prompt).toContain('[quiet]')
+    expect(found.attention).toEqual([])
+    expect(found.run).toMatchObject({
+      status: 'succeeded',
+      quiet: true,
+      seen: true,
+      output: 'Looked at 3 feeds.',
+    })
+    // The marker counts only on a line of its own at the end.
+    expect((await end([quiet], { output: 'I will not say [quiet]' })).attention).toHaveLength(1)
+    expect((await end([quiet], { output: '[quiet]\nOne feed is down.' })).attention).toHaveLength(1)
+    // A failure is told whatever the answer says.
+    for (const failure of [
+      { error: { message: 'Lost the connection' }, stopReason: null },
+      { stopReason: 'max_tokens' as const },
+    ]) {
+      const failed = await end([quiet], { output: 'Nothing new.\n[quiet]', ...failure })
+      expect(failed.attention).toHaveLength(1)
+      expect(failed.run).toMatchObject({ status: 'failed', seen: false })
+      expect(failed.run?.quiet).toBeUndefined()
+    }
+    // Without the option neither the prompt nor the answer changes.
+    const plain = await end([ROUTINE], { output: 'Nothing new.\n[quiet]' })
+    expect(plain.prompt).toBe(ROUTINE.prompt)
+    expect(plain.attention).toHaveLength(1)
+    expect(plain.run?.output).toBe('Nothing new.\n[quiet]')
+  })
+
   it('persists binding, switching, preserving, and unbinding botId across reloads', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-routines-bot-'))
     try {

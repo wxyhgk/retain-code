@@ -441,11 +441,12 @@ export class SessionDispatcher {
   /** 该发起会话派发的远端智能体会话，计入同时工作数上限。 */
   remoteStartedCandidates(
     originSessionId: string,
-  ): { status: SessionStatus; startedBy: string | null }[] {
-    const out: { status: SessionStatus; startedBy: string | null }[] = []
+  ): { id: string; status: SessionStatus; startedBy: string | null }[] {
+    const out: { id: string; status: SessionStatus; startedBy: string | null }[] = []
     for (const item of this.dispatches.values()) {
       if (item.kind !== 'agent' || item.originSessionId !== originSessionId) continue
       out.push({
+        id: item.targetSessionId,
         status: item.settled ? 'ready' : item.status,
         startedBy: originSessionId,
       })

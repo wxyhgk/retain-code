@@ -27,12 +27,24 @@ import {
 import type { ProxySettings } from '@shared/settings'
 import { version } from '../../package.json'
 import { applyProxy } from '../agent-host/shell-env'
-import { AccountApi, accountBaseUrl, clientInfo } from '../main/account/service'
+import {
+  ACCOUNT_URL,
+  ACCOUNT_URL_ENV,
+  AccountApi,
+  accountBaseUrl,
+  clientInfo,
+} from '../main/account/service'
+import {
+  accountEnv,
+  parseAccountServer,
+  readAccountServer,
+  writeAccountServer,
+} from '../main/account/server'
 import { accountFile, loadAccountDeviceId, readAccount } from '../main/account/store'
 import { readJsonFile } from '../main/json-file'
 import { parseSettingsFile } from '../main/settings-schema'
 import { nodeSystemReleaseForRun } from '../main/system-name'
-import { accountLine, login, logout } from './account'
+import { accountLine, login, logout, passwordLogin } from './account'
 import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
 import {
   callControl,
@@ -798,7 +810,11 @@ async function report(
     )
 
     const reportSettings = await readSettings(data)
-    const signIn = daemonSignIn(data, reportSettings.proxy, ownRelayBypassUrls(reportSettings))
+    const signIn = await daemonSignIn(
+      data,
+      reportSettings.proxy,
+      ownRelayBypassUrls(reportSettings),
+    )
     let submit = command.submit
     if (!submit && questions) {
       if (!(await signIn.signedIn())) {
@@ -829,14 +845,14 @@ async function report(
 }
 
 /** The sign-in `kettu login` keeps, for the CLI's own requests. */
-function daemonSignIn(
+async function daemonSignIn(
   data: string,
   proxy: ProxySettings,
   ownRelayUrls: OwnRelayBypassInput = null,
-): DaemonSignIn {
+): Promise<DaemonSignIn> {
   let base: string
   try {
-    base = accountBaseUrl(process.env)
+    base = accountBaseUrl(await accountEnv(process.env, data))
   } catch (error) {
     throw new Failure((error as Error).message)
   }
@@ -904,13 +920,41 @@ async function verbose(socket: string, on: boolean): Promise<number> {
   }
 }
 
+/** Keeps the account server signed in to, which the daemon reads as it starts. */
+async function switchServer(data: string, url: string | null): Promise<void> {
+  if ((await readAccountServer(data)) === url) return
+  await writeAccountServer(data, url)
+  out('If the daemon is running, run `kettu restart` so it uses this account server.\n')
+}
+
 /** `kettu login` or `kettu logout`, which need no running daemon. */
-async function account(kind: 'login' | 'logout', data: string, noQr = false): Promise<number> {
+async function account(
+  kind: 'login' | 'logout',
+  data: string,
+  options: { noQr?: boolean; server?: string; create?: true } = {},
+): Promise<number> {
+  const { noQr = false, server, create = false } = options
   let base: string
   try {
-    base = accountBaseUrl(process.env)
+    base = accountBaseUrl(await accountEnv(process.env, data))
   } catch (error) {
     throw new Failure((error as Error).message)
+  }
+  if (server !== undefined) {
+    const named = parseAccountServer(server)
+    if (!named) {
+      throw new Failure(
+        `'${server}' is no account server: give its https address, or an http one on your own network`,
+        2,
+      )
+    }
+    if (process.env[ACCOUNT_URL_ENV]?.trim() && named !== base) {
+      throw new Failure(`${ACCOUNT_URL_ENV} is set, and goes before --server; unset it first`)
+    }
+    base = named
+  }
+  if (create && base === ACCOUNT_URL) {
+    throw new Failure('--create is for an account server of your own, named with --server', 2)
   }
   // Read, never written: the running daemon alone writes its settings.
   const settings = await readSettings(data)
@@ -956,7 +1000,20 @@ async function account(kind: 'login' | 'logout', data: string, noQr = false): Pr
       live: process.stdout.isTTY === true,
       noQr,
     }
-    return await (kind === 'login' ? login(deps) : logout(deps))
+    if (kind === 'logout') return await logout(deps)
+    if (base === ACCOUNT_URL) {
+      const code = await login(deps)
+      if (code === 0 && server !== undefined) await switchServer(data, null)
+      return code
+    }
+    const questions = terminalQuestions(process.stdin, process.stdout)
+    try {
+      const code = await passwordLogin({ ...deps, questions, create })
+      if (code === 0 && server !== undefined) await switchServer(data, base)
+      return code
+    } finally {
+      questions.close()
+    }
   } finally {
     process.off('SIGINT', abort)
   }
@@ -1097,11 +1154,7 @@ async function run(
 
     case 'login':
     case 'logout': {
-      const code = await account(
-        command.kind,
-        data,
-        command.kind === 'login' ? command.noQr : false,
-      )
+      const code = await account(command.kind, data, command.kind === 'login' ? command : {})
       // A running daemon signs in to the relay, or out of it, with the new sign-in at once.
       await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
       return code

@@ -1,4 +1,5 @@
 import type { KettuBuiltinGroup } from './kettu-builtin'
+import type { AgentTimer } from './agent-timers'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
   McpTerminalBackup,
@@ -62,6 +63,7 @@ import type {
 } from './providers'
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
+import type { SessionDraft } from './session-drafts'
 import type {
   AgentInboxAnswer,
   AgentInboxArchiveReportsParams,
@@ -134,6 +136,8 @@ import type {
   FileContent,
   FileList,
   FileSearch,
+  FileReplace,
+  FileVersion,
   FileWritten,
   FolderList,
   HostFsListDirResult,
@@ -2758,6 +2762,8 @@ export interface HostContract {
     params: { pluginId: string; viewId: string; params?: PluginViewParams } & PluginViewActionInput
     result: PluginViewActionResult
   }
+  // The page of a file editor a plugin that is on declares; the client runs it in a sandbox.
+  'plugins.editorPage': { params: { pluginId: string; editorId: string }; result: { html: string } }
   // Runs an action a plugin declares for Search. Its answer may open a pane of the plugin; like a
   // view's, a failure is `ok: false` with why, never an error.
   'plugins.actionRun': {
@@ -3099,6 +3105,16 @@ export interface HostContract {
   // The sessions a port shows in front, none for a page; a turn that ends out of view is unread.
   // `focused` reports whether that window has OS focus (defaults to true when omitted).
   'sessions.show': { params: { sessionIds: string[]; focused?: boolean }; result: void }
+  // What the host's own windows and the other paired devices have in front, never the asker's own.
+  'sessions.elsewhere': { params: void; result: ShownElsewhere[] }
+  // The unsent text of each session's composer, those sent or cleared lately as empty ones.
+  'sessions.drafts': { params: void; result: { drafts: SessionDraft[] } }
+  // `ageMs` is how long ago the text was edited. Answers with the draft the host keeps, which is
+  // another device's when that one edited it since.
+  'sessions.setDraft': {
+    params: { sessionId: string; text: string; ageMs: number }
+    result: SessionDraft
+  }
   'sessions.prompt': {
     params: { sessionId: string; content: UserContent[]; language?: string }
     result: void
@@ -3646,7 +3662,27 @@ export interface HostContract {
     result: FileContent
     deviceResult: DeviceFileContent
   }
-  'files.search': { params: { projectPath: string; query: string }; result: FileSearch }
+  // A part of a file's bytes in base64 for a plugin's editor that reads them, and the file's size:
+  // at most FILE_EDITOR_LIMITS.chunk at once, within its first FILE_EDITOR_LIMITS.bytes.
+  'files.readBytes': {
+    params: { projectPath: string; path: string; offset: number; length: number }
+    result: { data: string; size: number }
+  }
+  'files.search': {
+    params: { projectPath: string; query: string; matchCase?: boolean }
+    result: FileSearch
+  }
+  // Puts `replacement` for every `query` in the files at `paths`, each keeping an earlier version.
+  'files.replace': {
+    params: {
+      projectPath: string
+      paths: string[]
+      query: string
+      replacement: string
+      matchCase?: boolean
+    }
+    result: FileReplace
+  }
   // The folder where the session's agent keeps files of its own outside the project, such as agy's
   // Plan mode plan; null when it keeps none.
   'files.agentFolder': { params: { sessionId: string }; result: string | null }
@@ -3656,6 +3692,12 @@ export interface HostContract {
   'files.write': {
     params: { projectPath: string; path: string; text: string; version: string | null }
     result: FileWritten
+  }
+  // What the file said before Kettu's saves, newest first, and one of those texts.
+  'files.versions': { params: { projectPath: string; path: string }; result: FileVersion[] }
+  'files.versionText': {
+    params: { projectPath: string; path: string; at: number }
+    result: { text: string }
   }
   // A new empty file or folder; the folders above it are made when missing. Never replaces one.
   'files.create': {
@@ -4278,6 +4320,16 @@ export interface HostContract {
     params: { leaseId?: string; all?: boolean }
     result: { revoked: number }
   }
+  /** The timers the session's agent set to be woken there, the next first. */
+  'timers.list': {
+    params: { sessionId: string }
+    result: AgentTimer[]
+  }
+  /** False when the timer already went off or was cancelled. */
+  'timers.cancel': {
+    params: { sessionId: string; id: string }
+    result: { cancelled: boolean }
+  }
   'ssh.listForwards': {
     params: { sessionId?: string } | void
     result: SshPortForward[]
@@ -4570,6 +4622,9 @@ export const HOST_METHODS = [
   'sessions.watch',
   'sessions.unwatch',
   'sessions.show',
+  'sessions.elsewhere',
+  'sessions.drafts',
+  'sessions.setDraft',
   'sessions.prompt',
   'sessions.attachEarly',
   'sessions.cancel',
@@ -4743,6 +4798,7 @@ export const HOST_METHODS = [
   'plugins.rollBack',
   'plugins.viewData',
   'plugins.viewAction',
+  'plugins.editorPage',
   'plugins.actionRun',
   'plugins.refs',
   'plugins.mentionSearch',
@@ -4847,10 +4903,14 @@ export const HOST_METHODS = [
   'files.unwatch',
   'files.listFolder',
   'files.read',
+  'files.readBytes',
   'files.search',
+  'files.replace',
   'files.agentFolder',
   'files.readAgentFile',
   'files.write',
+  'files.versions',
+  'files.versionText',
   'files.create',
   'files.rename',
   'files.copy',
@@ -4986,6 +5046,8 @@ export const HOST_METHODS = [
   'sessions.answerSshRollout',
   'ssh.listLeases',
   'ssh.revokeLease',
+  'timers.list',
+  'timers.cancel',
   'ssh.listForwards',
   'ssh.stopForward',
   'ssh.probeServers',
@@ -5032,6 +5094,12 @@ export interface SessionListDelta {
 /** One that has a session in front: the host's own windows as one, or a paired device. */
 export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; name: string }
 
+/** The sessions another client has in front. */
+export interface ShownElsewhere {
+  viewer: SessionViewer
+  sessionIds: string[]
+}
+
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
@@ -5046,9 +5114,14 @@ export type HostEvent =
   // To a port that watches the session: the others that have it in front, never the port's own
   // computer or device.
   | { type: 'session.viewers'; sessionId: string; viewers: SessionViewer[] }
+  // To each port, when it changes: what `sessions.elsewhere` answers it.
+  | { type: 'sessions.elsewhere'; elsewhere: ShownElsewhere[] }
+  // To every port but the one that wrote it: a session's unsent text, empty once sent or cleared.
+  | { type: 'session.draft'; draft: SessionDraft }
   | { type: 'agent.status'; status: AgentStatus }
   | { type: 'agent.removed'; agentId: AgentId }
   | { type: 'agent.options'; options: AgentOptions }
+  | { type: 'timers.changed'; sessionId: string; timers: AgentTimer[] }
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
   | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.

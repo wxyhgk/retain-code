@@ -24,6 +24,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import {
   cancelSignIn,
   checkAccount,
+  openServerDialog,
   signIn,
   signOut,
   useAccountStore,
@@ -121,11 +122,26 @@ function SignedOutRow({
 }) {
   const { t } = useTranslation('settings')
   const { reason, failure } = status
-  const line = reason
-    ? t(`account.reasons.${reason}`)
-    : failure
-      ? t(`account.failures.${failure}`)
-      : t('account.description')
+  const server = useAccountStore((s) => s.server)
+  const api = window.kettu.account.server
+  const line = server?.next
+    ? t('account.server.pending', { server: new URL(server.next).host })
+    : reason
+      ? t(`account.reasons.${reason}`)
+      : failure
+        ? t(`account.failures.${failure}`)
+        : server?.own
+          ? t('account.server.using', { server: new URL(server.url).host })
+          : t('account.description')
+  if (server?.next && api) {
+    return (
+      <RowFrame tile={ACCOUNT_TILE} name={t('account.name')} line={line}>
+        <SetButton variant="primary" data-account-action="" onClick={() => void api.restart()}>
+          {t('account.server.restart')}
+        </SetButton>
+      </RowFrame>
+    )
+  }
   return (
     <RowFrame tile={ACCOUNT_TILE} name={t('account.name')} line={line}>
       {reason && <Pill tone="warning">{t('account.signedOut')}</Pill>}
@@ -134,6 +150,16 @@ function SignedOutRow({
         <LinkButton href={status.devicesUrl} icon={<Icon icon={ArrowUpRight01Icon} size={14} />}>
           {t('account.devices.manage')}
         </LinkButton>
+      )}
+      {api && server && !server.own && (
+        <SetButton variant="ghost" onClick={openServerDialog}>
+          {t('account.server.useOwn')}
+        </SetButton>
+      )}
+      {api && server?.own && !server.fixed && (
+        <SetButton variant="ghost" onClick={() => void api.useOfficial()}>
+          {t('account.server.useOfficial')}
+        </SetButton>
       )}
       <SetButton variant="primary" data-account-action="" onClick={onSignIn}>
         {t('account.signIn')}

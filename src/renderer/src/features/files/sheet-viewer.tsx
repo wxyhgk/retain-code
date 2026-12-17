@@ -2,6 +2,7 @@ import { BoundedMap } from '@renderer/lib/bounded-map'
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,6 +14,7 @@ import {
 import { File01Icon, MinusSignIcon, PlusSignIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { CHART_HEIGHT, CHART_WIDTH, chartLegend } from '@shared/artifact-sheet'
+import { stepMarkdownMatch } from '@shared/markdown-find'
 import { OFFICE_PREVIEW_LIMIT } from '@shared/media'
 import {
   SHEET_DEFAULT_COL,
@@ -40,7 +42,10 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { SheetChartView } from '@renderer/viewers/sheet/chart'
 import type { DocumentFailure } from './document-failure'
 import { Lines } from './file-preview'
+import { PreviewFindBar, type FindSource } from './find-bar'
+import { NO_MATCHES, type FindSummary } from './find-summary'
 import type { SheetData, SheetMessage, SheetRequest } from './sheet-data'
+import { cellHolds, searchSheets, sheetNeedle, type CellMatch } from './sheet-find'
 import {
   columnName,
   type Axis,
@@ -66,6 +71,8 @@ const OVERSCAN = 4
 /** What is drawn changes only a chunk at a time, as every change to the page costs a restyle. */
 const ROW_CHUNK = 24
 const COL_CHUNK = 4
+/** The height at the top of the grid the find bar floats over. */
+const FIND_BAR = 56
 
 /** Where each sheet was left, at 100% scale, so another tab and back finds the place it was at. */
 const positions = new BoundedMap<string, { top: number; left: number }>(100)
@@ -134,6 +141,65 @@ export default function SheetStage({
     }
   }, [url])
 
+  const stage = useRef<HTMLDivElement>(null)
+  const focusGrid = useCallback(() => {
+    stage.current?.querySelector<HTMLElement>('.kp-sheet__scroll')?.focus({ preventScroll: true })
+  }, [])
+  const shown = useRef(active)
+  useEffect(() => {
+    shown.current = active
+  }, [active])
+  const [found, setFound] = useState<FindSummary>(NO_MATCHES)
+  const [sought, setSought] = useState<{ needle: string; at: CellMatch | null } | null>(null)
+  const stopSearch = useRef(() => {})
+  useEffect(() => () => stopSearch.current(), [])
+  const finder = useMemo((): FindSource | null => {
+    if (!done || sheets.length === 0) return null
+    let needle = ''
+    let matches: readonly CellMatch[] = []
+    let index = -1
+    let more = false
+    const show = (next: number) => {
+      index = next
+      const at = matches[index]
+      if (at) {
+        setSought({ needle, at })
+        setActive(at.sheet)
+      }
+      setFound({ total: matches.length, activeIndex: index, more })
+    }
+    return {
+      find: (query) => {
+        stopSearch.current()
+        needle = sheetNeedle(query)
+        matches = []
+        index = -1
+        more = true
+        setSought({ needle, at: null })
+        setFound((held) => ({ ...held, more: true }))
+        const from = shown.current
+        stopSearch.current = searchSheets(sheets, needle, (so, state) => {
+          matches = so
+          more = state.more
+          // The first match is the one nearest after the top of the sheet on screen.
+          if (index < 0) index = so.findIndex((match) => match.sheet >= from)
+          else return setFound({ total: so.length, activeIndex: index, more })
+          if (index < 0 && state.done && so.length > 0) index = 0
+          show(index)
+        })
+      },
+      step: (direction) => {
+        const next = stepMarkdownMatch(index, matches.length, direction)
+        if (next >= 0) show(next)
+      },
+      clear: () => {
+        stopSearch.current()
+        setSought(null)
+        setFound(NO_MATCHES)
+      },
+    }
+  }, [done, sheets])
+
   const updateZoom = useCallback(
     (compute: (current: number) => number): boolean => {
       const current = zoomRef.current
@@ -195,9 +261,11 @@ export default function SheetStage({
   const atDefault = isDefaultSheetZoom(zoom)
   return (
     <div
+      ref={stage}
       className="kp-sheet absolute inset-0 flex flex-col"
       data-selectable=""
       data-sheet-zoom=""
+      data-file-find={viewKey}
       onKeyDown={handleKeyDown}
     >
       <Tabs
@@ -288,10 +356,22 @@ export default function SheetStage({
             </Tooltip>
           </div>
         </div>
+        {/* Of no height, so the bar floats over the grid below it. */}
+        <div className="relative z-20 h-0 flex-none">
+          <PreviewFindBar
+            target={viewKey}
+            source={finder}
+            summary={found}
+            viewportRef={stage}
+            focusBack={focusGrid}
+          />
+        </div>
         <TabsContent value={String(active)} className="relative min-h-0 flex-1">
           <SheetGrid
             key={sheet.name}
             sheet={sheet}
+            needle={sought?.needle ?? ''}
+            at={sought?.at?.sheet === active ? sought.at : null}
             placeKey={`${viewKey}\0${sheet.name}`}
             zoom={zoom}
             onWheelZoom={handleWheelZoom}
@@ -312,11 +392,17 @@ interface Drawn {
 
 function SheetGrid({
   sheet,
+  needle,
+  at,
   placeKey,
   zoom,
   onWheelZoom,
 }: {
   sheet: SheetData
+  /** The words looked for, as cells are matched against them; empty for none. */
+  needle: string
+  /** The match shown, brought into view. */
+  at: CellMatch | null
   placeKey: string
   zoom: number
   onWheelZoom: (deltaY: number, deltaMode: number) => boolean
@@ -426,6 +512,26 @@ function SheetGrid({
     measure()
   }, [placeKey, layout, measure])
 
+  const reveal = useEffectEvent(({ row, col }: CellMatch) => {
+    const el = box.current
+    if (!el) return
+    const { rows, cols, metrics } = layout
+    const top = startOf(rows, row)
+    const left = startOf(cols, col)
+    const height = el.clientHeight - metrics.headHeight
+    const width = el.clientWidth - metrics.headWidth
+    const room = Math.min(FIND_BAR, height / 3)
+    if (top < el.scrollTop + room || top + sizeOf(rows, row) > el.scrollTop + height) {
+      el.scrollTop = top - height / 3
+    }
+    if (left < el.scrollLeft || left + sizeOf(cols, col) > el.scrollLeft + width) {
+      el.scrollLeft = Math.min(left, left - (width - sizeOf(cols, col)) / 2)
+    }
+  })
+  useEffect(() => {
+    if (at) reveal(at)
+  }, [at])
+
   useEffect(() => {
     const el = box.current
     if (!el) return
@@ -462,6 +568,10 @@ function SheetGrid({
 
   const { rows, cols, metrics } = layout
   const { headWidth, headHeight } = metrics
+  const findMark = (row: number, col: number, text: string | null) => {
+    if (needle === '' || !cellHolds(text, needle)) return undefined
+    return at?.row === row && at.col === col ? 'current' : 'match'
+  }
   const columnHeads: ReactNode[] = []
   const rowHeads: ReactNode[] = []
   const cells: ReactNode[] = []
@@ -504,14 +614,16 @@ function SheetGrid({
         if (width === 0) continue
         const held = next < end && sheet.cellCol[next] === c ? next++ : -1
         if (merges.some((m) => r >= m[0] && r <= m[2] && c >= m[1] && c <= m[3])) continue
+        const text = held < 0 ? null : cellText(sheet, held)
         cells.push(
           <div
             key={`${r}:${c}`}
             className="kp-sheet__cell"
+            data-find={findMark(r, c, text)}
             data-kind={held < 0 ? undefined : sheet.cellKind[held]}
             style={{ left: headWidth + startOf(cols, c), top, width, height }}
           >
-            {held < 0 ? null : cellText(sheet, held)}
+            {text}
           </div>,
         )
       }
@@ -523,6 +635,7 @@ function SheetGrid({
         <div
           key={`m${r}:${c}`}
           className="kp-sheet__cell"
+          data-find={findMark(r, c, text)}
           data-kind={text === null ? undefined : sheet.cellKind[index]}
           style={{
             left: headWidth + startOf(cols, c),

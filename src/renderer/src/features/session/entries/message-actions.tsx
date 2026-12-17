@@ -1,5 +1,5 @@
-import { memo, useRef, useState } from 'react'
-import { ArrowTurnDownIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
+import { Fragment, memo, useRef, useState } from 'react'
+import { ArrowTurnDownIcon, JusticeScale01Icon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -14,17 +14,24 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import { hostOfSession } from '@renderer/stores/sessions'
+import { useFoldLevel } from '@renderer/stores/reply-folds'
+import { useOpinionIds } from '@renderer/stores/second-opinions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useReplyHover } from '../reply-hover'
 import { lastUserEntryId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { ChangesCard } from './changes-card'
+import { CompareAnswers } from './compare-answers'
 import { useEditable, useEditFrom } from './edit-from-here'
 import { forkBlocked, forkEntry, isCarriedForkEntry } from './helpers'
+import { NoConclusion } from './no-conclusion'
+import { ReplyFoldMenu } from './reply-fold-menu'
+import { SecondOpinion } from './second-opinion'
 import { completedTurnDuration } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { TurnUsageTrigger } from './turn-usage'
+import { useFoldable } from './use-foldable'
 import { userText } from './user-text'
 
 function Ago({ at }: { at: number }) {
@@ -168,7 +175,8 @@ export function UserActions({
 /**
  * Under a turn's reply: the files the turn changed, how the turn ended when it did not end on its
  * own, then Copy for the turn's messages, Fork where the agent can fork from it, and the merged
- * timestamp and turn duration on hover or focus.
+ * timestamp and turn duration on hover or focus. It stays shown while the reply is folded or other
+ * agents were asked about it, which its last two buttons say.
  */
 export const ReplyFooter = memo(
   function ReplyFooter({
@@ -228,6 +236,14 @@ export const ReplyFooter = memo(
     )
     const [forking, setForking] = useState(false)
     const [costOpen, setCostOpen] = useState(false)
+    const [opinionOpen, setOpinionOpen] = useState(false)
+    const [foldOpen, setFoldOpen] = useState(false)
+    const [compareOpen, setCompareOpen] = useState(false)
+    const canFold = useFoldable(sessionId, agentIds)
+    const foldLevel = useFoldLevel(sessionId, agentIds)
+    const askedIds = useOpinionIds(sessionId, lastId)
+    const opinionIds = useSessionsStore(useShallow((s) => askedIds.filter((id) => s.byId[id])))
+    const foot = useRef<HTMLDivElement>(null)
     const [error, setError] = useState<string | null>(null)
     const hovered = useReplyHover((s) => s.key === replyKey)
     const labels = useCopyLabels(t('replyFooter.copyReply'))
@@ -280,27 +296,52 @@ export const ReplyFooter = memo(
         {completedDuration && <span>{completedDuration.label}</span>}
       </span>
     ) : null
+    const tail = [
+      metaNode,
+      turnUsage && (
+        <TurnUsageTrigger
+          usage={turnUsage}
+          agentId={session?.agentId ?? null}
+          hostId={hostId}
+          open={costOpen}
+          onOpenChange={setCostOpen}
+        />
+      ),
+      canFold && (
+        <ReplyFoldMenu
+          sessionId={sessionId}
+          agentIds={agentIds}
+          level={foldLevel}
+          foot={foot}
+          open={foldOpen}
+          onOpenChange={setFoldOpen}
+        />
+      ),
+      opinionIds.length > 0 && (
+        <button
+          type="button"
+          className="ks-reply-foot__cost"
+          aria-haspopup="dialog"
+          onClick={() => setCompareOpen(true)}
+        >
+          {t('compareAnswers.trigger', { count: opinionIds.length })}
+        </button>
+      ),
+    ].filter(Boolean)
     const after =
-      metaNode || turnUsage ? (
-        turnUsage ? (
-          <span className="ks-reply-foot__tail">
-            {metaNode}
-            {metaNode && (
-              <span className="ks-reply-foot__sep" aria-hidden>
-                {' · '}
-              </span>
-            )}
-            <TurnUsageTrigger
-              usage={turnUsage}
-              agentId={session?.agentId ?? null}
-              hostId={hostId}
-              open={costOpen}
-              onOpenChange={setCostOpen}
-            />
-          </span>
-        ) : (
-          metaNode
-        )
+      tail.length > 0 ? (
+        <span className="ks-reply-foot__tail">
+          {tail.map((node, i) => (
+            <Fragment key={i}>
+              {i > 0 && (
+                <span className="ks-reply-foot__sep" aria-hidden>
+                  {' · '}
+                </span>
+              )}
+              {node}
+            </Fragment>
+          ))}
+        </span>
       ) : undefined
     return (
       <>
@@ -314,9 +355,21 @@ export const ReplyFooter = memo(
             className={animation}
           />
         )}
+        {end && latest && <NoConclusion sessionId={sessionId} endId={end.id} />}
         <div
+          ref={foot}
           className={cn('ks-reply-foot', animation)}
-          data-shown={hovered || forking || costOpen ? '' : undefined}
+          data-shown={
+            hovered ||
+            forking ||
+            costOpen ||
+            opinionOpen ||
+            foldOpen ||
+            foldLevel !== 'full' ||
+            opinionIds.length > 0
+              ? ''
+              : undefined
+          }
         >
           <div className="ks-reply-foot__actions">
             <MessageActions
@@ -325,8 +378,8 @@ export const ReplyFooter = memo(
               actions={['copy']}
               label={t('replyFooter.label')}
               labels={labels}
-              extraActions={
-                showFork
+              extraActions={[
+                ...(showFork
                   ? [
                       {
                         key: 'fork',
@@ -337,11 +390,43 @@ export const ReplyFooter = memo(
                         onClick: () => void fork(),
                       },
                     ]
-                  : []
-              }
+                  : []),
+                ...(session?.origin === 'user'
+                  ? [
+                      {
+                        key: 'second-opinion',
+                        tip: t('secondOpinion.title'),
+                        label: t('secondOpinion.title'),
+                        icon: <Glyph icon={JusticeScale01Icon} />,
+                        onClick: () => setOpinionOpen(true),
+                      },
+                    ]
+                  : []),
+              ]}
               after={after}
             />
           </div>
+          {session?.origin === 'user' && (
+            <SecondOpinion
+              open={opinionOpen}
+              onOpenChange={setOpinionOpen}
+              anchor={foot}
+              sessionId={sessionId}
+              agentIds={agentIds}
+              hostId={hostId}
+            />
+          )}
+          {session && opinionIds.length > 0 && (
+            <CompareAnswers
+              open={compareOpen}
+              onOpenChange={setCompareOpen}
+              sessionId={sessionId}
+              agentIds={agentIds}
+              agentId={session.agentId}
+              hostId={hostId}
+              opinionIds={opinionIds}
+            />
+          )}
           {error && (
             <span className="ml-2 min-w-0 truncate text-danger" title={error}>
               {error}

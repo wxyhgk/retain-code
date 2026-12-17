@@ -3,6 +3,7 @@
 // a paired device's starting with the `device-host:connect` that names it.
 
 import { startHostInspector } from '@shared/log/debug-inspector'
+import { watchLoopStalls } from '@shared/log/loop-stalls'
 import { startHostLog } from '@shared/log/process-log'
 import type { MainToDeviceHost, DeviceHostToMain } from '@shared/host-control'
 import { identifyPort } from '@shared/remote/device'
@@ -10,6 +11,7 @@ import { listenPorts } from '@shared/socket-port'
 import { startDeviceHost } from './start'
 
 startHostLog('device-host')
+watchLoopStalls()
 startHostInspector()
 
 // A port from the socket comes from no window, which main writes as -1.

@@ -2,6 +2,7 @@
 // its IPC, and each port as a connection to the local socket that `host:init` names.
 
 import { startHostInspector } from '@shared/log/debug-inspector'
+import { watchLoopStalls } from '@shared/log/loop-stalls'
 import { startHostLog } from '@shared/log/process-log'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import { identifyPort } from '@shared/remote/device'
@@ -10,6 +11,7 @@ import { connectPort, listenPorts } from '@shared/socket-port'
 import { startAgentHost } from './start'
 
 startHostLog('agent-host')
+watchLoopStalls()
 startHostInspector()
 
 function send(message: HostToMain): void {

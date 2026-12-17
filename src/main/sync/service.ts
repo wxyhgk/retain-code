@@ -66,6 +66,10 @@ const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
 const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
+/** How long after a change here it is synced, so that several changes go in one run. */
+const CHANGE_SYNC_MS = 3_000
+/** How often a computer syncs besides, for what no change announced and notices it missed. */
+const PERIODIC_SYNC_MS = 5 * 60_000
 const LOCAL_ACCOUNT_FALLBACK = '__local__'
 
 const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
@@ -101,6 +105,8 @@ interface PersistedSyncConfig {
   requireExecutableGate: boolean
   backendId: string
   lastKeyVerifiedAt: number | null
+  /** The account whose own key turned sync on here once, after which the user's choice stands. */
+  accountKeyFor: string | null
 }
 
 /** Self-hosted relay zero-knowledge sync backend configuration (strictly isolated to its own key). */
@@ -235,6 +241,11 @@ export interface ConfigSyncServiceDeps {
   isCloudEnabled: () => boolean
   /** 获取有效 OAuth Access Token（未登录或本地模式返回 null）。 */
   getAccessToken: () => Promise<string | null>
+  /**
+   * The sync key of an account that signs in with a password, null for one without: every client
+   * of the account has it from the password, so no recovery code or handoff is needed.
+   */
+  getAccountSyncKey?: () => Uint8Array | null
   /** 账号服务基地址（默认 `https://www.kettu.sh`）。 */
   accountBaseUrl?: string
   /** 桌面端安全钥匙串加密器（未注入自定义 `keyStore` 时必填）。 */
@@ -308,6 +319,7 @@ function defaultPersistedConfig(): PersistedSyncConfig {
     requireExecutableGate: false,
     backendId: OFFICIAL_BACKEND_ID,
     lastKeyVerifiedAt: null,
+    accountKeyFor: null,
   }
 }
 
@@ -395,6 +407,8 @@ export class ConfigSyncService {
   private lastError: string | null = null
   private lastVaultGeneration = 0
   private syncing = false
+  private soonTimer: ReturnType<typeof setTimeout> | null = null
+  private periodicTimer: ReturnType<typeof setInterval> | null = null
   private saveQueue: Promise<void> = Promise.resolve()
   private reconcileQueue: Promise<void> = Promise.resolve()
 
@@ -433,11 +447,75 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     await this.reconcileManager()
     await this.emitChanged()
+    await this.takeUpAccountKey(true)
+    if (this.stopped) return
+    this.periodicTimer ??= setInterval(() => this.syncSoon(), PERIODIC_SYNC_MS)
+    this.periodicTimer.unref?.()
+  }
+
+  /**
+   * Syncs in a moment, as after a change here. Only for an account with its own key, whose
+   * computers are to hold the same without being told to; others sync when the user asks.
+   */
+  syncSoon(): void {
+    if (this.stopped || !this.config.enabled || !this.deps.getAccountSyncKey?.()) return
+    if (this.soonTimer) clearTimeout(this.soonTimer)
+    this.soonTimer = setTimeout(() => {
+      this.soonTimer = null
+      // A run under way may have read what changed already, so this one waits for its end.
+      if (this.syncing) return this.syncSoon()
+      void this.syncNow().catch((error: unknown) => {
+        this.deps.log?.warn(`Config sync after a change failed: ${String(error)}`)
+      })
+    }, CHANGE_SYNC_MS)
+    this.soonTimer.unref?.()
+  }
+
+  /**
+   * Turns sync on with the account's own key the first time this computer signs in to it, and
+   * syncs at each start after that while the user leaves it on.
+   */
+  private async takeUpAccountKey(starting = false): Promise<void> {
+    const accountId = this.activeAccountId()
+    if (!accountId || !this.deps.getAccountSyncKey?.()) return
+    if (this.config.backendId !== OFFICIAL_BACKEND_ID) return
+    const first = this.config.accountKeyFor !== accountId
+    if (!first && !(starting && this.config.enabled)) return
+    try {
+      const manager = await this.requireManager()
+      await this.useAccountKey(manager)
+      if (first) {
+        this.config.accountKeyFor = accountId
+        this.config.enabled = true
+        this.lastError = null
+        await this.saveConfig()
+      }
+      this.reconcilePeerListening(manager)
+      await this.runSyncInternal(manager, { acceptGenerationReset: first })
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error)
+    }
+    if (!this.stopped) await this.emitChanged()
+  }
+
+  /** Keeps the account's own key as this account's sync key, unless it is already. */
+  private async useAccountKey(manager: ConfigSyncManager): Promise<boolean> {
+    const key = this.activeAccountId() ? (this.deps.getAccountSyncKey?.() ?? null) : null
+    if (!key || this.config.backendId !== OFFICIAL_BACKEND_ID) return false
+    const kept = await this.keyStore.loadKey(this.storageAccountId()).catch(() => null)
+    if (!kept || masterKeyFingerprint(kept.masterKey) !== masterKeyFingerprint(key)) {
+      await manager.importRecoveryCode(encodeRecoveryCode(key))
+      this.config.lastKeyVerifiedAt = this.now()
+      await this.saveConfig()
+    }
+    return true
   }
 
   /** 退出应用时停止监听、拒绝未决密钥转交并清理定时器。 */
   stop(): void {
     this.stopped = true
+    if (this.soonTimer) clearTimeout(this.soonTimer)
+    if (this.periodicTimer) clearInterval(this.periodicTimer)
     const prev = this.manager
     this.manager = null
     this.managerKey = null
@@ -465,6 +543,7 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     await this.reconcileManager()
     await this.emitChanged()
+    await this.takeUpAccountKey()
   }
 
   /** 在线已配对主机列表变更时刷新 UI 中可选的密钥转交源主机列表。 */
@@ -652,6 +731,12 @@ export class ConfigSyncService {
       throw new Error('Sign in to your Kettu account or choose a self-hosted / plugin sync backend')
     }
     const manager = await this.requireManager()
+    if (await this.useAccountKey(manager)) {
+      return {
+        state: await this.setEnabled(true),
+        recovery: await this.getRecoveryCode(),
+      }
+    }
     const { recoveryCode, fingerprint } = await manager.initializeNewKey()
     const verifiedAt = this.now()
     this.config.enabled = true
@@ -843,6 +928,7 @@ export class ConfigSyncService {
     await this.saveConfig()
     const manager = await this.reconcileManager()
     if (enabled && manager) {
+      await this.useAccountKey(manager)
       const hasKey = await this.keyStore.hasKey(this.storageAccountId())
       if (hasKey) await this.runSyncInternal(manager)
     }
@@ -1113,6 +1199,7 @@ export class ConfigSyncService {
             Number.isFinite(parsed.lastKeyVerifiedAt)
               ? parsed.lastKeyVerifiedAt
               : null,
+          accountKeyFor: typeof parsed.accountKeyFor === 'string' ? parsed.accountKeyFor : null,
         }
       }
     }

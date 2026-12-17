@@ -6,7 +6,7 @@
 import type { Platform } from '../platform'
 import { parseDirectAddress } from './address'
 import { DEVICE_ID, isDeviceModel, normalizeDeviceName } from './device'
-import { parseHostRelay, type HostRelay } from './relay'
+import { decodeRelayBytes, parseHostRelay, type HostRelay } from './relay'
 
 /**
  * The newest protocol version this side speaks; one number covers every change on the channel.
@@ -194,6 +194,14 @@ export interface Hello {
    * Local mode. Reported, not proven: a host of another account closes with `other_account`.
    */
   account?: string
+  /**
+   * While pairing with a host of the account: proves the device holds the account's pairing key
+   * (`accountProof` in account-key.ts), which a host that holds it too adds without asking. Older
+   * hosts ignore it and ask their owner.
+   */
+  accountProof?: string
+  /** With `accountProof`: nobody watches this pairing, so a host that would have to ask ends it. */
+  unattended?: true
 }
 
 export type StandbyRequest = 'keep' | 'join'
@@ -271,6 +279,8 @@ export interface Welcome {
   clientId?: string
   /** 仅 daemon 主机携带：自建中继豁免标记及代签发账号所需的客户端元数据。 */
   daemon?: WelcomeDaemon
+  /** The host's own proof that it is of the account, to a device it added by the device's. */
+  accountProof?: string
 }
 
 /**
@@ -429,8 +439,19 @@ export function isClientId(value: unknown): value is string {
 /** A hello as the host reads it, or null when it is not one, as with an account that is none. */
 export function parseHello(value: unknown): Hello | null {
   if (typeof value !== 'object' || value === null) return null
-  const { type, protocol, client, role, device, resume, features, standby, account } =
-    value as Record<string, unknown>
+  const {
+    type,
+    protocol,
+    client,
+    role,
+    device,
+    resume,
+    features,
+    standby,
+    account,
+    accountProof,
+    unattended,
+  } = value as Record<string, unknown>
   if (account !== undefined && !isAccountId(account)) return null
   if (role !== undefined && role !== 'control' && role !== 'data') return null
   if (type !== 'hello' || typeof protocol !== 'object' || protocol === null) return null
@@ -457,7 +478,14 @@ export function parseHello(value: unknown): Hello | null {
     if (kept.length > 0) hello.features = kept
   }
   if (account !== undefined) hello.account = account
+  if (isProof(accountProof)) hello.accountProof = accountProof
+  if (unattended === true) hello.unattended = true
   return hello
+}
+
+/** 32 bytes in base64url; whether it proves anything is for who holds the account's key to say. */
+function isProof(value: unknown): value is string {
+  return typeof value === 'string' && decodeRelayBytes(value)?.length === 32
 }
 
 /** A `standby.promote`'s count, or null when the value is not one. */
@@ -578,6 +606,7 @@ export function parseWelcome(value: unknown): Welcome | null {
     account,
     clientId,
     daemon,
+    accountProof,
   } = value as Record<string, unknown>
   if (type !== 'welcome' || !isVersion(protocol)) return null
   if (protocol < MIN_PROTOCOL_VERSION || protocol > PROTOCOL_VERSION) return null
@@ -614,6 +643,7 @@ export function parseWelcome(value: unknown): Welcome | null {
   }
   const parsedDaemon = parseWelcomeDaemon(daemon)
   if (parsedDaemon) welcome.daemon = parsedDaemon
+  if (isProof(accountProof)) welcome.accountProof = accountProof
   if (protocol < RESUME_VERSION) return welcome
   if (typeof resume === 'string' && TOKEN.test(resume)) welcome.resume = resume
   const request = (resumed as { request?: unknown } | null | undefined)?.request

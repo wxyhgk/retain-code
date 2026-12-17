@@ -22,6 +22,9 @@ export const DESKTOP_CLIENT = 'kettu-desktop'
 export const DAEMON_CLIENT = 'kettu-daemon'
 export const WEB_CLIENT = 'kettu-web'
 
+/** What `GET /api/v1/server` names a self-hosted account service by. */
+const PASSWORD_SERVICE = 'kettu-account'
+
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code'
 const TIMEOUT_MS = 15_000
 /**
@@ -135,6 +138,9 @@ export interface TokenSet {
   /** When to stop using the access token, in Unix milliseconds. */
   accessExpiresAt: number
 }
+
+/** Who may make an account on a self-hosted account service: anyone, with its code, or nobody. */
+export type SignUpState = 'open' | 'code' | 'closed'
 
 export interface Me {
   account: { id: string; email: string; name: string | null; avatarUrl: string | null }
@@ -440,6 +446,86 @@ export class AccountApi {
     )
   }
 
+  /**
+   * Who may make an account, when this is a self-hosted service that signs in with a password;
+   * null for the project's own service, which signs in through the browser.
+   */
+  async passwordService(): Promise<{ signUp: SignUpState } | null> {
+    let body: Record<string, unknown> | null
+    try {
+      body = await this.request('/api/v1/server', { method: 'GET' })
+    } catch (error) {
+      if (error instanceof AccountServiceError) return null
+      throw error
+    }
+    if (body?.service !== PASSWORD_SERVICE || body.password !== true) return null
+    const { signUp } = body
+    return { signUp: signUp === 'open' || signUp === 'code' ? signUp : 'closed' }
+  }
+
+  /** Signs in with the key made from a password, never the password; brings the sealed key. */
+  async signInWithKey(input: {
+    email: string
+    signInKey: string
+    clientId: string
+    info: ClientInfo
+  }): Promise<{ tokens: TokenSet; sealedKey: string }> {
+    const body = await this.form('/api/oauth/token', {
+      grant_type: 'password',
+      client_id: input.clientId,
+      username: input.email,
+      password: input.signInKey,
+      client_info: JSON.stringify(clientInfo(input.info)),
+    })
+    if (!isText(body.account_key)) throw this.unexpected('/api/oauth/token')
+    return { tokens: this.tokensOf(body, '/api/oauth/token'), sealedKey: body.account_key }
+  }
+
+  async signUp(input: {
+    email: string
+    signInKey: string
+    sealedKey: string
+    code: string | null
+    clientId: string
+    info: ClientInfo
+  }): Promise<TokenSet> {
+    const body = await this.form('/api/v1/accounts', {
+      email: input.email,
+      password: input.signInKey,
+      account_key: input.sealedKey,
+      client_id: input.clientId,
+      client_info: JSON.stringify(clientInfo(input.info)),
+      ...(input.code ? { code: input.code } : {}),
+    })
+    return this.tokensOf(body, '/api/v1/accounts')
+  }
+
+  /** The sealed account key, which only a change of the password needs once signed in. */
+  async sealedKey(accessToken: string): Promise<string> {
+    const body = await this.request('/api/v1/me/key', {
+      method: 'GET',
+      headers: { authorization: `Bearer ${accessToken}` },
+    })
+    if (!isText(body?.accountKey)) throw this.unexpected('/api/v1/me/key')
+    return body.accountKey
+  }
+
+  /** Changes the password and signs out every other client of the account. */
+  async changePassword(
+    accessToken: string,
+    input: { signInKey: string; newSignInKey: string; sealedKey: string },
+  ): Promise<void> {
+    await this.request('/api/v1/me/password', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${accessToken}` },
+      body: new URLSearchParams({
+        password: input.signInKey,
+        new_password: input.newSignInKey,
+        account_key: input.sealedKey,
+      }),
+    })
+  }
+
   pollDevice(deviceCode: string): Promise<TokenSet> {
     return this.token({
       grant_type: DEVICE_GRANT,
@@ -530,6 +616,14 @@ export class AccountApi {
       .slice(0, MAX_CLIENTS)
       .map(clientOf)
       .filter((client): client is AccountClient => client !== null)
+  }
+
+  /** Signs another client of the account out, at a service that takes it. */
+  async endClient(accessToken: string, id: string): Promise<void> {
+    await this.request(`/api/v1/me/clients/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${accessToken}` },
+    })
   }
 
   /** Updates this signed-in client's metadata (name, version, os, arch, deviceId) at the account service. */
@@ -698,9 +792,13 @@ export class AccountApi {
 
   private async token(fields: Record<string, string>, timeoutMs?: number): Promise<TokenSet> {
     const body = await this.form('/api/oauth/token', fields, timeoutMs)
+    return this.tokensOf(body, '/api/oauth/token')
+  }
+
+  private tokensOf(body: Record<string, unknown>, path: string): TokenSet {
     const { access_token, refresh_token, expires_in } = body
     if (!isText(access_token) || !isText(refresh_token) || typeof expires_in !== 'number') {
-      throw this.unexpected('/api/oauth/token')
+      throw this.unexpected(path)
     }
     return {
       accessToken: access_token,
@@ -821,6 +919,11 @@ export function signInFailure(error: unknown): SignInFailure {
   if (error instanceof AccountNetworkError) return 'network'
   if (error instanceof AccountServiceError) {
     if (error.code === DEVICE_LIMIT) return 'device-limit'
+    if (error.code === 'invalid_grant' && error.reason === 'password') return 'password'
+    if (error.code === 'too_many_attempts') return 'attempts'
+    if (error.code === 'email_taken') return 'email-taken'
+    if (error.code === 'signup_closed') return 'sign-up-closed'
+    if (error.code === 'signup_code') return 'sign-up-code'
     return error.code === 'account_disabled' || error.reason === 'account_disabled'
       ? 'disabled'
       : 'service'

@@ -354,6 +354,71 @@ describe('renderer store async synchronization races', () => {
     })
   })
 
+  describe('files store merges with the disk', () => {
+    const project = '/project'
+    const path = 'merge.ts'
+
+    async function edited(disk: () => FileContent, mine: string) {
+      const filesMod = await import('./files')
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(method === 'files.read' ? disk() : undefined),
+      )
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'a\nb\nc\nd\ne' }).doc,
+        state: EditorState.create({ doc: mine }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+      return {
+        filesMod,
+        file: () => filesMod.useFilesStore.getState().open[project]?.[0],
+        text: () => filesMod.getBuffer(project, path)?.state.sliceDoc(),
+      }
+    }
+
+    it('joins what changed elsewhere to the unsaved edits, and saves on the new version', async () => {
+      const { filesMod, file, text } = await edited(
+        () => makeTextContent(path, 'a\nb\nc\nd\nE', 'v1'),
+        'A\nb\nc\nd\ne',
+      )
+      const versions: unknown[] = []
+      const read = hostMock.getMockImplementation()!
+      hostMock.mockImplementation((method: string, params: { version?: string }) => {
+        if (method !== 'files.write') return read(method, params)
+        versions.push(params.version)
+        return params.version === 'v1'
+          ? Promise.resolve({ version: 'v2', size: 9 })
+          : Promise.reject(Object.assign(new Error('changed'), { code: 'conflict' }))
+      })
+
+      expect(await filesMod.saveFile(project, path)).toBe(true)
+      expect(versions).toEqual(['v0', 'v1'])
+      expect(text()).toBe('A\nb\nc\nd\nE')
+      expect(file()).toMatchObject({ dirty: false, changedOnDisk: false, saveError: null })
+    })
+
+    it('asks where both changed one place, and then keeps the edits only there', async () => {
+      const { filesMod, file, text } = await edited(
+        () => makeTextContent(path, 'X\nb\nc\nd\nE', 'v1'),
+        'A\nb\nc\nd\ne',
+      )
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(file()).toMatchObject({ changedOnDisk: true, clashes: 1, dirty: true })
+      expect(text()).toBe('A\nb\nc\nd\ne')
+
+      filesMod.mergeEdits(project, path)
+      await flushMicrotasks()
+      expect(file()).toMatchObject({ changedOnDisk: false, clashes: null, dirty: true })
+      expect(text()).toBe('A\nb\nc\nd\nE')
+    })
+  })
+
   describe('files store read generation guard (#5992)', () => {
     it('discards an older file read that resolves after a save installs a newer version', async () => {
       const filesMod = await import('./files')

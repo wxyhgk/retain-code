@@ -250,6 +250,7 @@ export function GeneralSwitch({
   field:
     | 'restoreLastSession'
     | 'autoResumeAfterUpdate'
+    | 'autoResumeAfterRestart'
     | 'confirmQuitWhileRunning'
     | 'sessionTitles'
     | 'localizeUpstreamTitles'
@@ -260,6 +261,7 @@ export function GeneralSwitch({
     | 'promptSuggestions'
     | 'strictPermissions'
     | 'agentPasswords'
+    | 'blockAgentPush'
     | 'documentProjectFiles'
     | 'background'
     | 'trayIcon'

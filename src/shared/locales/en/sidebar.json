@@ -55,6 +55,7 @@
       "settings": "Settings"
     },
     "group": {
+      "elsewhere": "Open on your other devices",
       "recent": "Recent",
       "session": "Sessions",
       "bot": "Bots",

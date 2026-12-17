@@ -10,13 +10,24 @@ export interface BackLayer {
 
 interface BackLayersStore {
   layers: Record<string, BackLayer>
+  /** The page is about to load another one. */
+  leaving: boolean
 }
 
 let nextSeq = 0
 
 export const useBackLayersStore = create<BackLayersStore>()(() => ({
   layers: {},
+  leaving: false,
 }))
+
+/**
+ * Call before a navigation that a menu or dialog starts: as that closes it would step back in the
+ * browser's history, which cancels the navigation.
+ */
+export function leavePage(): void {
+  useBackLayersStore.setState({ leaving: true })
+}
 
 /** Registers or updates a dismissible overlay layer in the back-navigation stack. */
 export function setBackLayer(id: string, open: boolean, dismiss?: () => void): void {

@@ -111,6 +111,29 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     await rm(dir, { recursive: true, force: true })
   })
 
+  it("never sends or removes another service's sign-in that kettu login wrote meanwhile", async () => {
+    const fetchMock = vi.fn<AccountFetch>(async () => json({ error: 'invalid_grant' }, 400))
+    const account = await loadAccount(fetchMock)
+    const other: StoredAccount = {
+      server: 'https://kettu.example.com',
+      profile: { id: 'acct-2', email: 'me@example.com', name: null, avatarUrl: null },
+      subscription: 'none',
+      token: 'other-refresh',
+      encrypted: false,
+      plainText: true,
+    }
+    await writeAccount(file, other)
+    await account.reload()
+    expect(account.status().state).toBe('signed-out')
+    expect(await account.currentToken()).toBeNull()
+    await account.signOut()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await readAccount(file, () => {})).toEqual(other)
+
+    const next = await loadAccount(fetchMock)
+    expect(next.status().state).toBe('signed-out')
+  })
+
   it('deduplicates concurrent refresh callers across check, relayToken, currentToken, clients, and withAccessToken', async () => {
     const refreshGate = deferred<Response>()
     const refreshTokensSent: string[] = []

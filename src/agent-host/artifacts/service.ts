@@ -142,6 +142,12 @@ import {
 } from '../decision/tools'
 import { INBOX_TOOL_NAMES, INBOX_TOOLS, isInboxToolName, type InboxTools } from '../inbox/tools'
 import {
+  isTimerToolName,
+  TIMER_TOOL_NAMES,
+  TIMER_TOOLS,
+  type TimerTools,
+} from '../agent-timers/tools'
+import {
   FILE_ACCESS_TOOL,
   FILE_ACCESS_TOOL_NAMES,
   FILE_ACCESS_TOOLS,
@@ -294,6 +300,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [GENUI_TOOLS, 'genui'],
       [DECISION_TOOLS, 'sessions'],
       [INBOX_TOOLS, 'sessions'],
+      [TIMER_TOOLS, 'sessions'],
       [FILE_ACCESS_TOOLS, 'sessions'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
@@ -371,6 +378,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   ...GENUI_TOOL_NAMES,
   ...DECISION_TOOL_NAMES,
   ...INBOX_TOOL_NAMES,
+  ...TIMER_TOOL_NAMES,
   'open_settings',
   'browser_ask_user',
   'suggest_workflow',
@@ -503,6 +511,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   decision?: DecisionTools
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
   inbox?: InboxTools
+  /** An agent's own timers (`set_timer`), which wake its session later. */
+  timers?: TimerTools
   /** macOS file access permission request (`request_file_access`) tool. */
   fileAccess?: FileAccessTools
   /** Managed SSH Servers tool group; exposed only while enabled with at least one server. */
@@ -701,6 +711,7 @@ function entry(
         ...GENUI_TOOL_NAMES,
         ...DECISION_TOOL_NAMES,
         ...INBOX_TOOL_NAMES,
+        ...TIMER_TOOL_NAMES,
         ...FILE_ACCESS_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
@@ -1438,6 +1449,7 @@ export class ArtifactService {
       ...(this.deps.genui ? GENUI_TOOLS : []),
       ...(this.deps.decision ? DECISION_TOOLS : []),
       ...(this.deps.inbox ? INBOX_TOOLS : []),
+      ...(this.deps.timers && (role.origin ?? 'user') === 'user' ? TIMER_TOOLS : []),
       ...(this.deps.fileAccess ? FILE_ACCESS_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
@@ -2935,6 +2947,15 @@ export class ArtifactService {
     if (inbox && isInboxToolName(name)) {
       try {
         return await inbox.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const timers = this.deps.timers
+    if (timers && isTimerToolName(name)) {
+      try {
+        return timers.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

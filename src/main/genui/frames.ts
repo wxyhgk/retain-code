@@ -92,13 +92,13 @@ export class GenUiFrames {
   }
 
   /** Registers an HTML document for `contents` and returns its unique `kettu-genui://<host>/` URL. */
-  open(contents: WebContents, html: unknown): string {
+  open(contents: WebContents, html: unknown, maxBytes = GENUI_FRAME_MAX_HTML_BYTES): string {
     if (contents.isDestroyed()) throw new Error('Window is no longer available')
     if (typeof html !== 'string' || html.length === 0) {
       throw new Error('GenUI frame HTML must be a non-empty string')
     }
-    if (Buffer.byteLength(html, 'utf8') > GENUI_FRAME_MAX_HTML_BYTES) {
-      throw new Error(`GenUI frame HTML exceeds ${GENUI_FRAME_MAX_HTML_BYTES} bytes`)
+    if (Buffer.byteLength(html, 'utf8') > maxBytes) {
+      throw new Error(`GenUI frame HTML exceeds ${maxBytes} bytes`)
     }
     this.watch(contents)
 

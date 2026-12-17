@@ -323,7 +323,12 @@ export function FileLink({
       onOpen={
         isFolder
           ? () => revealFolder(file.projectPath, file.path, rootOption)
-          : () => openFile(file.projectPath, file.path, file.line, { preview: true, ...rootOption })
+          : () =>
+              openFile(file.projectPath, file.path, file.line, {
+                preview: true,
+                endLine: file.endLine,
+                ...rootOption,
+              })
       }
       onOpenEntry={(entryPath, entryFolder) => {
         if (entryFolder) revealFolder(file.projectPath, entryPath, rootOption)
@@ -382,6 +387,7 @@ export function AgentFileLink({
           : () =>
               openFile(file.projectPath, file.path, file.line, {
                 preview: true,
+                endLine: file.endLine,
                 agent: { sessionId: file.sessionId, agentId: file.agentId },
               })
       }

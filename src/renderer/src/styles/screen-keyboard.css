@@ -1,0 +1,36 @@
+/* The web client while a phone's or tablet's on-screen keyboard is up: what fills the screen fits
+   the part above it, which web/screen-keyboard.ts measures. Menus place themselves in it already.
+   Rules lead with :root so they outrank the sheets React mounts after this one. */
+
+:root[data-screen-keyboard] [data-kettu-region='app'] {
+  height: var(--visible-height);
+  margin-top: var(--visible-top);
+}
+/* The keyboard covers the screen's bottom edge, so nothing has to clear it. */
+:root[data-screen-keyboard] .kettu-frame.ui-as-app > .ui-as-main {
+  padding-bottom: 0;
+}
+:root[data-screen-keyboard] .kettu-frame.ui-as-app > .ui-as-side {
+  padding-bottom: 10px;
+}
+:root[data-screen-keyboard] [data-composer-host] .cm-editor {
+  max-height: min(var(--box-height, 24rem), calc(var(--visible-height) * 0.4));
+}
+:root[data-screen-keyboard] :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
+  top: calc(var(--visible-top) + var(--visible-height) / 2);
+  max-height: calc(var(--visible-height) - 16px);
+  overflow-y: auto;
+}
+:root[data-screen-keyboard] .kettu-search-popup {
+  top: calc(var(--visible-top) + 8px + env(safe-area-inset-top));
+}
+:root[data-screen-keyboard] .kettu-search .ui-cmc__list {
+  max-height: calc(var(--visible-height) - 140px - env(safe-area-inset-top));
+}
+@media (max-width: 719px) {
+  :root[data-screen-keyboard] .kettu-settings.ui-as {
+    top: var(--visible-top);
+    height: var(--visible-height);
+    padding-bottom: 0;
+  }
+}

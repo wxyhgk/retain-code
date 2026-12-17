@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { Download01Icon, SourceCodeIcon, Sun03Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -14,6 +14,7 @@ import {
   BlockSpacer,
   PreviewSourceSwitch,
 } from './block-frame'
+import { useBlockSource } from './block-source'
 import { fenceFileName } from './code-meta'
 import { CodeFrame, type BlockProps } from './code-frame'
 import { downloadText } from './download'
@@ -195,6 +196,8 @@ function sizeOf(svg: SVGSVGElement): number | null {
 export function SvgBlock(props: BlockProps) {
   const { code, language, meta, isIncomplete } = props
   const { t } = useTranslation('session')
+  const drawingRef = useRef<HTMLDivElement>(null)
+  useBlockSource(drawingRef, code, language)
   const dark = useDark()
   const key = `svg:${useId()}`
   const [source, setSource] = useState(false)
@@ -209,7 +212,7 @@ export function SvgBlock(props: BlockProps) {
   if (isIncomplete) {
     if (!peekSource) {
       return (
-        <div data-block-frame="" className="block-drawing">
+        <div ref={drawingRef} data-block-frame="" className="block-drawing">
           <TurnDots phase="working" />
           <span>{t('block.drawingSvg')}</span>
           <button
@@ -262,6 +265,7 @@ export function SvgBlock(props: BlockProps) {
   if (!source) {
     return (
       <BlockPicture
+        source={{ code, language }}
         src={picture.url}
         naturalWidth={picture.width ?? undefined}
         alt={picture.title ?? t('svg.alt')}

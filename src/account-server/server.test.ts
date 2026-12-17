@@ -1,0 +1,114 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DESKTOP_CLIENT } from '@shared/account-api'
+import { newAccountKey, sealAccountKey } from '@shared/account-key'
+import path from 'node:path'
+import { Accounts } from './accounts'
+import { RelaySigner } from './relay'
+import { accountServer } from './server'
+import type { WebClient } from './web'
+
+const KEY = 'k'.repeat(43)
+
+describe('the account service over HTTP', () => {
+  let folder: string
+  let accounts: Accounts
+  let relay: Server
+  let server: Server
+  let base: string
+  let seen: { url: string; headers: IncomingHttpHeaders }[]
+
+  const listen = (one: Server) =>
+    new Promise<number>((resolve) =>
+      one.listen(0, '127.0.0.1', () => resolve((one.address() as AddressInfo).port)),
+    )
+  const post = (route: string, fields: Record<string, string>, headers = {}) =>
+    fetch(base + route, { method: 'POST', body: new URLSearchParams(fields), headers })
+  const register = async () => {
+    const answer = await post('/api/v1/accounts', {
+      client_id: DESKTOP_CLIENT,
+      email: 'a@example.com',
+      password: KEY,
+      account_key: await sealAccountKey(newAccountKey(), new Uint8Array(32), 'a@example.com'),
+    })
+    return (await answer.json()) as { access_token: string; refresh_token: string }
+  }
+  const guess = (email: string, headers = {}) =>
+    post(
+      '/api/oauth/token',
+      { grant_type: 'password', client_id: DESKTOP_CLIENT, username: email, password: 'x' },
+      headers,
+    )
+
+  beforeEach(async () => {
+    folder = await mkdtemp(path.join(tmpdir(), 'kettu-accounts-'))
+    accounts = new Accounts({ file: ':memory:', signUp: 'first' })
+    seen = []
+    relay = createServer((request, response) => {
+      seen.push({ url: request.url!, headers: request.headers })
+      response.end('{}')
+    })
+    server = accountServer({
+      accounts,
+      signer: await RelaySigner.load(folder),
+      relay: new URL(`http://127.0.0.1:${await listen(relay)}`),
+      web: {
+        serve: (_request: unknown, response: { end(): void }) => response.end(),
+      } as never as WebClient,
+      trustProxy: false,
+      log: () => {},
+    })
+    base = `http://127.0.0.1:${await listen(server)}`
+  })
+  afterEach(async () => {
+    for (const one of [server, relay]) {
+      one.closeAllConnections()
+      await new Promise((resolve) => one.close(resolve))
+    }
+    accounts.close()
+    await rm(folder, { recursive: true, force: true })
+  })
+
+  it('answers nothing of an account without its access token', async () => {
+    const tokens = await register()
+    for (const route of ['/api/v1/me', '/api/v1/me/key', '/api/v1/me/clients', '/api/v1/sync/x']) {
+      expect((await fetch(base + route)).status).toBe(401)
+      const refresh = { authorization: `Bearer ${tokens.refresh_token}` }
+      expect((await fetch(base + route, { headers: refresh })).status).toBe(401)
+    }
+    expect(seen).toEqual([])
+    const headers = { authorization: `Bearer ${tokens.access_token}` }
+    expect((await fetch(`${base}/api/v1/me`, { headers })).status).toBe(200)
+  })
+
+  it("gives the relay a token of its own and never the account's", async () => {
+    const { access_token } = await register()
+    await fetch(`${base}/api/v1/sync/items`, {
+      headers: { authorization: `Bearer ${access_token}` },
+    })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.url).toBe('/v1/sync/items')
+    expect(seen[0]!.headers.authorization).toMatch(/^Bearer kr1\./)
+  })
+
+  it('stops the guesses at an account, whatever address they claim to be from', async () => {
+    await register()
+    for (let i = 0; i < 10; i++) {
+      const answer = await guess('a@example.com', { 'x-forwarded-for': `10.0.0.${i}` })
+      expect(answer.status).toBe(400)
+    }
+    const stopped = await guess('A@example.com', { 'x-forwarded-for': '10.0.0.99' })
+    expect(stopped.status).toBe(429)
+  })
+
+  it('takes a password from a form alone, so no page can send one as plain text', async () => {
+    const answer = await fetch(`${base}/api/oauth/token`, {
+      method: 'POST',
+      body: 'grant_type=password',
+    })
+    expect(answer.status).toBe(415)
+  })
+})

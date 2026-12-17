@@ -11,6 +11,7 @@ import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channel
 import type { MemoryLayer } from './memory'
 import type { PluginMemoryBackendDecl } from './plugin-memory'
 import type { PluginSyncBackendDecl } from './plugin-sync'
+import type { FileEditorDecl } from './file-editors'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
 
 export const PLUGIN_NAMESPACE = 'sh.kettu'
@@ -96,6 +97,7 @@ export const PLUGIN_PERMISSIONS = [
   'remote.forward',
   'desktop.control',
   'usage.read',
+  'files.editors',
 ] as const
 type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
 const NETWORK_PREFIX = 'network:'
@@ -164,6 +166,7 @@ const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
   'remote.forward': 'high',
   'desktop.control': 'high',
   'usage.read': 'normal',
+  'files.editors': 'caution',
 }
 
 export function permissionRisk(permission: string): PermissionRisk {
@@ -189,6 +192,7 @@ const PERMISSION_TEXT = {
   'remote.forward': 'remoteForward',
   'desktop.control': 'desktopControl',
   'usage.read': 'usageRead',
+  'files.editors': 'filesEditors',
 } as const satisfies Record<FixedPermission, string>
 
 type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'
@@ -506,6 +510,8 @@ export interface PluginContents {
   tools: PluginTool[]
   /** The views the package declares; its script gives their data. */
   views: PluginViewDecl[]
+  /** The editors it gives files in the Files pane; absent from a host older than them. */
+  editors?: FileEditorDecl[]
   /** The actions Search lists for it and its script runs; absent from a host older than them. */
   actions?: PluginActionDecl[]
   /** The sources of the composer's `@` menu; empty without the `prompt.attach` permission. */

@@ -736,7 +736,7 @@
 }
 .ks-reply-foot__cost:focus-visible {
   outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 .ks-turn-usage {
   display: flex;
@@ -1104,6 +1104,13 @@
   flex: 1;
   border-radius: var(--radius);
 }
+/* The failed count keeps its place beside the line when the line is pinned. */
+.ks-thread
+  .ui-tcc-group[data-open][data-sticky]
+  > .ui-tcc-group__top[data-stuck]
+  > .ui-tcc-group__head:has(+ .ui-tcc-group__failed) {
+  flex: 0 1 auto;
+}
 .ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc__body {
   --ui-tcc-sticky-top: var(--ui-tcc-group-head-h, 32px);
 }
@@ -1284,6 +1291,11 @@
   color: var(--ui-tcc-red);
   font-size: var(--text-caption);
   line-height: 18px;
+}
+/* A failure that a later step made good keeps its word without the alarm. */
+.ks-thread .ui-tcc[data-recovered] .ui-tcc__time {
+  background: var(--ui-tcc-wash);
+  color: var(--ui-tcc-muted);
 }
 /* 运行中工具步骤扫光：收紧摘要框宽、隔离局部绘制边界，并与外层/内层同步限帧至 20fps（28 步 / 1.4s）。 */
 .ks-thread .ui-tcc[data-status='running'] :is(.ui-tcc__name, .ui-tcc__summary) {
@@ -1658,6 +1670,7 @@
 .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='error'] > .ui-tcc__top::after {
   background: var(--ui-tcc-red);
 }
+.ks-thread .ui-tcc-group__list > .ui-tcc[data-recovered] > .ui-tcc__top::after,
 .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='cancelled'] > .ui-tcc__top::after {
   background: var(--ui-tcc-faint);
 }

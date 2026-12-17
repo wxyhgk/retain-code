@@ -28,6 +28,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { BrandFox, BrandIcon } from '@renderer/components/brand'
 import { useThisComputerName } from '@renderer/features/account/use-account'
+import { useAccountStore } from '@renderer/stores/account'
 
 const BOARD = { width: 720, height: 776 }
 // Where a fox picture's own contact shadow meets the drift's crest, on the board.
@@ -318,6 +319,8 @@ function Node({
 /** Signed in: the phone, the web app and shared pages reach this computer through Kettu cloud. */
 export function CloudDiagram({ signedIn }: { signedIn: string }) {
   const { t } = useTranslation('onboarding')
+  const server = useAccountStore((s) => s.server)
+  const web = server?.own ? new URL(server.url).host : 'app.kettu.sh'
   const computer = useThisComputerName()
   return (
     <Board>
@@ -341,7 +344,7 @@ export function CloudDiagram({ signedIn }: { signedIn: string }) {
         width={196}
         icon={BrowserIcon}
         name={t('stage.browser')}
-        hint="app.kettu.sh"
+        hint={web}
       />
       <Node
         left={494}

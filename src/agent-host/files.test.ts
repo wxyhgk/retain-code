@@ -51,6 +51,35 @@ const exists = (file: string) =>
 const rejectsWith = (run: Promise<unknown>, code: string) =>
   expect(run).rejects.toMatchObject({ code })
 
+describe('replacing text across files', () => {
+  it('replaces literal text inside the project alone, and leaves what it cannot write', async () => {
+    const { root, outside, files } = await setup()
+    await writeFile(path.join(root, 'a.txt'), 'a.b A.B axb')
+    await writeFile(path.join(root, 'binary'), Buffer.from([0x61, 0x2e, 0x62, 0]))
+    await writeFile(path.join(root, 'latin'), Buffer.from([0x61, 0x2e, 0x62, 0xe9]))
+    await writeFile(path.join(outside, 'secret.txt'), 'a.b')
+    if (process.platform !== 'win32') await symlink(outside, path.join(root, 'away'))
+    const paths = ['a.txt', 'binary', 'latin', 'away/secret.txt', 'gone.txt']
+    expect(await files.replaceText(root, paths, 'a.b', '$&1')).toEqual({
+      replaced: 2,
+      files: 1,
+      failed: ['binary', 'latin', 'away/secret.txt', 'gone.txt'],
+    })
+    expect(await readFile(path.join(root, 'a.txt'), 'utf8')).toBe('$&1 $&1 axb')
+    expect(await readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('a.b')
+    await rejectsWith(files.replaceText(root, ['.git/config'], 'a', 'b'), 'invalid_params')
+  })
+
+  it('matches case when asked', async () => {
+    const { root, files } = await setup()
+    await writeFile(path.join(root, 'a.txt'), 'id ID')
+    expect(await files.search(root, 'ID', true)).toMatchObject({ matches: [{ text: 'id ID' }] })
+    expect(await files.search(root, 'Id', true)).toMatchObject({ matches: [] })
+    await files.replaceText(root, ['a.txt'], 'ID', 'key', true)
+    expect(await readFile(path.join(root, 'a.txt'), 'utf8')).toBe('id key')
+  })
+})
+
 describe('copyName', () => {
   it('puts the copy before the extension, and not in a dot file or a folder', () => {
     expect(copyName('a.ts', 1, false)).toBe('a copy.ts')
@@ -157,6 +186,24 @@ describe('FilesService file operations', () => {
     await rejectsWith(files.delete(root, ['..'], true), 'invalid_params')
     await rejectsWith(files.delete(root, ['link/../..'], true), 'invalid_params')
     expect(await exists(path.join(root, '.git'))).toBe(true)
+  })
+})
+
+describe("FilesService bytes for a plugin's editor", () => {
+  it('reads a file of the project and none outside it', async () => {
+    const { root, outside, files } = await setup()
+    await writeFile(path.join(root, 'a.bin'), Buffer.from([0, 255]))
+    await writeFile(path.join(outside, 'secret'), 's')
+    await symlink(path.join(outside, 'secret'), path.join(root, 'link'))
+    const read = async (offset: number, length: number) => {
+      const { bytes, size } = await files.readBytes(root, 'a.bin', offset, length)
+      return [size, ...bytes]
+    }
+    expect(await read(0, 16)).toEqual([2, 0, 255])
+    expect(await read(1, 1)).toEqual([2, 255])
+    expect(await read(9, 16)).toEqual([2])
+    await expect(files.readBytes(root, 'link', 0, 16)).rejects.toThrow()
+    await expect(files.readBytes(root, '../secret', 0, 16)).rejects.toThrow()
   })
 })
 

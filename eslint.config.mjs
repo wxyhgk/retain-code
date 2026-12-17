@@ -23,6 +23,8 @@ export default defineConfig([
     'src/renderer/src/lib/cn-tables.ts',
     // affectUI's own files, kept as the registry ships them.
     'src/renderer/src/components/affect',
+    // Bundled from its own project by tools/build/plugin-chemistry.mjs.
+    'packages/plugin-chemistry/vendor',
   ]),
   {
     files: ['**/*.{ts,tsx,mts,mjs}'],
@@ -45,6 +47,10 @@ export default defineConfig([
       'tools/**/*.{ts,mjs}',
     ],
     languageOptions: { globals: globals.node },
+  },
+  {
+    files: ['packages/plugin-chemistry/src/**/*.mjs'],
+    languageOptions: { globals: globals.browser },
   },
   {
     // The Claude Agent SDK's license grants no right to ship it, so Kettu installs it on first use

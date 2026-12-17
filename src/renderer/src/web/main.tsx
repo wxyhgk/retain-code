@@ -19,6 +19,7 @@ import { channelUrl, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { PairingNotice } from './pairing-page'
 import { readPairingLink } from './pairing-controller'
+import { watchScreenKeyboard } from './screen-keyboard'
 import { WebSettings } from './settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from './storage'
 
@@ -35,6 +36,7 @@ function storage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
 
 stripRefreshQueryParam()
 installStaleChunkReload()
+watchScreenKeyboard()
 
 const settings = new WebSettings(storage('localStorage'))
 const browser = browserDevice(navigator.userAgent)

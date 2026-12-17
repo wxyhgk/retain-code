@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import {
   assertRemoteSettingsPatchAllowed,
   hostSettingsPart,
@@ -552,6 +553,20 @@ describe('autoResumeAfterUpdate setting (#3710)', () => {
     for (const bad of ['false', 0, null, []]) {
       expect(() => validateSettingsPatch({ general: { autoResumeAfterUpdate: bad } })).toThrow()
     }
+  })
+
+  it('carries on after a crash or restart only where the user said so on that host', () => {
+    expect(DEFAULT_SETTINGS.general.autoResumeAfterRestart).toBe(false)
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').autoResumeAfterRestart).toBe(false)
+    const patch = validateSettingsPatch({ general: { autoResumeAfterRestart: true } })
+    const on = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(hostSettings(on, 'en').autoResumeAfterRestart).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    // An older host sends nothing about it and does not do it, whatever this computer has.
+    const older = hostSettingsPart(DEFAULT_SETTINGS)
+    delete older.general.autoResumeAfterRestart
+    expect(withHostSettings(on, older).general.autoResumeAfterRestart).toBe(false)
+    expect(() => validateSettingsPatch({ general: { autoResumeAfterRestart: 'yes' } })).toThrow()
   })
 })
 
@@ -4186,7 +4201,12 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       startedSessions: { working: 8, daily: 20, reports: 12 },
     })
     const loaded = await SettingsStore.load(dir)
-    expect(loaded.get().startedSessions).toEqual({ working: 8, reports: 12, unarchived: null })
+    expect(loaded.get().startedSessions).toEqual({
+      ...DEFAULT_STARTED_LIMITS,
+      working: 8,
+      reports: 12,
+      unarchived: null,
+    })
     expect(() => validateSettingsPatch({ startedSessions: { daily: 20 } as never })).toThrow(
       /Unknown setting "startedSessions\.daily"/,
     )
@@ -4197,6 +4217,8 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       working: null,
       reports: null,
       unarchived: null,
+      tokens: null,
+      refuseRepeats: false,
     })
     expect(DEFAULT_SETTINGS.startedSessionsLimitsVersion).toBe(1)
 
@@ -4212,17 +4234,22 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       ).toThrow()
     }
 
+    for (const bad of [9_999, 100_000_001, 20_000.5, '20000']) {
+      expect(() => validateSettingsPatch({ startedSessions: { tokens: bad as never } })).toThrow()
+    }
+    expect(() =>
+      validateSettingsPatch({ startedSessions: { refuseRepeats: 1 as never } }),
+    ).toThrow()
+    const guards = { tokens: 400_000, refuseRepeats: true }
+    expect(validateSettingsPatch({ startedSessions: guards })).toEqual({ startedSessions: guards })
+
     // Legacy file with old defaults (working: 3, reports: 10) migrates both to null once.
     await save({
       version: 1,
       startedSessions: { working: 3, reports: 10 },
     })
     const migratedDefaults = await SettingsStore.load(dir)
-    expect(migratedDefaults.get().startedSessions).toEqual({
-      working: null,
-      reports: null,
-      unarchived: null,
-    })
+    expect(migratedDefaults.get().startedSessions).toEqual(DEFAULT_STARTED_LIMITS)
     expect(migratedDefaults.get().startedSessionsLimitsVersion).toBe(1)
     await migratedDefaults.flush()
 
@@ -4230,7 +4257,12 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
     migratedDefaults.update({ startedSessions: { working: 3, reports: 10, unarchived: 8 } })
     await migratedDefaults.flush()
     const reloaded = await SettingsStore.load(dir)
-    expect(reloaded.get().startedSessions).toEqual({ working: 3, reports: 10, unarchived: 8 })
+    expect(reloaded.get().startedSessions).toEqual({
+      ...DEFAULT_STARTED_LIMITS,
+      working: 3,
+      reports: 10,
+      unarchived: 8,
+    })
 
     // Legacy file with one customized value and one legacy default migrates only the legacy default.
     await save({
@@ -4238,7 +4270,12 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       startedSessions: { working: 6, reports: 10 },
     })
     const partial = await SettingsStore.load(dir)
-    expect(partial.get().startedSessions).toEqual({ working: 6, reports: null, unarchived: null })
+    expect(partial.get().startedSessions).toEqual({
+      ...DEFAULT_STARTED_LIMITS,
+      working: 6,
+      reports: null,
+      unarchived: null,
+    })
 
     // Remote host compatibility: older host missing `unarchived` fills default null.
     const olderHostPart = hostSettingsPart(DEFAULT_SETTINGS)
@@ -4247,7 +4284,12 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       ...olderHostPart,
       startedSessions: { working: 4, reports: 12 },
     })
-    expect(mergedHost.startedSessions).toEqual({ working: 4, reports: 12, unarchived: null })
+    expect(mergedHost.startedSessions).toEqual({
+      ...DEFAULT_STARTED_LIMITS,
+      working: 4,
+      reports: 12,
+      unarchived: null,
+    })
 
     // Settings catalog entries are nullable and ask before loosening back to unlimited.
     const catalogCtx: Parameters<typeof coerce>[1] = {

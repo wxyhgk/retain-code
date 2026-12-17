@@ -81,6 +81,29 @@ export function editFileReview(panel: string, id: string, comment: string): void
   })
 }
 
+/** Moves the notes on a file whose lines moved; `move` gives null for one that stays. */
+export function moveFileReviews(
+  panel: string,
+  path: string,
+  move: (lines: Pick<FileReviewItem, 'startLine' | 'endLine'>) => {
+    startLine: number
+    endLine: number
+  } | null,
+): void {
+  const list = useFileReviewsStore.getState().byPanel[panel]
+  if (!list?.some((item) => item.path === path)) return
+  let moved = false
+  const next = list.map((item) => {
+    const lines = item.path === path ? move(item) : null
+    if (!lines || (lines.startLine === item.startLine && lines.endLine === item.endLine)) {
+      return item
+    }
+    moved = true
+    return { ...item, ...lines }
+  })
+  if (moved) useFileReviewsStore.setState((s) => ({ byPanel: { ...s.byPanel, [panel]: next } }))
+}
+
 export function removeFileReview(panel: string, id: string): void {
   useFileReviewsStore.setState((s) => {
     const list = s.byPanel[panel]

@@ -722,6 +722,7 @@ function batchOf(value: unknown): Batch | null {
 /** Events whose newest one says all their kind does, of the agent host's and the host's own. */
 const WHOLE_STATES: ReadonlySet<string> = new Set([
   'projects.changed',
+  'sessions.elsewhere',
   'environment.changed',
   'git.tools',
   'star.changed',
@@ -776,6 +777,10 @@ function stateKey(value: unknown): string | null {
       return idKey('returnedCleared', fields.sessionId)
     case 'session.viewers':
       return idKey('viewers', fields.sessionId)
+    case 'session.draft':
+      return idKey('draft', of('draft').sessionId)
+    case 'timers.changed':
+      return idKey('timers', fields.sessionId)
     case 'browser.tabs':
       return idKey('browser.tabs', fields.sessionId)
     case 'agent.status':

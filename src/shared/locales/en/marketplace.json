@@ -434,6 +434,10 @@
       "networkSubdomains": {
         "name": "Network",
         "description": "Connect to any host matching {{domain}} over https."
+      },
+      "filesEditors": {
+        "name": "Open your files",
+        "description": "Its editors get the contents of the files you open with them and can change that text. They run offline, in a sandbox."
       }
     },
     "install": {
@@ -483,7 +487,9 @@
       "connects": "Where it connects",
       "server": "MCP server {{name}}",
       "connectsTo": "Connects to {{host}}",
-      "runs": "Runs {{command}}"
+      "runs": "Runs {{command}}",
+      "editors_one": "{{count}} file editor",
+      "editors_other": "{{count}} file editors"
     },
     "script": {
       "heading": "What its script may do",
@@ -502,7 +508,8 @@
       "noScript": "It adds the items above and runs no code.",
       "hooksTitle": "Hooks",
       "hooks": "Its hooks are written for other tools. Kettu doesn’t run them.",
-      "warnings": "Left out: {{list}}"
+      "warnings": "Left out: {{list}}",
+      "editors": "Its file editors run offline in a sandbox and see only the files you open with them."
     },
     "update": {
       "title": "Update {{name}} to {{version}}",
@@ -674,6 +681,9 @@
       "save": "Save",
       "cancel": "Cancel",
       "placeholder": "Paste the secret"
+    },
+    "editors": {
+      "heading": "What its file editors may do"
     }
   },
   "skill": {

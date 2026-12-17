@@ -31,3 +31,10 @@
 .docx-wrapper::highlight(file-note) {
   background-color: var(--comment-mark);
 }
+/* The matches of the find bar, for the same reason. */
+.docx-wrapper::highlight(file-find-match) {
+  background-color: var(--mark);
+}
+.docx-wrapper::highlight(file-find-current) {
+  background-color: color-mix(in srgb, var(--attention-dot) 45%, transparent);
+}

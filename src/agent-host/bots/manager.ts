@@ -12611,6 +12611,7 @@ export class BotManager {
         latestBot &&
         req.status === 'delivered' &&
         prevStatus !== 'delivered' &&
+        !run.quiet &&
         !this.isBotInFront(latestBot)
       ) {
         await this.setBotUnread(latestBot.id, true, { emit: false })

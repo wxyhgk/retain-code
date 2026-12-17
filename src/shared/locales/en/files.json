@@ -142,9 +142,44 @@
     "changedOnDisk": "This file changed on disk.",
     "reload": "Reload",
     "keepMine": "Keep mine",
+    "clashesOnDisk_one": "This file changed on disk in {{count}} place you edited too.",
+    "clashesOnDisk_other": "This file changed on disk in {{count}} places you edited too.",
+    "merge": "Merge",
+    "mergeHint": "Take the other changes from disk and keep your text where both changed",
+    "merged_one": "{{count}} change from disk merged with your edits in {{name}}",
+    "merged_other": "{{count}} changes from disk merged with your edits in {{name}}",
     "saveFailed": "Couldn't save: {{message}}",
     "readOnly": "Read-only: this file isn't valid UTF-8, so saving it could change its bytes.",
     "agentFile": "Read-only: {{agent}} keeps this file for the session. It isn't part of the project."
+  },
+  "picture": {
+    "tooLarge": "“{{name}}” is too large to add.",
+    "failed": "Could not add the picture"
+  },
+  "replace": {
+    "placeholder": "Replace with…",
+    "matchCase": "Match case",
+    "all": "Replace all",
+    "tooMany": "Too many lines match. Narrow the search first.",
+    "ask_one": "Replace in {{count}} file?",
+    "ask_other": "Replace in {{count}} files?",
+    "change": "Every “{{query}}” becomes “{{replacement}}”. {{versions}}",
+    "remove": "Every “{{query}}” is removed. {{versions}}",
+    "versions": "Each file keeps its current text under Earlier versions, except files that may hold secrets.",
+    "done_one": "Replaced {{count}} match in {{files}}",
+    "done_other": "Replaced {{count}} matches in {{files}}",
+    "files_one": "{{count}} file",
+    "files_other": "{{count}} files",
+    "failed": "Not changed: {{names}}"
+  },
+  "versions": {
+    "open": "Earlier versions…",
+    "title": "Earlier versions of {{name}}",
+    "list": "Versions",
+    "none": "No earlier versions yet. Kettu keeps one when you save over a file here.",
+    "same": "The file says this now.",
+    "hint": "Restoring replaces the text as an unsaved edit you can undo.",
+    "restore": "Restore"
   },
   "tabs": {
     "agentFile": "{{agent}}'s file, read-only",
@@ -249,6 +284,13 @@
     "mentionLine": "Mention line {{line}}",
     "mentionLines": "Mention lines {{start}}–{{end}}",
     "selectHint": "Click line numbers to mention them",
+    "reviewHint": "Step through the changes or click line numbers to revert or mention them",
+    "undo": "Undo",
+    "revert_one": "Revert change",
+    "revert_other": "Revert {{count}} changes",
+    "reverted_one": "Reverted {{count}} change in {{name}}",
+    "reverted_other": "Reverted {{count}} changes in {{name}}",
+    "changedSince": "The file changed since this diff was read. Look at it again first.",
     "atCommit": "As this commit changed it",
     "noComposer": "Open a session to mention lines in",
     "hunks_one": "{{count}} hunk",
@@ -349,6 +391,7 @@
   },
   "upload": {
     "choose": "Upload files…",
+    "chooseFolder": "Upload folder…",
     "uploading": "Uploading {{name}}…",
     "uploadingOf": "Uploading {{current}} of {{total}}: {{name}}…",
     "doneOne": "Uploaded {{name}} to {{place}}",
@@ -368,6 +411,7 @@
     "skipped_one": "{{count}} skipped",
     "skipped_other": "{{count}} skipped",
     "noFolders": "Only files can be uploaded here, not folders",
+    "folderTooLarge": "The folder holds more than {{limit}} files and folders, or is nested too deep",
     "tooLarge": "Larger than {{limit}}, the most one upload takes",
     "unreadable": "Couldn't read the file",
     "hostTooOld": "Kettu on that computer is too old to take uploads. Update it there.",
@@ -527,5 +571,17 @@
     "saved": "File saved",
     "copiedPath": "Path copied",
     "confirmDelete": "Delete “{{name}}”?"
+  },
+  "editors": {
+    "openWith": "Open {{type}} files with",
+    "kettu": "Kettu",
+    "builtin": {
+      "table": "Table",
+      "notebook": "Notebook",
+      "json": "Tree"
+    },
+    "failed": "{{editor}} couldn’t open this file",
+    "noStart": "The editor didn’t start.",
+    "openDefault": "Open in Kettu"
   }
 }

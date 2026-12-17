@@ -6,6 +6,7 @@
 // sessions to the host's parent. From protocol version 2 a session outlives its connection for a
 // while, what it sends waiting in its outbox, and the device's next connection may take it over.
 
+import { accountProof, provesAccount } from '@shared/account-key'
 import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
@@ -245,6 +246,11 @@ export interface RemoteServerOptions {
    * welcomes while signed in so paired devices can reconcile this host after renames.
    */
   clientId?(): string | null
+  /**
+   * The pairing key of the account the host is signed in to, null for an account without one:
+   * a device that proves it holds the same key is added without asking.
+   */
+  accountKey?(): Uint8Array | null
   /** The host's id on the relay, which a batch of computers connected to at once must name. */
   relayId?(): string | null
   /** Whether welcomes offer `remote.addReverseHost`, which the host's parent then runs. */
@@ -834,6 +840,8 @@ class DeviceConnection {
   private refusal: 'busy' | 'cooling_down' | null = null
   /** The discovery messages before the welcome, each handled after the one before. */
   private steps: Promise<void> = Promise.resolve()
+  /** What the welcome proves to a device its own proof added. */
+  accountProof: string | null = null
 
   readonly acceptVia: AcceptVia
   readonly viaRelay: boolean
@@ -1293,6 +1301,30 @@ class DeviceConnection {
     this.state = 'confirming'
     const { name, model } = hello.device
     const { kind, platform } = hello.client
+    const key = Buffer.from(publicKey).toString('base64')
+    const account = hello.account ?? null
+    const accountKey = options.accountKey?.() ?? null
+    // A device the owner removed is asked about again, whatever it proves.
+    const vouched =
+      accountKey !== null &&
+      options.devices.removedWithKey(publicKey) === null &&
+      provesAccount(hello.accountProof, accountKey, 'device', transcript)
+    if (vouched) {
+      requests.release(slot)
+      const added = await this.server.addDevice(
+        { publicKey: key, name, model, kind, platform, account },
+        'account',
+      )
+      if (!added || this.state !== 'confirming') return null
+      this.accountProof = accountProof(accountKey, 'host', transcript)
+      this.discovery = null
+      return added
+    }
+    if (hello.unattended) {
+      requests.release(slot)
+      void this.close('rejected')
+      return null
+    }
     const outcome = await requests.ask(
       slot,
       { name, model, kind, platform, known: options.devices.withKey(publicKey) !== null },
@@ -1309,12 +1341,12 @@ class DeviceConnection {
     }
     const added = await this.server.addDevice(
       {
-        publicKey: Buffer.from(publicKey).toString('base64'),
+        publicKey: key,
         name: normalizeDeviceName(outcome.name) ?? name,
         model,
         kind,
         platform,
-        account: hello.account ?? null,
+        account,
       },
       'account',
     )
@@ -1949,6 +1981,7 @@ class DeviceSession {
       ...(this.server.account !== null ? { account: this.server.account } : {}),
       ...(isClientId(clientId) ? { clientId } : {}),
       ...(daemon ? { daemon } : {}),
+      ...(connection.accountProof ? { accountProof: connection.accountProof } : {}),
     }
     connection.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
   }

@@ -90,6 +90,11 @@ export interface Routine {
    * When enabled, spawned sub-sessions are capped to this routine's permission ceiling.
    */
   allowSubsessions?: boolean
+  /**
+   * Whether its runs may say they found nothing to report, which then notify nobody. Off by
+   * default. The host adds how to say so to the prompt; a run that failed always notifies.
+   */
+  quiet?: boolean
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
   enabled: boolean
@@ -173,6 +178,7 @@ export interface RoutineRun {
   usage: TokenTotals | null
   changedFiles: string[] // paths its edits touched, relative to the project
   seen: boolean
+  quiet?: boolean // it succeeded and said there was nothing to report, so nobody was notified
 }
 
 /** How many runs of one routine the history reads at a time. */
@@ -364,6 +370,7 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
     (run.usage === null || typeof run.usage === 'object') &&
     Array.isArray(run.changedFiles) &&
     run.changedFiles.every((path) => typeof path === 'string') &&
-    typeof run.seen === 'boolean'
+    typeof run.seen === 'boolean' &&
+    (run.quiet === undefined || typeof run.quiet === 'boolean')
   )
 }

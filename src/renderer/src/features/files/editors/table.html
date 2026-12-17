@@ -1,0 +1,420 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      #bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--border-subtle);
+        color: var(--text-tertiary);
+        font-size: 12px;
+      }
+      #bar span {
+        flex: 1;
+      }
+      button {
+        font: inherit;
+        color: var(--text-secondary);
+        background: none;
+        border: 1px solid var(--border-default);
+        border-radius: 6px;
+        padding: 2px 8px;
+      }
+      button:hover:not(:disabled) {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+      }
+      button:disabled {
+        opacity: 0.4;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--focus);
+      }
+      #view {
+        flex: 1;
+        overflow: auto;
+        outline: none;
+        position: relative;
+      }
+      .row {
+        display: flex;
+        position: absolute;
+        left: 0;
+        height: 28px;
+      }
+      #head {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        display: flex;
+        width: max-content;
+        min-width: 100%;
+        background: var(--bg-subtle);
+        font-weight: 600;
+      }
+      .cell {
+        flex: none;
+        height: 28px;
+        padding: 4px 8px;
+        border-right: 1px solid var(--border-subtle);
+        border-bottom: 1px solid var(--border-subtle);
+        white-space: pre;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        cursor: default;
+      }
+      .number {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        width: 52px;
+        text-align: right;
+        color: var(--text-tertiary);
+        background: var(--bg-subtle);
+        font-weight: 400;
+        font-variant-numeric: tabular-nums;
+      }
+      .cell.on {
+        outline: 2px solid var(--focus);
+        outline-offset: -2px;
+      }
+      .cell input {
+        all: unset;
+        width: 100%;
+        height: 100%;
+        white-space: pre;
+      }
+      #empty {
+        margin: auto;
+        color: var(--text-tertiary);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="bar">
+      <span id="count"></span><button id="undo"></button><button id="add"></button
+      ><button id="remove"></button>
+    </div>
+    <div id="view" tabindex="0" role="grid">
+      <div id="head" role="row"></div>
+      <div id="rows"></div>
+    </div>
+    <script>
+      const HEIGHT = 28
+      const MAX_COLUMNS = 500
+      const TEXT = {
+        en: {
+          count: (r, c) => `${r} rows, ${c} columns`,
+          undo: 'Undo',
+          add: 'Add row',
+          remove: 'Delete row',
+        },
+        zh: { count: (r, c) => `${r} 行，${c} 列`, undo: '撤销', add: '添加行', remove: '删除行' },
+      }
+      const $ = (id) => document.getElementById(id)
+      const view = $('view')
+      let text = TEXT.en
+      let readOnly = true
+      let delimiter = ','
+      let lineBreak = '\n'
+      // A record keeps the text it was read from, so only the records that change are written anew.
+      let records = []
+      let widths = []
+      let at = { row: 0, column: 0 }
+      let editing = null
+      let past = []
+
+      function guessDelimiter(source, name) {
+        if (/\.tsv$/i.test(name)) return '\t'
+        const line = source
+          .slice(0, 20000)
+          .split(/\r?\n/, 1)[0]
+          .replace(/"[^"]*"/g, '')
+        const count = (c) => line.split(c).length
+        return [',', ';', '\t', '|'].reduce((best, c) => (count(c) > count(best) ? c : best))
+      }
+
+      function parse(source) {
+        const out = []
+        let cells = []
+        let cell = ''
+        let quoted = false
+        let start = 0
+        let i = 0
+        const end = (stop, next) => {
+          cells.push(cell)
+          out.push({ cells, raw: source.slice(start, stop), end: source.slice(stop, next) })
+          cells = []
+          cell = ''
+          start = next
+        }
+        while (i < source.length) {
+          const c = source[i]
+          if (quoted) {
+            if (c !== '"') cell += c
+            else if (source[i + 1] === '"') ((cell += '"'), i++)
+            else quoted = false
+          } else if (c === '"' && cell === '') quoted = true
+          else if (c === delimiter) (cells.push(cell), (cell = ''))
+          else if (c === '\n' || c === '\r') {
+            const next = c === '\r' && source[i + 1] === '\n' ? i + 2 : i + 1
+            end(i, next)
+            i = next
+            continue
+          } else cell += c
+          i++
+        }
+        if (start < source.length) end(source.length, source.length)
+        return out
+      }
+
+      const quote = (value) =>
+        value.includes(delimiter) || /["\r\n]/.test(value) || /^\s|\s$/.test(value)
+          ? `"${value.replaceAll('"', '""')}"`
+          : value
+
+      const write = () =>
+        records
+          .map((r, i) => {
+            const raw = r.raw === null ? r.cells.map(quote).join(delimiter) : r.raw
+            return raw + (r.end || (i < records.length - 1 ? lineBreak : ''))
+          })
+          .join('')
+
+      const columns = () =>
+        Math.min(
+          MAX_COLUMNS,
+          records.reduce((most, r) => Math.max(most, r.cells.length), 0),
+        )
+
+      function measure() {
+        widths = Array.from({ length: columns() }, (_, c) => {
+          let most = 4
+          for (const r of records.slice(0, 200)) {
+            let size = 0
+            for (const char of (r.cells[c] ?? '').slice(0, 60)) size += char > '⹿' ? 2 : 1
+            most = Math.max(most, size)
+          }
+          return Math.min(360, Math.max(72, most * 7.6 + 20))
+        })
+      }
+
+      function cellOf(row, column) {
+        const box = document.createElement('div')
+        box.className = 'cell'
+        box.setAttribute('role', row === 0 ? 'columnheader' : 'gridcell')
+        box.style.width = `${widths[column]}px`
+        box.dataset.row = row
+        box.dataset.column = column
+        const value = records[row].cells[column] ?? ''
+        box.textContent = value.replace(/\s+/g, ' ')
+        if (value.length > 24) box.title = value.slice(0, 2000)
+        if (row === at.row && column === at.column) box.classList.add('on')
+        return box
+      }
+
+      function fill(box, row) {
+        const number = document.createElement('div')
+        number.className = 'cell number'
+        number.textContent = row === 0 ? '' : row
+        box.append(number, ...widths.map((_, column) => cellOf(row, column)))
+      }
+
+      function draw() {
+        const body = Math.max(0, records.length - 1)
+        $('count').textContent = text.count(body, columns())
+        $('undo').disabled = readOnly || past.length === 0
+        $('add').disabled = readOnly
+        $('remove').disabled = readOnly || at.row === 0 || !records[at.row]
+        $('head').replaceChildren()
+        $('rows').replaceChildren()
+        if (records.length === 0) return
+        fill($('head'), 0)
+        const width = widths.reduce((sum, w) => sum + w, 52)
+        $('rows').style.cssText = `position:relative;height:${body * HEIGHT}px;width:${width}px`
+        const first = Math.max(0, Math.floor(view.scrollTop / HEIGHT) - 10)
+        const last = Math.min(body, first + Math.ceil(view.clientHeight / HEIGHT) + 20)
+        for (let i = first; i < last; i++) {
+          const row = document.createElement('div')
+          row.className = 'row'
+          row.setAttribute('role', 'row')
+          row.style.top = `${i * HEIGHT}px`
+          fill(row, i + 1)
+          $('rows').append(row)
+        }
+      }
+
+      function remember() {
+        past.push({ records: records.slice(), at: { ...at } })
+        if (past.length > 200) past.shift()
+      }
+      function changed() {
+        window.kettuEditor.change(write())
+        draw()
+      }
+
+      function reveal() {
+        const top = (at.row - 1) * HEIGHT
+        if (at.row > 0) {
+          if (top < view.scrollTop) view.scrollTop = top
+          const below = top + HEIGHT * 2 - view.clientHeight
+          if (below > view.scrollTop) view.scrollTop = below
+        }
+        const left = widths.slice(0, at.column).reduce((sum, w) => sum + w, 0)
+        if (left < view.scrollLeft) view.scrollLeft = left
+        const right = left + widths[at.column] + 52 - view.clientWidth
+        if (right > view.scrollLeft) view.scrollLeft = right
+      }
+
+      function move(row, column) {
+        at = {
+          row: Math.min(records.length - 1, Math.max(0, row)),
+          column: Math.min(widths.length - 1, Math.max(0, column)),
+        }
+        reveal()
+        draw()
+      }
+
+      function commit() {
+        if (!editing) return
+        const { row, column, input } = editing
+        editing = null
+        const before = records[row].cells[column] ?? ''
+        if (input.value === before) return draw()
+        remember()
+        const cells = records[row].cells.slice()
+        while (cells.length <= column) cells.push('')
+        cells[column] = input.value
+        records[row] = { ...records[row], cells, raw: null }
+        changed()
+      }
+
+      function edit(initial) {
+        if (readOnly || editing || !records[at.row]) return
+        const box = document.querySelector(`[data-row="${at.row}"][data-column="${at.column}"]`)
+        if (!box) return
+        const input = document.createElement('input')
+        const value = records[at.row].cells[at.column] ?? ''
+        // An input holds one line; a cell of several is edited as text.
+        if (/[\r\n]/.test(value)) return
+        input.value = initial ?? value
+        box.replaceChildren(input)
+        editing = { ...at, input }
+        input.focus()
+        input.addEventListener('blur', commit)
+        input.addEventListener('keydown', (event) => {
+          event.stopPropagation()
+          if (event.isComposing || event.keyCode === 229) return
+          if (event.key === 'Escape') {
+            editing = null
+            draw()
+            view.focus()
+          } else if (event.key === 'Enter' || event.key === 'Tab') {
+            event.preventDefault()
+            commit()
+            view.focus()
+            if (event.key === 'Enter') move(at.row + (event.shiftKey ? -1 : 1), at.column)
+            else move(at.row, at.column + (event.shiftKey ? -1 : 1))
+          }
+        })
+      }
+
+      function undo() {
+        const last = past.pop()
+        if (!last) return
+        records = last.records
+        at = last.at
+        measure()
+        reveal()
+        changed()
+      }
+
+      view.addEventListener('scroll', () => {
+        if (!editing) draw()
+      })
+      addEventListener('resize', () => {
+        if (!editing) draw()
+      })
+      view.addEventListener('mousedown', (event) => {
+        const box = event.target.closest('[data-column]')
+        if (!box || event.target.tagName === 'INPUT') return
+        commit()
+        const row = Number(box.dataset.row)
+        const column = Number(box.dataset.column)
+        const again = row === at.row && column === at.column && event.detail > 1
+        at = { row, column }
+        draw()
+        view.focus()
+        event.preventDefault()
+        if (again) edit()
+      })
+      view.addEventListener('keydown', (event) => {
+        if (event.isComposing || event.keyCode === 229) return
+        const { key } = event
+        if ((event.metaKey || event.ctrlKey) && key.toLowerCase() === 'z') {
+          event.preventDefault()
+          return undo()
+        }
+        if (event.metaKey || event.ctrlKey || event.altKey) return
+        const steps = {
+          ArrowUp: [-1, 0],
+          ArrowDown: [1, 0],
+          ArrowLeft: [0, -1],
+          ArrowRight: [0, 1],
+        }
+        if (steps[key]) {
+          event.preventDefault()
+          move(at.row + steps[key][0], at.column + steps[key][1])
+        } else if (key === 'Enter' || key === 'F2') {
+          event.preventDefault()
+          edit()
+        } else if (key.length === 1 && !readOnly) {
+          event.preventDefault()
+          edit(key)
+        }
+      })
+      $('undo').addEventListener('click', undo)
+      $('add').addEventListener('click', () => {
+        remember()
+        const row = records.length === 0 ? 0 : at.row + 1
+        const before = records[row - 1]
+        const cells = Array.from({ length: Math.max(1, columns()) }, () => '')
+        if (before && !before.end) records[row - 1] = { ...before, end: lineBreak }
+        records.splice(row, 0, { cells, raw: null, end: before && !before.end ? '' : lineBreak })
+        measure()
+        at = { row, column: 0 }
+        changed()
+        reveal()
+        view.focus()
+      })
+      $('remove').addEventListener('click', () => {
+        remember()
+        records.splice(at.row, 1)
+        at.row = Math.min(at.row, records.length - 1)
+        changed()
+        view.focus()
+      })
+
+      window.kettuEditor.onOpen((file) => {
+        text = file.locale.startsWith('zh') ? TEXT.zh : TEXT.en
+        for (const id of ['undo', 'add', 'remove']) $(id).textContent = text[id]
+        readOnly = file.readOnly
+        delimiter = guessDelimiter(file.text, file.name)
+        lineBreak = /\r\n/.test(file.text) ? '\r\n' : '\n'
+        records = parse(file.text)
+        editing = null
+        past = []
+        measure()
+        at = { row: Math.min(at.row, Math.max(0, records.length - 1)), column: 0 }
+        draw()
+      })
+    </script>
+  </body>
+</html>

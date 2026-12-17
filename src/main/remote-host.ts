@@ -154,6 +154,11 @@ export interface RemoteHostDeps {
    * none: devices of another account are turned away, and hellos to other hosts name it.
    */
   account?(): string | null
+  /**
+   * That account's pairing key in base64url, null for one without: with it this computer adds
+   * itself to the account's others, for which the remote host runs while it is signed in.
+   */
+  accountKey?(): string | null
   /** A device of the account asks to be added, or that request ended. */
   discoveryChanged?(event: DiscoveryRequestEvent): void
   /** A device that was not paired was added, by any path. */
@@ -320,6 +325,7 @@ export class RemoteHost {
   private discoverableOn: boolean | null = null
   /** The account, as the running process was last told. */
   private accountOn: string | null = null
+  private accountKeyOn: string | null = null
   /** Listings of the account's hosts under way, which keep the process running. */
   private discovering = 0
   /** The discovery request the owner is asked about now. */
@@ -770,8 +776,14 @@ export class RemoteHost {
   /** Tells the process when the account this computer is signed in to changed; each start reads it. */
   accountChanged(): void {
     const account = this.deps.account?.() ?? null
-    if (account === this.accountOn) return
-    if (this.host?.post({ type: 'remote-host:account', account })) this.accountOn = account
+    const accountKey = this.deps.accountKey?.() ?? null
+    if (account === this.accountOn && accountKey === this.accountKeyOn) return
+    const needed = (this.accountKeyOn !== null) !== (accountKey !== null)
+    if (this.host?.post({ type: 'remote-host:account', account, accountKey })) {
+      this.accountOn = account
+      this.accountKeyOn = accountKey
+    }
+    if (needed) void this.reconcile()
   }
 
   /** The account this computer is signed in to, as the running process knows it. */
@@ -1380,6 +1392,11 @@ export class RemoteHost {
     return this.changes
   }
 
+  /** Whether this computer has hosts to connect to, or looks for those of its account. */
+  private get connecting(): boolean {
+    return this.known || this.pairingHosts || (this.deps.accountKey?.() ?? null) !== null
+  }
+
   /** Runs the process while anything needs it, serving devices while the setting is on. */
   private async apply(): Promise<void> {
     if (this.quitting) return
@@ -1394,7 +1411,7 @@ export class RemoteHost {
     if (!this.enabled) this.failed = false
     // The remote host reads the device files as it starts serving, after what main wrote.
     if (this.enabled) await this.releaseDevices()
-    if (!this.enabled && !this.known && !this.pairingHosts) await this.end('remote_off')
+    if (!this.enabled && !this.connecting) await this.end('remote_off')
     else if (!this.host) await this.begin()
     else if (this.enabled && !this.serving) await this.startServing()
     else if (!this.enabled && this.serving) await this.stopServing()
@@ -1467,7 +1484,7 @@ export class RemoteHost {
     if (this.host || this.quitting) return
     const identity = this.enabled ? await this.loadIdentity() : null
     const device = await this.loadDevice()
-    const forHosts = device !== null && (this.known || this.pairingHosts)
+    const forHosts = device !== null && this.connecting
     if (!identity && !forHosts) {
       this.deps.changed?.()
       return
@@ -1537,6 +1554,7 @@ export class RemoteHost {
       ...(this.present === null ? {} : { present: this.present }),
       discoverable: this.initDiscoverable(),
       account: this.initAccount(),
+      accountKey: this.accountKeyOn,
       reverseHosts: true,
       directWindowEvents: true,
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
@@ -1576,6 +1594,7 @@ export class RemoteHost {
 
   private initAccount(): string | null {
     this.accountOn = this.deps.account?.() ?? null
+    this.accountKeyOn = this.deps.accountKey?.() ?? null
     return this.accountOn
   }
 

@@ -32,12 +32,15 @@ import {
   type FileList,
   type FileMatch,
   type FileSearch,
+  type FileReplace,
+  type FileVersion,
   type FileWritten,
   type FolderList,
 } from '@shared/files'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
+import type { FileHistory } from './file-history'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
@@ -95,6 +98,8 @@ export interface FilesServiceDeps {
   describeMedia(real: string, info: Stats): Promise<Omit<MediaFile, 'path'> | null>
   /** Moves these absolute paths to the system's trash; throws when it could not. */
   trash(paths: string[]): Promise<void>
+  /** Where what a save replaces is kept. */
+  history?: FileHistory
   /** Replaces the default limits, for tests. */
   limits?: Partial<FilesLimits>
 }
@@ -269,11 +274,11 @@ function isBinary(bytes: Buffer): boolean {
   return bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)
 }
 
-export async function readBytes(handle: FileHandle, length: number): Promise<Buffer> {
+export async function readBytes(handle: FileHandle, length: number, from = 0): Promise<Buffer> {
   const buffer = Buffer.allocUnsafe(length)
   let filled = 0
   while (filled < length) {
-    const { bytesRead } = await handle.read(buffer, filled, length - filled, filled)
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, from + filled)
     if (bytesRead === 0) break
     filled += bytesRead
   }
@@ -816,6 +821,25 @@ export class FilesService {
     return this.content(real, relative, info)
   }
 
+  /** A part of a file's bytes, for an editor that shows more than text, and the whole's size. */
+  async readBytes(
+    root: string,
+    relativePath: string,
+    offset: number,
+    length: number,
+  ): Promise<{ bytes: Buffer; size: number }> {
+    const relative = this.normalize(relativePath)
+    const real = await this.resolveInside(root, relative)
+    const { size } = await this.fileStat(real, relative)
+    const handle = await open(real, 'r')
+    try {
+      const left = Math.max(0, Math.min(length, size - offset))
+      return { bytes: await readBytes(handle, left, offset), size }
+    } finally {
+      await handle.close()
+    }
+  }
+
   /**
    * The regular file at `real`, a real path the caller has allowed, read as `read` reads a file
    * named as no media, under the name `shown`.
@@ -873,6 +897,7 @@ export class FilesService {
     relativePath: string,
     text: string,
     version: string | null,
+    keepBefore = false,
   ): Promise<FileWritten> {
     const relative = this.normalize(relativePath)
     if (relative.split('/').includes('.git'))
@@ -891,11 +916,13 @@ export class FilesService {
         const currentReal = await this.resolveInside(root, relative)
         if (this.lockKey(currentReal) !== key) return null
         const info = await this.fileStat(currentReal, relative)
-        if (version !== null) {
-          const current = info.size > limit ? null : await this.readFile(currentReal, info.size)
-          if (current === null || versionOf(current) !== version) {
-            throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
-          }
+        const current = info.size > limit ? null : await this.readFile(currentReal, info.size)
+        if (version !== null && (current === null || versionOf(current) !== version)) {
+          throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
+        }
+        // A copy that cannot be made, as on a full disk, does not keep the user from saving.
+        if (current) {
+          await this.deps.history?.keep(currentReal, current, bytes, keepBefore).catch(() => {})
         }
         // A rename would leave the other names of a hard-linked file with the old text.
         if (info.nlink > 1) await this.writeInPlace(currentReal, bytes)
@@ -905,6 +932,20 @@ export class FilesService {
       if (written !== null) return written
     }
     throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
+  }
+
+  /** What the file said before Kettu's saves, newest first. */
+  async versions(root: string, relativePath: string): Promise<FileVersion[]> {
+    const real = await this.resolveInside(root, this.normalize(relativePath))
+    return (await this.deps.history?.list(real)) ?? []
+  }
+
+  async versionText(root: string, relativePath: string, at: number): Promise<{ text: string }> {
+    const relative = this.normalize(relativePath)
+    const real = await this.resolveInside(root, relative)
+    const bytes = await this.deps.history?.read(real, at)
+    if (!bytes?.length) throw new HostError('not_found', t('files.versionGone', { path: relative }))
+    return { text: decode(bytes).text }
   }
 
   /** A new empty file or folder at `relativePath`, with the folders above it made when missing. */
@@ -1186,8 +1227,8 @@ export class FilesService {
     for (const real of entries) await rm(real, { recursive: true, force: true })
   }
 
-  /** Lines that contain `query`, ignoring case. The query is literal text, not a pattern. */
-  async search(root: string, query: string): Promise<FileSearch> {
+  /** Lines that contain `query`, literal text and not a pattern, ignoring case by default. */
+  async search(root: string, query: string, matchCase = false): Promise<FileSearch> {
     if (query === '') throw invalidParams('query must not be empty')
     // Matching is by line, and git would take a line break as two patterns.
     if (/[\r\n]/.test(query)) return EMPTY_SEARCH
@@ -1196,7 +1237,7 @@ export class FilesService {
       '-z',
       '-n',
       '-I',
-      '-i',
+      ...(matchCase ? [] : ['-i']),
       '-F',
       '--untracked',
       '--exclude-standard',
@@ -1214,8 +1255,46 @@ export class FilesService {
     // Without --full-name the paths are relative to `root`, which may be below the repository's top.
     if (result.failure === null && result.code === 1) return EMPTY_SEARCH
     const output = gitOutput('git grep', result)
-    if (output === null) return this.scan(root, query)
+    if (output === null) return this.scan(root, query, matchCase)
     return parseGrep(output, this.limits.search, this.limits.matchChars)
+  }
+
+  /** Puts `replacement`, as it is, for every `query` in the files at `relativePaths`. */
+  async replaceText(
+    root: string,
+    relativePaths: string[],
+    query: string,
+    replacement: string,
+    matchCase = false,
+  ): Promise<FileReplace> {
+    if (query === '' || /[\r\n]/.test(query)) throw invalidParams('query must be one line of text')
+    const pattern = new RegExp(
+      query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+      matchCase ? 'gu' : 'giu',
+    )
+    const result: FileReplace = { replaced: 0, files: 0, failed: [] }
+    for (const path of relativePaths) {
+      const relative = this.editable(path)
+      try {
+        const real = await this.resolveInside(root, relative)
+        const info = await this.fileStat(real, relative)
+        const bytes = info.size > this.limits.read ? null : await this.readFile(real, info.size)
+        const text = bytes && !isBinary(bytes) ? decode(bytes) : null
+        if (!bytes || !text?.editable) {
+          result.failed.push(relative)
+          continue
+        }
+        let count = 0
+        const next = text.text.replace(pattern, () => (count++, replacement))
+        if (count === 0) continue
+        if (next !== text.text) await this.write(root, relative, next, versionOf(bytes), true)
+        result.replaced += count
+        result.files++
+      } catch {
+        result.failed.push(relative)
+      }
+    }
+    return result
   }
 
   private git(root: string, args: string[]): Promise<ExecResult> {
@@ -1459,13 +1538,15 @@ export class FilesService {
   }
 
   /** Search for a project that git cannot answer for: reads the walk's files one by one. */
-  private async scan(root: string, query: string): Promise<FileSearch> {
+  private async scan(root: string, query: string, matchCase: boolean): Promise<FileSearch> {
     const { paths, truncated: partial } = await this.walk(root, this.limits.scanFiles)
-    const needle = query.toLowerCase()
+    const needle = matchCase ? query : query.toLowerCase()
     const matches: FileMatch[] = []
     for (let from = 0; from < paths.length; from += SCAN_BATCH) {
       const batch = await Promise.all(
-        paths.slice(from, from + SCAN_BATCH).map((file) => this.scanFile(root, file, needle)),
+        paths
+          .slice(from, from + SCAN_BATCH)
+          .map((file) => this.scanFile(root, file, needle, matchCase)),
       )
       for (const found of batch) {
         for (const match of found) {
@@ -1478,7 +1559,12 @@ export class FilesService {
   }
 
   /** Up to one more match than the search limit, so the caller can tell it was exceeded. */
-  private async scanFile(root: string, relative: string, needle: string): Promise<FileMatch[]> {
+  private async scanFile(
+    root: string,
+    relative: string,
+    needle: string,
+    matchCase: boolean,
+  ): Promise<FileMatch[]> {
     let bytes: Buffer
     try {
       const real = await this.resolveInside(root, relative)
@@ -1494,7 +1580,7 @@ export class FilesService {
     const lines = bytes.toString('utf8').split('\n')
     for (let index = 0; index < lines.length; index++) {
       const line = lines[index]!
-      if (!line.toLowerCase().includes(needle)) continue
+      if (!(matchCase ? line : line.toLowerCase()).includes(needle)) continue
       found.push({ path: relative, line: index + 1, text: cutLine(line, this.limits.matchChars) })
       if (found.length > this.limits.search) break
     }

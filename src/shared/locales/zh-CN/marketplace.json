@@ -433,6 +433,10 @@
       "networkSubdomains": {
         "name": "网络",
         "description": "通过 https 连接任何匹配 {{domain}} 的域名。"
+      },
+      "filesEditors": {
+        "name": "打开你的文件",
+        "description": "你用它的编辑器打开文件时，它能读到文件内容，并能修改其中的文本。编辑器在离线沙箱里运行。"
       }
     },
     "install": {
@@ -470,7 +474,8 @@
       "connects": "连接到哪里",
       "server": "MCP 服务器 {{name}}",
       "connectsTo": "连接到 {{host}}",
-      "runs": "运行 {{command}}"
+      "runs": "运行 {{command}}",
+      "editors_other": "{{count}} 个文件编辑器"
     },
     "script": {
       "heading": "它的脚本可以做什么",
@@ -489,7 +494,8 @@
       "noScript": "它添加上面的内容，不运行任何代码。",
       "hooksTitle": "钩子",
       "hooks": "它的钩子是为其他工具写的，Kettu 不会运行。",
-      "warnings": "已略过：{{list}}"
+      "warnings": "已略过：{{list}}",
+      "editors": "文件编辑器在离线沙箱里运行，只能看到你用它打开的文件。"
     },
     "update": {
       "title": "把 {{name}} 更新到 {{version}}",
@@ -650,6 +656,9 @@
       "save": "保存",
       "cancel": "取消",
       "placeholder": "粘贴密钥"
+    },
+    "editors": {
+      "heading": "它的文件编辑器可以做什么"
     }
   },
   "skill": {

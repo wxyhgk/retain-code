@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 16px;
+  }
+  label {
+    display: flex;
+    gap: 8px;
+    padding: 4px 0;
+  }
+  .done {
+    color: var(--text-tertiary);
+    text-decoration: line-through;
+  }
+</style>
+<ul></ul>
+<script>
+  // One task a line; a done one starts with `x `, as in the todo.txt format.
+  const list = document.querySelector('ul')
+  window.kettuEditor.onOpen((file) => {
+    const lines = file.text.split('\n')
+    const draw = () => {
+      list.replaceChildren(
+        ...lines.flatMap((line, index) => {
+          if (line.trim() === '') return []
+          const done = line.startsWith('x ')
+          const box = document.createElement('input')
+          box.type = 'checkbox'
+          box.checked = done
+          box.disabled = file.readOnly
+          box.addEventListener('change', () => {
+            lines[index] = done ? line.slice(2) : `x ${line}`
+            window.kettuEditor.change(lines.join('\n'))
+            draw()
+          })
+          const label = document.createElement('label')
+          const text = document.createElement('span')
+          text.className = done ? 'done' : ''
+          text.textContent = done ? line.slice(2) : line
+          label.append(box, text)
+          const item = document.createElement('li')
+          item.append(label)
+          return [item]
+        }),
+      )
+    }
+    draw()
+  })
+</script>

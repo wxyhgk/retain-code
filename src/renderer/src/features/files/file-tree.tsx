@@ -30,6 +30,7 @@ import {
   FilePasteIcon,
   FileUploadIcon,
   FolderAddIcon,
+  FolderUploadIcon,
   FolderOpenIcon,
   Link01Icon,
   PencilEdit02Icon,
@@ -112,7 +113,8 @@ import {
   type Folder,
   type TreeRow,
 } from './paths'
-import { uploadInto, useUploadDrop, type Incoming } from './upload'
+import { chooseFolder, uploadInto, useUploadDrop, type Incoming } from './upload'
+import { canChooseFolder } from './upload-folder'
 import { VirtualRows, type RowKey } from './virtual-rows'
 
 // A single click in a list opens the preview tab, which the next single click replaces.
@@ -1013,6 +1015,14 @@ export function FileTree({
             <ContextMenuItem onClick={() => void uploadProjectFiles(projectPath, menuFolder)}>
               <PaneIcon icon={FileUploadIcon} size={16} />
               {t('upload.choose')}
+            </ContextMenuItem>
+          )}
+          {(isWeb || canRemoteUpload) && canChooseFolder() && (
+            <ContextMenuItem
+              onClick={() => void chooseFolder().then((chosen) => upload(menuFolder, chosen))}
+            >
+              <PaneIcon icon={FolderUploadIcon} size={16} />
+              {t('upload.chooseFolder')}
             </ContextMenuItem>
           )}
           {canRemoteDownload && menuTargets.length > 0 && (

@@ -2,6 +2,7 @@
 // Noise IK discovery pairing with six-digit code confirmation in the hosted web client.
 // Imports nothing of Node.js.
 
+import { accountProof, provesAccount } from '@shared/account-key'
 import type { Platform } from '@shared/platform'
 import {
   HandshakeDropped,
@@ -302,11 +303,18 @@ export interface DiscoveryPairOptions {
   account?: string | null
   /** Extra hello features beyond the base web link's own, such as `relay.regions`. */
   features?: string[]
+  /** The account's pairing key: a host that holds it too needs no code and no approval. */
+  accountKey?: Uint8Array | null
+  /** Nobody is there to compare a code, so only the account's key can pair. */
+  unattended?: boolean
   /** Maps a dial error to a discovery failure; defaults to `unreachable`. */
   dialFailure?(error: unknown): DiscoveryPairFailure | null
   /** Maximum milliseconds to wait for the Noise handshake to finish. */
   handshakeTimeoutMs?: number
 }
+
+/** How long a host has to take the account's proof before the code shows instead. */
+const PROOF_WAIT_MS = 2_000
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError'
@@ -315,7 +323,8 @@ function isAbortError(error: unknown): boolean {
 /**
  * Runs the standard `kettu-channel/1 discover` Noise IK handshake and commit-reveal six-digit code
  * exchange with a computer listed by the relay. Resolves with the welcomed `Paired` connection
- * once both sides confirm, or `null` if cancelled or failed.
+ * once both sides confirm, or prove to each other that they hold the account's key, or `null` if
+ * cancelled or failed.
  */
 export function pairDiscoveredHost(
   options: DiscoveryPairOptions,
@@ -329,6 +338,7 @@ export function pairDiscoveredHost(
   let transport: Transport | null = null
   let activeChannel: DeviceChannel | null = null
   let handshakeTimer: ReturnType<typeof setTimeout> | null = null
+  let codeTimer: ReturnType<typeof setTimeout> | null = null
 
   const clearTimer = (): void => {
     if (handshakeTimer !== null) {
@@ -339,6 +349,7 @@ export function pairDiscoveredHost(
 
   const closeAll = (): void => {
     clearTimer()
+    if (codeTimer !== null) clearTimeout(codeTimer)
     activeChannel?.close()
     transport?.close()
   }
@@ -424,14 +435,20 @@ export function pairDiscoveredHost(
     if (!('code' in exchange)) return fail(discoveryFailure(exchange.closing))
 
     activeChannel = exchange.channel
-    code = exchange.code
+    const accountKey = options.accountKey ?? null
+    const proof = accountKey && accountProof(accountKey, 'device', exchange.transcript)
+    if (options.unattended && !proof) return fail('rejected')
 
     const waiting = awaitWelcome({ channel: exchange.channel, transport }, null)
     const baseHello = hello(options.client, options.device, options.account)
-    const firstHello: Hello =
-      options.features && options.features.length > 0
-        ? { ...baseHello, features: [...(baseHello.features ?? []), ...options.features] }
-        : baseHello
+    const firstHello: Hello = {
+      ...baseHello,
+      ...(options.features && options.features.length > 0
+        ? { features: [...(baseHello.features ?? []), ...options.features] }
+        : {}),
+      ...(proof ? { accountProof: proof } : {}),
+      ...(options.unattended ? { unattended: true as const } : {}),
+    }
 
     try {
       await exchange.channel.send(firstHello)
@@ -449,15 +466,26 @@ export function pairDiscoveredHost(
       return null
     }
 
-    progress({ state: 'compare', code, matched: false })
+    const compare = (): void => {
+      code = exchange.code
+      progress({ state: 'compare', code, matched: false })
+    }
+    if (!proof) compare()
+    else if (!options.unattended) codeTimer = setTimeout(compare, PROOF_WAIT_MS)
 
     const answer = await waiting
+    if (codeTimer !== null) clearTimeout(codeTimer)
     if (cancelled || settled) {
       closeAll()
       settled = true
       return null
     }
     if ('welcome' in answer) {
+      // Nobody matched the code, so only the account's key can say the host is the right one.
+      const vouched =
+        accountKey !== null &&
+        provesAccount(answer.welcome.accountProof, accountKey, 'host', exchange.transcript)
+      if (!matched && !vouched) return fail('void')
       settled = true
       return {
         opened: { channel: exchange.channel, transport },

@@ -1694,6 +1694,40 @@ describe('a turn', () => {
     ).toEqual(['started', 'ended', 'started', 'ended'])
   })
 
+  it('shows a request Codex sends again until the turn moves on', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thread-1', t.target)
+    const done = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const failed = (message: string) =>
+      server.notify('error', {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        willRetry: true,
+        error: { message, codexErrorInfo: null, additionalDetails: 'stream disconnected' },
+      })
+    const retry = () => t.thread().session.retry
+    failed('Reconnecting... 2/5')
+    await until(() => retry() != null)
+    expect(retry()).toEqual({ at: 5_000, attempt: 2, max: 5, waitMs: null })
+    failed('Something else')
+    await until(() => retry()?.attempt === null)
+    expect(retry()).toEqual({ at: 5_000, attempt: null, max: null, waitMs: null })
+    expect(t.thread().order).toEqual([])
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm1', text: '' },
+    })
+    await until(() => retry() === null)
+    failed('Reconnecting... 1/5')
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await done
+    expect(retry()).toBeNull()
+  })
+
   it('fails a turn Codex failed, with what it said, and asks for a sign-in on an expired one', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')

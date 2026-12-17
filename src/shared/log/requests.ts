@@ -46,6 +46,8 @@ const READS = new Set([
   'currentPullRequest',
   'details',
   'discover',
+  'drafts',
+  'elsewhere',
   'entry',
   'environment',
   'file',

@@ -82,6 +82,7 @@ src/
 ├── plugin-host/       Utility process: plugins' scripts, each in a QuickJS engine of its own
 ├── remote-host/       Utility process: paired devices' encrypted connections to the agent host
 ├── daemon/            The `kettu` CLI: runs the hosts under Node.js on a computer without the app
+├── account-server/    The self-hosted account service: password sign-in, in front of a relay
 ├── renderer/src/      React UI
 │   ├── app/           Bootstrap, actions, shortcuts, menu commands
 │   ├── features/      One folder per area: session, sidebar, settings, git, terminal, ...

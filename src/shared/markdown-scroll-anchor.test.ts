@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   blockLineRanges,
+  blocksOfLines,
   buildLineStarts,
   findPreviewAnchorLine,
   findPreviewScrollTopForLine,
@@ -26,6 +27,19 @@ describe('markdown preview/edit bidirectional scroll anchor (#4758)', () => {
       [3, 4],
       [6, 8],
     ])
+  })
+
+  it('names the blocks a cited line or range lies in', () => {
+    const ranges = [
+      [1, 1],
+      [3, 4],
+      [6, 8],
+    ] as const
+    expect(blocksOfLines(ranges, 4)).toEqual([1, 1])
+    expect(blocksOfLines(ranges, 3, 6)).toEqual([1, 2])
+    expect(blocksOfLines(ranges, 5)).toEqual([2, 2])
+    expect(blocksOfLines(ranges, 40, 2)).toEqual([2, 2])
+    expect(blocksOfLines([], 1)).toBeNull()
   })
 
   it('finds the anchored source line from preview scroll position and interpolates tall blocks', () => {

@@ -40,6 +40,7 @@ import {
   RELAY_TOKENS_FEATURE,
   RELAY_URL,
   RELAY_URL_ENV,
+  encodeRelayBytes,
   relayOrigin,
   relayUrlFrom,
   type RelayRoutingMode,
@@ -61,7 +62,14 @@ import { deleteAccessKeyFor, loadAccessKeys, setAccessKeyFor } from '../main/rem
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import type { HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
-import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
+import {
+  ACCOUNT_URL,
+  accountBaseUrl,
+  AccountApi,
+  clientInfo,
+  DAEMON_CLIENT,
+} from '../main/account/service'
+import { accountEnv, hasOwnAccountServer } from '../main/account/server'
 import { accountFile, loadAccountDeviceId } from '../main/account/store'
 import { MarketUnauthorized, runMarketCall } from '../main/market-api'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
@@ -80,6 +88,7 @@ import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../main/sync/service'
+import { SshKeyFiles } from '../main/sync/ssh-key-files'
 import {
   readPluginThemes,
   readThemeFolder,
@@ -821,9 +830,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
     return accessKeys.default ?? null
   }
+  const serviceEnv = await accountEnv(options.env, options.dataPath, (text) => log.warn(text))
   let relayUrl = RELAY_URL
   try {
-    relayUrl = relayUrlFrom(options.env[RELAY_URL_ENV])
+    relayUrl = relayUrlFrom(serviceEnv[RELAY_URL_ENV])
   } catch (error) {
     log.error(`Using the relay at ${RELAY_URL} instead: ${(error as Error).message}`)
   }
@@ -835,7 +845,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
   let accountBase: string | null = null
   try {
-    accountBase = accountBaseUrl(options.env)
+    accountBase = accountBaseUrl(serviceEnv)
   } catch (error) {
     log.error(`The account cannot be used: ${(error as Error).message}`)
   }
@@ -938,13 +948,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     cipher: NO_SYSTEM_ENCRYPTION,
     plainTextAllowed: true,
     servers: () => settings.get().marketplace.mcp,
-    changed: (contents) => hosts?.marketKeysChanged(contents),
+    changed: (contents) => {
+      hosts?.marketKeysChanged(contents)
+      configSync?.syncSoon()
+    },
     log: createLogger('market-keys'),
   })
   const sshSecrets = await SshSecretsStore.load({
     file: sshSecretsFile(options.dataPath),
     cipher: null,
-    changed: (secrets) => hosts?.sshSecretsChanged(secrets),
+    changed: (secrets) => {
+      hosts?.sshSecretsChanged(secrets)
+      configSync?.syncSoon()
+    },
     log: createLogger('ssh-secrets'),
   })
   const sshVault = await SshVault.load({
@@ -953,6 +969,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     changed: (snapshot) => {
       hosts?.sshVaultChanged(snapshot)
       admin?.sshVaultChanged(snapshot)
+      configSync?.syncSoon()
     },
     log: createLogger('ssh-vault'),
   })
@@ -990,15 +1007,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         error: { code: 'signed_out' as const, status: null, message: t('daemon.noAccount') },
       })
     }
+    const ownServer = hasOwnAccountServer(options.env, accountBase)
     return runMarketCall(call, {
-      base: accountBase,
+      base: ownServer ? ACCOUNT_URL : accountBase,
       fetch: proxiedFetch(
         () => settings.get().proxy,
         options.env,
         () => ownRelayBypassUrls(settings.get()),
       ),
       withToken: (run) =>
-        signed
+        signed && !ownServer
           ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
           : Promise.reject(new NotSignedIn()),
       signedOut: (error) => error instanceof NotSignedIn,
@@ -1072,6 +1090,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     accountId: () => {
       const status = account?.status()
       return status?.state === 'signed-in' ? status.account.id : null
+    },
+    accountKey: () => {
+      const keys = account?.accountKeys()
+      return keys ? encodeRelayBytes(keys.pairing) : null
     },
     marketAccount,
     settingsCall: (call) =>
@@ -1278,6 +1300,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       account?.status() ?? { state: 'signed-out', reason: null, failure: null },
     isCloudEnabled: () => settings.get().cloud.enabled,
     getAccessToken: configSyncAccessToken,
+    getAccountSyncKey: () => account?.accountKeys()?.sync ?? null,
     ...(accountBase ? { accountBaseUrl: accountBase } : {}),
     identityCipher: NO_SYSTEM_ENCRYPTION,
     adapter: new DesktopLocalSyncAdapter({
@@ -1287,6 +1310,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       sshVault,
       marketKeys,
       sshSecrets,
+      sshKeyFiles: new SshKeyFiles({ enabled: () => (account?.accountKeys() ?? null) !== null }),
       ownRelayKeys: {
         read: async () => ({ ...accessKeys }),
         set: async (id, key) => {
@@ -1583,6 +1607,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
   applyVerbose()
   settings.onChange((_, changed) => {
+    configSync?.syncSoon()
     if (changed.has('diagnostics')) applyVerbose()
     if (changed.has('remote')) void account?.syncClientName()
     if (changed.has('updates')) updater.settingsChanged(changed)
@@ -1595,6 +1620,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     account?.onResume(jumpMs)
     relayToken?.resume()
     running.resume()
+    configSync?.syncSoon()
   })
   // A container names its relay(s) in the environment, checked and applied at every start.
   const relayLinksRaw = options.env[RELAY_LINKS_ENV]?.trim()

@@ -42,7 +42,13 @@ import {
   type HostsStatus,
 } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
+import {
+  encodeRelayBytes,
+  RELAY_TOKENS_FEATURE,
+  RELAY_URL,
+  RELAY_URL_ENV,
+  relayUrlFrom,
+} from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
@@ -78,10 +84,13 @@ import {
   AccountApi,
   AccountNetworkError,
   AccountServiceError,
+  ACCOUNT_URL_ENV,
   accountBaseUrl,
   clientInfo,
   DEVICE_LIMIT,
 } from './account/service'
+import { accountEnv, hasOwnAccountServer } from './account/server'
+import { AccountServers } from './account/servers'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost } from './agent-host'
@@ -233,6 +242,7 @@ import {
   PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
 } from './sync'
+import { SshKeyFiles } from './sync/ssh-key-files'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
@@ -499,9 +509,10 @@ async function start(): Promise<void> {
   const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
   // Off, nothing of this computer reaches Kettu's services: the account, relay, push and sharing.
   const cloudOn = (): boolean => settings.get().cloud.enabled
+  const serviceEnv = await accountEnv(process.env, userDataPath, (text) => log.warn(text))
   let accountBase = ACCOUNT_URL
   try {
-    accountBase = accountBaseUrl(process.env)
+    accountBase = accountBaseUrl(serviceEnv)
   } catch (error) {
     log.error(`Signing in to ${ACCOUNT_URL} instead`, error)
   }
@@ -521,12 +532,13 @@ async function start(): Promise<void> {
   )
   // Account loads later in startup; Marketplace calls read it lazily once signed in.
   let accountRef: Account | null = null
+  const ownAccountServer = hasOwnAccountServer(process.env, accountBase)
   const callMarket = (call: MarketCall) =>
     runMarketCall(call, {
-      base: accountBase,
+      base: ownAccountServer ? ACCOUNT_URL : accountBase,
       fetch: accountFetch,
       withToken: (run) =>
-        accountRef
+        accountRef && !ownAccountServer
           ? accountRef.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
           : Promise.reject(new NotSignedIn()),
       signedOut: (error) => error instanceof NotSignedIn,
@@ -1016,18 +1028,25 @@ async function start(): Promise<void> {
     plainText: () =>
       process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
   }
+  let configSyncRef: ConfigSyncService | null = null
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
     plainTextAllowed: false,
     servers: () => settings.get().marketplace.mcp,
-    changed: (contents) => hostRef.current?.pushMarketKeys(contents),
+    changed: (contents) => {
+      hostRef.current?.pushMarketKeys(contents)
+      configSyncRef?.syncSoon()
+    },
     log: createLogger('market-keys'),
   })
   const sshSecrets = await SshSecretsStore.load({
     file: sshSecretsFile(userDataPath),
     cipher: identityCipher,
-    changed: (secrets) => hostRef.current?.pushSshSecrets(secrets),
+    changed: (secrets) => {
+      hostRef.current?.pushSshSecrets(secrets)
+      configSyncRef?.syncSoon()
+    },
     log: createLogger('ssh-secrets'),
   })
   const sshVault = await SshVault.load({
@@ -1037,6 +1056,7 @@ async function start(): Promise<void> {
       hostRef.current?.pushSshVault(snapshot)
       broadcast('ssh-vault:changed', snapshot)
       hostAdmin?.sshVaultChanged(snapshot)
+      configSyncRef?.syncSoon()
     },
     log: createLogger('ssh-vault'),
   })
@@ -1301,7 +1321,6 @@ async function start(): Promise<void> {
   })
   let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
-  let configSyncRef: ConfigSyncService | null = null
   let sharingRef: Sharing | null = null
   const ownRelayCaps = new OwnRelayCapabilities()
   let ownRelayKeysRef: () => Readonly<Record<string, string>> = () => ({})
@@ -1655,7 +1674,7 @@ async function start(): Promise<void> {
   }
   let relayUrl = RELAY_URL
   try {
-    relayUrl = relayUrlFrom(process.env[RELAY_URL_ENV])
+    relayUrl = relayUrlFrom(serviceEnv[RELAY_URL_ENV])
   } catch (error) {
     log.error(`Using the relay at ${RELAY_URL} instead`, error)
   }
@@ -1714,6 +1733,27 @@ async function start(): Promise<void> {
     log: accountLog,
   })
   accountRef = account
+  const accountServers = new AccountServers({
+    current: accountBase,
+    fixed: Boolean(process.env[ACCOUNT_URL_ENV]?.trim()),
+    dataPath: userDataPath,
+    account,
+    api: (base) =>
+      new AccountApi(
+        base,
+        guardKettuFetch(
+          async (url, init) => {
+            await accountProxy
+            return accountSession.fetch(url, init) as unknown as Promise<Response>
+          },
+          cloudOn,
+          [base],
+        ),
+      ),
+    letDevicesIn: () =>
+      settings.update({ remote: { enabled: true, communityRelay: true, discoverable: true } }),
+    restart: () => void quitFlow.restart(() => prepareRelaunch(isDebugRun())),
+  })
   const signedIn = (): boolean => account.status().state === 'signed-in'
   /** The active Kettu account id scoping artifact ownership and isolation, or null. */
   function activeAccountId(): string | null {
@@ -1747,6 +1787,7 @@ async function start(): Promise<void> {
     signedIn: accountInUse,
     needed: () =>
       settings.get().remote.enabled ||
+      account.accountKeys() !== null ||
       remoteHost.pairingHosts ||
       (remoteHost.hosts?.length ?? 0) > 0,
     send: (token, relay) => remoteHost.setToken(token, relay),
@@ -2225,6 +2266,10 @@ async function start(): Promise<void> {
       const status = account.status()
       return accountInUse() && status.state === 'signed-in' ? status.account.id : null
     },
+    accountKey: () => {
+      const keys = accountInUse() ? account.accountKeys() : null
+      return keys ? encodeRelayBytes(keys.pairing) : null
+    },
     discoveryChanged: (event) => {
       broadcast('remote:discovery', event)
       hostAdmin?.discoveryChanged(event)
@@ -2435,6 +2480,7 @@ async function start(): Promise<void> {
     getAccountStatus: () => account.status(),
     isCloudEnabled: cloudOn,
     getAccessToken: configSyncAccessToken,
+    getAccountSyncKey: () => (accountInUse() ? (account.accountKeys()?.sync ?? null) : null),
     accountBaseUrl: accountBase,
     identityCipher,
     adapter: new DesktopLocalSyncAdapter({
@@ -2444,6 +2490,7 @@ async function start(): Promise<void> {
       sshVault,
       marketKeys,
       sshSecrets,
+      sshKeyFiles: new SshKeyFiles({ enabled: () => account.accountKeys() !== null }),
       ownRelayKeys: {
         read: async () => ({ ...ownRelayKeys }),
         set: async (id, key) => {
@@ -3069,6 +3116,7 @@ async function start(): Promise<void> {
   globalToggleShortcut.sync(settings.get().shortcuts.toggleWindow)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
+    configSyncRef?.syncSoon()
     if (changed.has('appearance') || changed.has('general')) {
       browserViews.lookChanged()
       externalBrowser.lookChanged()
@@ -3228,6 +3276,7 @@ async function start(): Promise<void> {
   registerIpcHandlers({
     settings,
     account,
+    accountServers,
     accountBase,
     accountFetch,
     agentFolders,
@@ -3511,6 +3560,7 @@ async function start(): Promise<void> {
     avatars.resetRetryState()
     accountAvatars.resetRetryState()
     account.onResume(jumpMs)
+    configSyncRef?.syncSoon()
     account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()

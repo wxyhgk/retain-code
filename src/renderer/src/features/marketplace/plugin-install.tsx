@@ -10,6 +10,7 @@ import {
   GlobeIcon,
   InformationCircleIcon,
   LayoutLeftIcon,
+  File02Icon,
   Link01Icon,
   LockIcon,
   Notification01Icon,
@@ -19,6 +20,7 @@ import {
   Shield01Icon,
   Wrench01Icon,
 } from '@hugeicons/core-free-icons'
+import { FILE_EDITORS_PERMISSION } from '@shared/file-editors'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
@@ -223,6 +225,20 @@ function AddsLines({ contents }: { contents: PluginContents }) {
       />,
     )
   }
+  const editors = contents.editors ?? []
+  if (editors.length > 0) {
+    const locale = currentLocale()
+    const titles = [...new Set(editors.map((one) => languageText(one.title, locale)))]
+    const types = [...new Set(editors.flatMap((one) => [...one.extensions, ...one.filenames]))]
+    lines.push(
+      <Line
+        key="editors"
+        icon={File02Icon}
+        title={t('plugin.holds.editors', { count: editors.length })}
+        note={`${names(titles.map((name) => ({ name })))} · ${names(types.map((name) => ({ name })))}`}
+      />,
+    )
+  }
   if (contents.tools.length > 0) {
     lines.push(
       <Line
@@ -386,6 +402,7 @@ export function PluginConsent({
   const [error, setError] = useState<string | null>(null)
   const done = useRef(false)
   const rows = permissionRows(contents.permissions)
+  const editorRows = rows.filter((row) => row.permission === FILE_EDITORS_PERMISSION)
   const byline = useByline(plan, meta)
 
   const close = () => {
@@ -450,6 +467,13 @@ export function PluginConsent({
               )}
             </Group>
           )}
+          {!contents.script && editorRows.length > 0 && (
+            <Group heading={t('plugin.editors.heading')} icon={File02Icon}>
+              {editorRows.map((row) => (
+                <PermissionLine key={row.permission} row={row} />
+              ))}
+            </Group>
+          )}
           {contents.hooks && (
             <p className="k-plug-quiet">
               <Icon icon={InformationCircleIcon} size={13} />
@@ -463,8 +487,16 @@ export function PluginConsent({
             </p>
           )}
           <div className="k-plug-note">
-            <Icon icon={contents.script ? LockIcon : InformationCircleIcon} size={15} />
-            <span>{t(contents.script ? 'plugin.note.script' : 'plugin.note.noScript')}</span>
+            <Icon
+              icon={contents.script || editorRows.length > 0 ? LockIcon : InformationCircleIcon}
+              size={15}
+            />
+            <span>
+              {contents.script && t('plugin.note.script')}
+              {contents.script && editorRows.length > 0 && ' '}
+              {editorRows.length > 0 && t('plugin.note.editors')}
+              {!contents.script && editorRows.length === 0 && t('plugin.note.noScript')}
+            </span>
           </div>
           {error && (
             <p className="k-plug-problem" role="alert" data-selectable="">

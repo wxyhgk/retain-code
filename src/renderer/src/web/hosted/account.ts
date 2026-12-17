@@ -2,7 +2,8 @@
 // the public client `kettu-web`, with PKCE (RFC 7636), and comes back to CALLBACK_PATH with a code.
 // The access token stays in this tab's memory; the refresh token, which rotates on every use, is kept
 // in IndexedDB, and a Web Lock lets one tab at a time use it, since the service signs out a client
-// whose refresh token is used twice.
+// whose refresh token is used twice. A self-hosted service signs in on this page itself, with a
+// password, and this browser then keeps the account's pairing key beside the refresh token.
 
 import type {
   AccountPlan,
@@ -25,7 +26,13 @@ import {
   type Me,
   type TokenSet,
 } from '@shared/account-api'
-import { encodeRelayBytes, parseAccountRelayGroups, type RelayGroup } from '@shared/remote/relay'
+import { signInWithPassword, type PasswordSignIn } from '@shared/account-password'
+import {
+  decodeRelayBytes,
+  encodeRelayBytes,
+  parseAccountRelayGroups,
+  type RelayGroup,
+} from '@shared/remote/relay'
 import { HOSTED_STORE, run } from '../storage'
 
 const RECORD = 'account'
@@ -47,6 +54,8 @@ interface Stored {
   points?: number | null
   /** Missing in a record kept before the service reported relay groups, or while unknown. */
   relayGroups?: RelayGroup[]
+  /** The key that proves this browser is the account's to its computers; from a password alone. */
+  pairingKey?: string
 }
 
 /** A sign-in under way: what the callback checks and where the page goes after it. */
@@ -72,6 +81,8 @@ export interface HostedAccountOptions {
 /** What the account takes from the browser. */
 export interface AccountEnv {
   api: Pick<AccountApi, 'exchangeCode' | 'refresh' | 'revoke' | 'me'>
+  /** The whole service, which only a sign-in with a password needs. */
+  service?: AccountApi
   /** The sign-in as this browser keeps it. */
   record: { get(): Promise<unknown>; put(value: unknown): Promise<void>; remove(): Promise<void> }
   /** This tab's, for the sign-in under way. */
@@ -86,8 +97,10 @@ export interface AccountEnv {
 
 function browserEnv(accountUrl: string): AccountEnv {
   const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(CHANNEL)
+  const service = new AccountApi(accountUrl, (url, init) => fetch(url, init))
   return {
-    api: new AccountApi(accountUrl, (url, init) => fetch(url, init)),
+    api: service,
+    service,
     record: {
       get: () => run('readonly', (store) => store.get(RECORD), HOSTED_STORE),
       put: async (value) => {
@@ -185,6 +198,18 @@ export class HostedAccount {
     return this.stored?.profile.id ?? null
   }
 
+  /** The account's pairing key, or null when the account has none. */
+  get pairingKey(): Uint8Array | null {
+    const key = this.stored?.pairingKey
+    const bytes = typeof key === 'string' ? decodeRelayBytes(key) : null
+    return bytes?.length === 32 ? bytes : null
+  }
+
+  /** The service, for the account page's own requests with `accessToken`. */
+  get service(): AccountApi | null {
+    return this.env.service ?? null
+  }
+
   /** Reads what is kept; on the callback's page, finishes the sign-in first. Where to go next. */
   async load(): Promise<string | null> {
     this.stored = await this.read()
@@ -246,6 +271,21 @@ export class HostedAccount {
     this.signingIn = true
     this.emit()
     this.env.page.assign(url.href)
+    return this.status()
+  }
+
+  /** Signs in, or makes the account, on this page; a sign-in that fails says why in the status. */
+  async signInWithPassword(form: PasswordSignIn): Promise<AccountStatus> {
+    const { service } = this.env
+    if (!service) return this.status()
+    try {
+      const info = clientInfo({ kind: 'web', arch: 'unknown', ...this.options.client })
+      const { tokens, keys } = await signInWithPassword(service, WEB_CLIENT, info, form)
+      await this.signedIn(tokens, encodeRelayBytes(keys.pairing))
+    } catch (error) {
+      this.signedOut = { reason: null, failure: signInFailure(error) }
+      this.emit()
+    }
     return this.status()
   }
 
@@ -379,11 +419,11 @@ export class HostedAccount {
     return back
   }
 
-  private async signedIn(tokens: TokenSet): Promise<void> {
+  private async signedIn(tokens: TokenSet, pairingKey?: string): Promise<void> {
     const me = await this.api.me(tokens.accessToken)
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
     this.signedOut = { reason: null, failure: null }
-    await this.keep(tokens.refreshToken, me)
+    await this.keep(tokens.refreshToken, me, { pairingKey })
     this.env.broadcast()
   }
 
@@ -444,19 +484,19 @@ export class HostedAccount {
     await this.env.lock(async () => {
       const kept = await this.read()
       if (!kept || !this.stored || kept.profile.id !== me.account.id) return
-      await this.keep(kept.refreshToken, me, kept.relayGroups)
+      await this.keep(kept.refreshToken, me, kept)
     })
   }
 
   private async keep(
     refreshToken: string,
     me: Me,
-    fallbackRelayGroups?: readonly RelayGroup[],
+    kept: Pick<Stored, 'relayGroups' | 'pairingKey'>,
   ): Promise<void> {
     const avatar = me.account.avatarUrl
     const avatarUrl = avatar ? new URL(avatar, this.options.accountUrl).href : null
     const relayGroups =
-      parseAccountRelayGroups(me.relayGroups) ?? parseAccountRelayGroups(fallbackRelayGroups)
+      parseAccountRelayGroups(me.relayGroups) ?? parseAccountRelayGroups(kept.relayGroups)
     const next: Stored = {
       refreshToken,
       profile: { ...me.account, avatarUrl },
@@ -465,6 +505,7 @@ export class HostedAccount {
       usage: me.usage,
       points: me.points,
       ...(relayGroups ? { relayGroups } : {}),
+      ...(kept.pairingKey ? { pairingKey: kept.pairingKey } : {}),
     }
     await this.env.record.put(next)
     this.stored = next

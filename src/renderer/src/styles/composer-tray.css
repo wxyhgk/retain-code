@@ -319,7 +319,8 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   border-radius: 999px;
   background: var(--switch-on);
 }
-.ks-ssh-forwards-list {
+.ks-ssh-forwards-list,
+.ks-agent-timers-list {
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));

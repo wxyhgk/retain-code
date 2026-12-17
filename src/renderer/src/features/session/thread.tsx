@@ -52,6 +52,7 @@ import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
 import { ReplyMarks } from './reply-marks'
 import { ReplyToSelection } from './reply-selection'
+import { useRichCopy } from './selection-copy'
 import { SubSessionStart } from './subagent/sub-session-start'
 import {
   attachReturnAnchor,
@@ -68,6 +69,7 @@ import {
 } from './reading-position'
 import { playEntrance } from './thread-entrance'
 import { TurnStatus } from './turn-status'
+import { TypeAnywhere } from './type-anywhere'
 import {
   buildItems,
   estimateOf,
@@ -839,6 +841,7 @@ export const Thread = memo(function Thread({
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
+  useRichCopy(content)
   const findActive = useFindStore((s) => Boolean(s.shown[sessionId]))
   // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
   const paneCount = useViewStore((s) => allPanes(s.layout).length)
@@ -1446,6 +1449,7 @@ export const Thread = memo(function Thread({
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
       <ScrollOnSend sent={sent} onSend={resumeFollowBottom} />
+      <TypeAnywhere viewport={viewport} sessionId={sessionId} />
       <MessageScroller
         data-kettu-region="thread"
         className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"

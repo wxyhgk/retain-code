@@ -1,0 +1,56 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "chemistry",
+  "version": "1.0.0",
+  "description": "Shows molecular structures, orbitals and the results of Gaussian and ORCA calculations, edits Gaussian inputs as a form and draws reaction energy diagrams.",
+  "license": "MIT",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "permissions": ["files.editors"],
+      "editors": [
+        {
+          "id": "structure",
+          "title": { "en": "Structure", "zh-CN": "分子结构" },
+          "extensions": [".xyz", ".mol", ".sdf", ".fchk", ".fch", ".cube", ".cub"],
+          "entry": "./sh.kettu/editors/structure.html",
+          "priority": "default",
+          "content": "bytes"
+        },
+        {
+          "id": "gaussian-input",
+          "title": { "en": "Gaussian input", "zh-CN": "Gaussian 输入" },
+          "extensions": [".gjf", ".com"],
+          "contains": ["#"],
+          "entry": "./sh.kettu/editors/input.html",
+          "priority": "default",
+          "content": "text"
+        },
+        {
+          "id": "input",
+          "title": { "en": "Structure", "zh-CN": "分子结构" },
+          "extensions": [".gjf", ".com"],
+          "entry": "./sh.kettu/editors/structure.html",
+          "content": "bytes"
+        },
+        {
+          "id": "output",
+          "title": { "en": "Calculation", "zh-CN": "计算结果" },
+          "extensions": [".log", ".out", ".g16", ".g09"],
+          "contains": ["Entering Gaussian System", "Gaussian, Inc.", "* O   R   C   A *"],
+          "entry": "./sh.kettu/editors/output.html",
+          "priority": "default",
+          "content": "bytes"
+        },
+        {
+          "id": "energy",
+          "title": { "en": "Energy diagram", "zh-CN": "能量图" },
+          "extensions": [".energy"],
+          "entry": "./sh.kettu/editors/energy.html",
+          "priority": "default",
+          "content": "text"
+        }
+      ]
+    }
+  }
+}

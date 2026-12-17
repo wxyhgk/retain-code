@@ -76,6 +76,60 @@ const boundary = (uuid: string) => ({
   compact_metadata: { trigger: 'manual', pre_tokens: 1_000 },
 })
 
+describe('a request sent again', () => {
+  const retry = (extra: Record<string, unknown> = {}) => ({
+    type: 'system',
+    subtype: 'api_retry',
+    uuid: 'r',
+    attempt: 2,
+    max_retries: 10,
+    retry_delay_ms: 4_000,
+    error_status: 529,
+    error: 'overloaded',
+    ...extra,
+  })
+
+  it('shows which retry it is and its wait, and adds no entry', () => {
+    const { thread, entries } = run([retry()])
+    expect(thread.session.retry).toEqual({ at: 1_000, attempt: 2, max: 10, waitMs: 4_000 })
+    expect(entries).toEqual([])
+  })
+
+  it('ends once the model answers, and only once', () => {
+    const start = (id: string) => ({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'message_start', message: { id } },
+    })
+    const { thread, patches } = run([retry(), start('m1'), start('m2')])
+    expect(thread.session.retry).toBeNull()
+    expect(patches.filter((patch) => JSON.stringify(patch).includes('"retry":null'))).toHaveLength(
+      1,
+    )
+  })
+
+  it('stays through messages that are no answer', () => {
+    expect(run([retry(), status('a')]).thread.session.retry).toMatchObject({ attempt: 2 })
+  })
+
+  it('drops numbers that make no sense', () => {
+    const bad = retry({ attempt: 3, max_retries: 1, retry_delay_ms: -5 })
+    expect(run([bad]).thread.session.retry).toEqual({
+      at: 1_000,
+      attempt: 3,
+      max: null,
+      waitMs: null,
+    })
+    const none = retry({ attempt: 'x', max_retries: undefined, retry_delay_ms: null })
+    expect(run([none]).thread.session.retry).toEqual({
+      at: 1_000,
+      attempt: null,
+      max: null,
+      waitMs: null,
+    })
+  })
+})
+
 describe('a compaction', () => {
   it('is one entry when the result comes before the boundary', () => {
     const { entries } = run([compacting('a'), settled('b'), boundary('c')])

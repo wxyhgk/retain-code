@@ -78,6 +78,7 @@ import {
 } from '@shared/routines'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
+import { RESTART_RESUME_LOOP_MAX } from './restart-resume'
 import { isVersion } from './versions'
 
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
@@ -660,6 +661,8 @@ export interface SessionRecord {
   hasMessages?: true
   /** Set when an actively running turn was interrupted by a host restart, update, or crash. */
   interrupted?: SessionInterrupted
+  /** When Kettu lately carried it on by itself after a crash or restart, so one that keeps crashing stops. */
+  autoResumes?: number[]
 }
 
 /** 用户主动取消自动继续时对应的限额窗口签名（窗口标识 + 重置时间）。 */
@@ -903,6 +906,7 @@ function routineOf(value: unknown): Routine | null {
   if (value.allowSubsessions !== undefined && typeof value.allowSubsessions !== 'boolean') {
     return null
   }
+  if (value.quiet !== undefined && typeof value.quiet !== 'boolean') return null
   let readRoots: string[] | undefined
   if (value.readRoots !== undefined) {
     if (
@@ -933,6 +937,7 @@ function routineOf(value: unknown): Routine | null {
     scope: value.scope,
     ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),
     ...(value.allowSubsessions !== undefined ? { allowSubsessions: value.allowSubsessions } : {}),
+    ...(value.quiet !== undefined ? { quiet: value.quiet } : {}),
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
     enabled: value.enabled,
@@ -1928,6 +1933,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
+      ...autoResumesOf(item.autoResumes),
     })
   }
   return {
@@ -2305,6 +2311,13 @@ const INTERRUPTED_REASONS: ReadonlySet<unknown> = new Set<SessionInterruptedReas
   'restart',
   'crash',
 ])
+
+/** At most the few times the guard counts. */
+function autoResumesOf(value: unknown): { autoResumes?: number[] } {
+  if (!Array.isArray(value)) return {}
+  const times = value.filter(isTime).slice(-RESTART_RESUME_LOOP_MAX)
+  return times.length > 0 ? { autoResumes: times } : {}
+}
 
 function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
   if (!isRecord(value)) return {}

@@ -53,6 +53,7 @@
       "settings": "设置"
     },
     "group": {
+      "elsewhere": "其他设备正在查看",
       "recent": "最近",
       "session": "会话",
       "bot": "Bot",

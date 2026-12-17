@@ -54,6 +54,11 @@ export type ToolCallLabels = {
   used: (count: number) => string;
   usingTools: string;
   failedCount: (count: number) => string;
+  /** On a failed card whose call a later one made good, and how many of those a group holds */
+  recovered: string;
+  recoveredCount: (count: number) => string;
+  /** Says what pressing the failed count does */
+  goToFailure: string;
 };
 
 const LABELS: ToolCallLabels = {
@@ -81,6 +86,9 @@ const LABELS: ToolCallLabels = {
   used: (count) => `Used ${count.toLocaleString("en-US")} ${count === 1 ? "tool" : "tools"}`,
   usingTools: "Using tools…",
   failedCount: (count) => `${count} failed`,
+  recovered: "Failed, recovered",
+  recoveredCount: (count) => `${count} recovered`,
+  goToFailure: "Go to the first failure",
 };
 
 export type ToolCallCardProps = {
@@ -91,6 +99,8 @@ export type ToolCallCardProps = {
   /** Icon in the tile on the left – defaults to a wrench */
   icon?: ReactNode;
   status: ToolCallStatus;
+  /** With status "error": a later call made this failure good, so it reads quietly */
+  recovered?: boolean;
   /** Arguments the tool was called with – objects are pretty-printed, JSON strings parsed */
   args?: unknown;
   /** What the tool returned – objects are pretty-printed, JSON strings parsed, other text shown as is */
@@ -151,6 +161,8 @@ export type ToolCallGroupProps = {
   chevron?: "after" | "before";
   /** Beside the line at its end, outside the toggle */
   trail?: ReactNode;
+  /** Makes the failed count a button of its own, e.g. to go to the first failure */
+  onFailedClick?: () => void;
   /** The stacked icons, oldest first – defaults to the last three cards' icons */
   icons?: { key: Key; icon: ReactNode }[];
   /** false shows no time, e.g. when it is not known when the calls started */
@@ -172,6 +184,7 @@ export function ToolCallCard({
   summary,
   icon,
   status,
+  recovered = false,
   args,
   result,
   error,
@@ -280,7 +293,7 @@ export function ToolCallCard({
         startedAt={startedAt}
         duration={duration}
         measuredRef={measuredRef}
-        failedLabel={L.failed}
+        failedLabel={recovered ? L.recovered : L.failed}
         cancelledLabel={L.cancelled}
       />
     </span>
@@ -292,6 +305,7 @@ export function ToolCallCard({
       className={["ui-tcc", className].filter(Boolean).join(" ")}
       data-entry-id={entryId}
       data-status={status}
+      data-recovered={(status === "error" && recovered) || undefined}
       data-open={open || undefined}
       data-sticky={sticky || undefined}
       data-has-foot={showFooter || undefined}
@@ -429,6 +443,7 @@ export function ToolCallGroup({
   onOpenChange,
   chevron = "after",
   trail,
+  onFailedClick,
   icons: iconsProp,
   time = true,
   stickyHeader = true,
@@ -460,7 +475,8 @@ export function ToolCallGroup({
     .filter(isValidElement)
     .map((c) => (c as ReactElement<Partial<ToolCallCardProps>>).props);
   const running = calls.some((c) => c.status === "running");
-  const failed = calls.filter((c) => c.status === "error").length;
+  const failed = calls.filter((c) => c.status === "error" && !c.recovered).length;
+  const recovered = calls.filter((c) => c.status === "error" && c.recovered).length;
 
   // Time spent with tools running, added up across stretches (e.g. a pause before a retry)
   // Counts from the earliest running card that knows when it started, so the group never shows less than its cards
@@ -513,7 +529,11 @@ export function ToolCallGroup({
         {css}
       </style>
       <span className="ui-tcc-sr" role="status" aria-live="polite">
-        {running ? runningLabel : `${label ?? count}${failed ? `, ${L.failedCount(failed)}` : ""}`}
+        {running
+          ? runningLabel
+          : [label ?? count, failed && L.failedCount(failed), recovered && L.recoveredCount(recovered)]
+              .filter(Boolean)
+              .join(", ")}
       </span>
 
       <div ref={headerRef} className="ui-tcc-group__top" data-stuck={stuck || undefined}>
@@ -538,7 +558,12 @@ export function ToolCallGroup({
             {title}
             {running && <Glint>{title}</Glint>}
           </span>
-          {!running && failed > 0 && <span className="ui-tcc-group__failed">· {L.failedCount(failed)}</span>}
+          {!running && failed > 0 && !onFailedClick && (
+            <span className="ui-tcc-group__failed">· {L.failedCount(failed)}</span>
+          )}
+          {!running && recovered > 0 && (
+            <span className="ui-tcc-group__recovered">· {L.recoveredCount(recovered)}</span>
+          )}
           {time && (
             <ToolGroupTime
               running={running}
@@ -551,6 +576,17 @@ export function ToolCallGroup({
         </span>
         {chevron === "after" && <Chevron />}
       </button>
+      {!running && failed > 0 && onFailedClick && (
+        <button
+          type="button"
+          className="ui-tcc-group__failed"
+          aria-label={`${L.failedCount(failed)}. ${L.goToFailure}`}
+          title={L.goToFailure}
+          onClick={onFailedClick}
+        >
+          {L.failedCount(failed)}
+        </button>
+      )}
       {trail != null && <span className="ui-tcc__trail">{trail}</span>}
       </div>
 
@@ -1122,6 +1158,7 @@ const css = /* css */ `
 }
 .ui-tcc__head:focus-visible,
 .ui-tcc-group__head:focus-visible,
+button.ui-tcc-group__failed:focus-visible,
 .ui-tcc__foot-btn:focus-visible,
 .ui-tcc-group__foot-btn:focus-visible,
 .ui-tcc__copy:focus-visible,
@@ -1138,6 +1175,7 @@ const css = /* css */ `
   .ui-tcc__top[data-has-actions] { border-radius: 10px; transition: background-color 160ms ease; }
   .ui-tcc__top[data-has-actions]:hover { background: var(--ui-tcc-wash-big); }
   .ui-tcc[data-open] > .ui-tcc__top[data-has-actions]:hover { background: none; }
+  button.ui-tcc-group__failed:hover { background: color-mix(in srgb, var(--ui-tcc-red) 10%, transparent); }
   .ui-tcc-group__head:hover { background: var(--ui-tcc-wash); color: var(--ui-tcc-ink); }
   .ui-tcc__foot-btn:hover { background: var(--ui-tcc-wash-big); color: var(--ui-tcc-ink); }
   .ui-tcc-group__foot-btn:hover { background: var(--ui-tcc-wash); color: var(--ui-tcc-ink); }
@@ -1198,6 +1236,7 @@ const css = /* css */ `
   animation: ui-tcc-in 360ms var(--ui-tcc-ease) both;
 }
 .ui-tcc[data-status="error"] .ui-tcc__status { color: var(--ui-tcc-red); font-weight: 500; }
+.ui-tcc[data-recovered] .ui-tcc__status { color: var(--ui-tcc-muted); font-weight: 400; }
 .ui-tcc__status > svg { width: 14px; height: 14px; flex: none; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .ui-tcc__spinner circle { stroke: var(--ui-tcc-line); stroke-width: 1.6; }
 .ui-tcc__spinner path { stroke: var(--ui-tcc-accent); stroke-width: 1.6; }
@@ -1494,6 +1533,22 @@ const css = /* css */ `
 }
 .ui-tcc-group__label.ui-tcc__shine { color: var(--ui-tcc-muted); }
 .ui-tcc-group__failed { flex: none; color: var(--ui-tcc-red); }
+.ui-tcc-group__recovered { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-tcc-faint); }
+button.ui-tcc-group__failed {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--ui-tcc-red);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+button.ui-tcc-group__failed:active { background: color-mix(in srgb, var(--ui-tcc-red) 16%, transparent); }
 .ui-tcc-group__time { flex: none; color: var(--ui-tcc-faint); font-variant-numeric: tabular-nums; }
 .ui-tcc-group__list { display: grid; gap: 8px; padding: 6px 0 2px; }
 

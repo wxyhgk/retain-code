@@ -15,7 +15,8 @@ import type { ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
-import { useFindRevealGroupNonce } from '@renderer/stores/find'
+import { revealFindEntry, useFindRevealGroupNonce } from '@renderer/stores/find'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useEntryAnimation } from '../use-thread'
 import { NoticeEntry } from './basic'
@@ -75,8 +76,34 @@ export interface RunFold {
 }
 
 /** Carries a step's status to the group's line, which reads it off its children. */
-function OwnStep({ children }: { status: StepFacts['status']; children: ReactNode }) {
+function OwnStep({
+  children,
+}: {
+  status: StepFacts['status']
+  recovered: boolean
+  children: ReactNode
+}) {
   return <div className="ks-fold-row">{children}</div>
+}
+
+/** Scrolls the thread to a step that its run has just opened on, and gives it the focus. */
+async function showStep(entryId: string): Promise<void> {
+  const steps = document.querySelectorAll<HTMLElement>(
+    `.ks-thread .ui-tcc-group[data-open] [data-entry-id="${CSS.escape(entryId)}"]`,
+  )
+  for (const step of steps) {
+    const view = step.closest<HTMLElement>('[data-slot="message-scroller-viewport"]')
+    if (!view) continue
+    // Until its run has unfolded, the thread is too short to scroll to a step far down in it.
+    const body = step.closest('.ui-tcc-group')?.querySelector(':scope > .ui-tcc__body')
+    await Promise.allSettled(body?.getAnimations().map((unfolding) => unfolding.finished) ?? [])
+    const top = step.getBoundingClientRect().top - view.getBoundingClientRect().top
+    view.scrollTo({
+      top: view.scrollTop + top - view.clientHeight / 3,
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    })
+    step.querySelector<HTMLElement>('.ui-tcc__head')?.focus({ preventScroll: true })
+  }
 }
 
 // What an agent's own label for a run names, so the counts after it leave these out.
@@ -176,6 +203,8 @@ const OpenedStep = memo(function OpenedStep({
   projectPath: string
   labels: Partial<ToolCallLabels>
   rail: boolean
+  /** A failed call that a later one made good. */
+  recovered: boolean
   /** Mounted after the run's first open, below the window, so it takes no entrance. */
   late: boolean
 }) {
@@ -311,6 +340,15 @@ export const RunGroup = memo(function RunGroup({
     return { summary, parts, total, known, icons }
   }, [snapshot, grouped])
 
+  const firstFailure =
+    snapshot.items.find((item) => item.facts?.status === 'error' && !item.recovered)?.id ?? null
+  const goToFailure = useCallback(() => {
+    if (firstFailure === null) return
+    revealFindEntry(sessionId, firstFailure)
+    // The reveal renders the step in this press; its place is measured once that is laid out.
+    requestAnimationFrame(() => void showStep(firstFailure))
+  }, [sessionId, firstFailure])
+
   const trail = useMemo(
     () =>
       snapshot.pictures.length > 0 ? (
@@ -334,12 +372,21 @@ export const RunGroup = memo(function RunGroup({
     const own = fold?.own.get(item.id)
     if (own !== undefined) {
       return (
-        <OwnStep key={item.id} status={rest.status}>
+        <OwnStep key={item.id} status={rest.status} recovered={item.recovered}>
           {folded ? null : own}
         </OwnStep>
       )
     }
-    if (folded) return <StepStub key={item.id} {...rest} icon={<Icon icon={glyph} size={14} />} />
+    if (folded) {
+      return (
+        <StepStub
+          key={item.id}
+          {...rest}
+          recovered={item.recovered}
+          icon={<Icon icon={glyph} size={14} />}
+        />
+      )
+    }
     return (
       <OpenedStep
         key={item.id}
@@ -350,6 +397,7 @@ export const RunGroup = memo(function RunGroup({
         projectPath={projectPath}
         labels={labels}
         rail={grouped}
+        recovered={item.recovered}
         late={index >= lateFrom}
       />
     )
@@ -407,6 +455,7 @@ export const RunGroup = memo(function RunGroup({
         duration={computed.summary.running ? undefined : computed.total}
         icons={computed.icons}
         trail={trail}
+        onFailedClick={goToFailure}
         open={groupOpen}
         onOpenChange={open}
       >

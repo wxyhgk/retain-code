@@ -122,6 +122,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.promptSuggestions',
   'general.continueAfterLimit',
   'general.autoResumeAfterUpdate',
+  'general.autoResumeAfterRestart',
   'general.autoSwitchAccountOnLimit',
   'general.autoArchiveFinishedSessions',
   'general.autoArchiveFinishedBotWork',
@@ -529,6 +530,7 @@ export interface PortableRoutineItem {
   scope: PermissionScope
   permissionMode?: Routine['permissionMode']
   allowSubsessions?: boolean
+  quiet?: boolean
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
@@ -1600,6 +1602,7 @@ export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
     ...(routine.allowSubsessions !== undefined
       ? { allowSubsessions: Boolean(routine.allowSubsessions) }
       : {}),
+    ...(routine.quiet !== undefined ? { quiet: Boolean(routine.quiet) } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
     keptRunSessions: routine.keptRunSessions,
     enabled: false,

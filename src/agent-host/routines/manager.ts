@@ -52,6 +52,7 @@ import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
+import { QUIET_INSTRUCTION, splitQuiet } from './quiet'
 import { askingModeForScope } from './scope'
 import {
   LIMITS_FRESH_MS,
@@ -170,6 +171,8 @@ interface LiveRun {
   workingSince: number | null
   timer: ReturnType<typeof setTimeout> | null
   intent: 'timed_out' | 'cancelled' | null
+  /** Its prompt said how to end without a notification. */
+  mayBeQuiet?: boolean
 }
 
 type RunEnd = {
@@ -403,6 +406,10 @@ export class RoutinesManager {
         if (item.allowSubsessions === true) next.allowSubsessions = true
         else delete next.allowSubsessions
       }
+      if (item.quiet !== undefined) {
+        if (item.quiet === true) next.quiet = true
+        else delete next.quiet
+      }
       this.routines.set(item.id, next)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
       this.save()
@@ -429,6 +436,7 @@ export class RoutinesManager {
         ? { permissionMode: item.permissionMode }
         : {}),
       ...(item.allowSubsessions === true ? { allowSubsessions: true } : {}),
+      ...(item.quiet === true ? { quiet: true } : {}),
       timeLimitMinutes: item.timeLimitMinutes,
       keptRunSessions: item.keptRunSessions,
       // 安全红线：跨机新建定时任务强制置为暂停态（enabled: false）
@@ -480,7 +488,14 @@ export class RoutinesManager {
   async create(draft: RoutineDraft): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     this.assertValidSchedule(draft.trigger.schedule, this.now())
-    const { botId, permissionMode, allowSubsessions, readRoots: draftReadRoots, ...rest } = draft
+    const {
+      botId,
+      permissionMode,
+      allowSubsessions,
+      quiet,
+      readRoots: draftReadRoots,
+      ...rest
+    } = draft
     const projectPath =
       draft.projectPath === null ? null : await this.deps.resolveProject(draft.projectPath)
     const readRoots =
@@ -493,6 +508,7 @@ export class RoutinesManager {
       ...(typeof botId === 'string' && botId.length > 0 ? { botId } : {}),
       ...(permissionMode ? { permissionMode } : {}),
       ...(allowSubsessions === true ? { allowSubsessions: true } : {}),
+      ...(quiet === true ? { quiet: true } : {}),
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath,
@@ -560,6 +576,10 @@ export class RoutinesManager {
     if (changes.allowSubsessions !== undefined) {
       if (changes.allowSubsessions) next.allowSubsessions = true
       else delete next.allowSubsessions
+    }
+    if (changes.quiet !== undefined) {
+      if (changes.quiet) next.quiet = true
+      else delete next.quiet
     }
     if (changes.timeLimitMinutes !== undefined) next.timeLimitMinutes = changes.timeLimitMinutes
     if (changes.keptRunSessions !== undefined) next.keptRunSessions = changes.keptRunSessions
@@ -1154,6 +1174,7 @@ export class RoutinesManager {
     let effectiveScope = routine.scope
     let effectivePrompt = routine.prompt
     let effectiveAgent = routine.agentId
+    live.mayBeQuiet = routine.quiet === true
     let botRef: BotSessionRef | null = null
     let botWorktree = false
     let folder: string
@@ -1183,7 +1204,7 @@ export class RoutinesManager {
         agentId: effectiveAgent,
         projectPath: folder,
         options: Object.fromEntries(routine.options.map((option) => [option.id, option.value])),
-        prompt: effectivePrompt,
+        prompt: live.mayBeQuiet ? `${effectivePrompt}\n\n${QUIET_INSTRUCTION}` : effectivePrompt,
         routine: {
           routineId: routine.id,
           runId: live.run.id,
@@ -1317,16 +1338,22 @@ export class RoutinesManager {
       return
     }
     this.stopClock(live)
+    // Only a run that was told of the marker and succeeded: any other end is always told.
+    const said =
+      live.mayBeQuiet && status === 'succeeded'
+        ? splitQuiet(result.output ?? null)
+        : { quiet: false, output: result.output ?? null }
     const run: RoutineRun = {
       ...live.run,
       status,
       endedAt: this.now(),
       stopReason: result.stopReason ?? null,
       error: result.error ?? null,
-      output: cutOutput(result.output ?? null),
+      output: cutOutput(said.output),
       usage: result.usage ?? null,
       changedFiles: result.changedFiles ?? [],
-      seen: false,
+      seen: said.quiet,
+      ...(said.quiet ? { quiet: true } : {}),
     }
     this.dequeue(run.id)
     this.runs.delete(run.id)
@@ -1403,7 +1430,7 @@ export class RoutinesManager {
   }
 
   private notify(run: RoutineRun): void {
-    if (!run.sessionId) return
+    if (!run.sessionId || run.quiet) return
     const name = this.nameOf(run.routineId)
     if (run.status === 'succeeded') {
       this.deps.events.attention(

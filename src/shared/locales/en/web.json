@@ -189,9 +189,15 @@
         "disabled": "This Kettu account is disabled. Contact hello@kettu.sh for help.",
         "device-limit": "This account’s devices are full. Sign one out, then sign in again.",
         "timeout": "The sign-in wasn’t finished. Try again.",
-        "local": "The sign-in didn’t finish. Try again."
+        "local": "The sign-in didn’t finish. Try again.",
+        "password": "The email address or the password is wrong.",
+        "attempts": "Too many wrong passwords. Wait a few minutes, then try again.",
+        "email-taken": "An account with this email address exists already. Sign in instead.",
+        "sign-up-closed": "This server takes no new accounts. Ask whoever runs it.",
+        "sign-up-code": "The sign-up code is wrong. Ask whoever runs the server."
       },
-      "devices": "Manage devices"
+      "devices": "Manage devices",
+      "introPassword": "Use the email address and password your computers are signed in with. They connect by themselves."
     },
     "account": "Signed in as {{email}}",
     "switchAccount": "Use another account",
@@ -201,6 +207,22 @@
       "other_account": "{{name}} belongs to another Kettu account. Sign in with that account to use it.",
       "unreachable": "Kettu can’t reach its relay. Check this device’s connection.",
       "retry": "Try again"
+    },
+    "joining": {
+      "title": "Adding your computers",
+      "body": "Looking for the computers signed in to your account."
+    },
+    "manage": {
+      "title": "Your account",
+      "signedInAs": "Signed in as {{email}}",
+      "open": "Open Kettu",
+      "devices": "Devices",
+      "devicesHint": "Everything signed in to this account.",
+      "devicesFailed": "Kettu couldn’t read the devices. Reload the page to try again.",
+      "current": "This browser",
+      "used": "used {{date}}",
+      "end": "Sign out",
+      "endNamed": "Sign out {{name}}"
     }
   }
 }

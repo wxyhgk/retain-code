@@ -4,6 +4,7 @@
 // file of the host that uses Electron.
 
 import { startHostInspector } from '@shared/log/debug-inspector'
+import { watchLoopStalls } from '@shared/log/loop-stalls'
 import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
@@ -11,6 +12,7 @@ import type { PortChannel } from '@shared/port-channel'
 import { startRemoteHost } from './start'
 
 startHostLog('remote-host')
+watchLoopStalls()
 startHostInspector()
 
 const parentPort = process.parentPort

@@ -71,6 +71,7 @@ export interface NewRoutineFormDraft {
   readRoots: string[]
   permissionMode: WorkflowPermissionMode | null
   allowSubsessions: boolean
+  quiet: boolean
   botId: string | null
   schedule: Schedule
 }

@@ -10,6 +10,7 @@ import { MAX_ZOOM, stepZoom } from '@renderer/features/session/media/zoom'
 import type { DocumentFailure } from './document-failure'
 import type { Picture } from './file-preview'
 import { Lines } from './file-preview'
+import { MarkdownFindBar } from './markdown-find-bar'
 import { holdsEncryptedPackage, isOle2 } from './office-bytes'
 import documentStyles from './word-document.css?inline'
 import './word-viewer.css'
@@ -93,6 +94,8 @@ export default function WordStage({
   const stage = useRef<HTMLDivElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
+  /** What the document is drawn into, inside the host's shadow root. */
+  const content = useRef<HTMLElement>(null)
   const [ready, setReady] = useState(false)
   const sessionId = useLinkSessionId()
   const links = useLinkOpener(sessionId)
@@ -143,6 +146,7 @@ export default function WordStage({
       }
       if (disposed) return
       addFontFallbacks(shadow)
+      content.current = body
 
       // The widest page at a zoom of 1, plus the room the wrapper leaves around it.
       const pages = [...shadow.querySelectorAll<HTMLElement>('section.docx')]
@@ -256,6 +260,7 @@ export default function WordStage({
         shadow.removeEventListener('click', onLink)
         shadow.removeEventListener('auxclick', onLink)
         latest.current.onPicture(path, null)
+        content.current = null
         element.style.zoom = ''
         shadow.replaceChildren()
       }
@@ -271,7 +276,12 @@ export default function WordStage({
   }, [path, url, viewKey])
 
   return (
-    <div ref={stage} className="kp-word absolute inset-0" data-selectable="">
+    <div
+      ref={stage}
+      className="kp-word absolute inset-0"
+      data-selectable=""
+      data-file-find={viewKey}
+    >
       <div ref={scroll} tabIndex={0} role="group" aria-label={name} className="kp-word__scroll">
         <div ref={host} />
       </div>
@@ -280,6 +290,12 @@ export default function WordStage({
           <Lines />
         </div>
       )}
+      <MarkdownFindBar
+        readerKey={viewKey}
+        contentKey={`${url}\0${ready}`}
+        viewportRef={scroll}
+        contentRef={content}
+      />
       {links.dialog}
     </div>
   )

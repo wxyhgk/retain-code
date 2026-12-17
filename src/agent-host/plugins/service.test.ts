@@ -1455,3 +1455,34 @@ describe("a plugin's tools, settings and storage", () => {
     expect(h.plugins.customOrigins(plugin.id)).toEqual([])
   })
 })
+
+describe("the page of a plugin's file editor", () => {
+  const entry = {
+    permissions: ['files.editors'],
+    editors: [
+      { id: 'board', title: 'Board', extensions: ['.board'], entry: './sh.kettu/board.html' },
+    ],
+  }
+  const files = () => packageFiles({ 'sh.kettu/board.html': '<p>Board</p>' }, entry)
+
+  it('is read from the package while the plugin is on', async () => {
+    const h = await host()
+    const { plan, plugin } = await installFolder(h, files())
+    expect(plan.contents.permissions).toEqual(['files.editors'])
+    expect(await h.plugins.editorPage(plugin.id, 'board')).toEqual({ html: '<p>Board</p>' })
+    await expect(h.plugins.editorPage(plugin.id, 'other')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await h.plugins.setEnabled(plugin.id, false)
+    await expect(h.plugins.editorPage(plugin.id, 'board')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+  })
+
+  it('must be in the package', async () => {
+    const h = await host()
+    await expect(installFolder(h, packageFiles({}, entry))).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+  })
+})

@@ -6,12 +6,22 @@ import { isDirectoryReadError, type FileContent, type FolderList } from '@shared
 import type { FileDiff } from '@shared/git'
 import { mediaUrlVersion, sameMediaGrant } from '@shared/media'
 import { buildNfcPathMap } from '@shared/reply-file-link'
+import { mergeLines, type LineMerge } from '@shared/text-merge'
+import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import { collectKnownFolders, insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
+import { lineBreakOf, lineChanges } from '@renderer/features/files/editor-text'
+import {
+  collectKnownFolders,
+  insideAny,
+  isWithin,
+  movedPath,
+  nameOf,
+} from '@renderer/features/files/paths'
 import { parseRootFileTabId, rootFileTabId } from '@renderer/features/files/multi-root'
 import {
   invalidateAllMedia,
@@ -104,6 +114,8 @@ export interface OpenFile {
   agent?: { sessionId: string; agentId: AgentId }
   /** The line to show and mark, from a reference such as `src/x.ts:12`. */
   line: number | null
+  /** The last line of a reference such as `docs/x.md:12-20`. */
+  endLine?: number | null
   /** Counts requests to show `line`, so the editor jumps once per request, not on every visit. */
   jump: number
   content: FileContent | null
@@ -114,6 +126,8 @@ export interface OpenFile {
   dirty: boolean
   /** The file on disk is not the one the edits started from, and the user has not chosen yet. */
   changedOnDisk: boolean
+  /** With `changedOnDisk`, the places both changed; null when the two cannot be merged. */
+  clashes: number | null
   /** The version on disk while edits are unsaved, when it differs from theirs. */
   diskVersion: string | null
   /** The version on disk the user chose to overwrite with their edits. */
@@ -254,6 +268,8 @@ export interface Buffer {
   scroll: ReturnType<EditorView['scrollSnapshot']> | null
   /** The last jump request the editor acted on. */
   jumped: number
+  /** The editor showing it now, which changes from elsewhere go through. */
+  view?: EditorView | null
 }
 
 const buffers = new Map<string, Buffer>()
@@ -668,6 +684,7 @@ function fresh(path: string, line: number | null, content: FileContent | null): 
     missing: false,
     dirty: false,
     changedOnDisk: false,
+    clashes: null,
     diskVersion: null,
     kept: null,
     saving: false,
@@ -798,7 +815,8 @@ export function closeFileTabs(panel: string, projectPath: string, paths: readonl
 }
 
 /**
- * Opens a file inside the panel's unified Files workspace, scrolled to `line` if given: its
+ * Opens a file inside the panel's unified Files workspace, scrolled to `line` if given, the first
+ * of those to `options.endLine`: its
  * existing tab, the Files preview slot for a `preview` open, or a new tab. When `options.root`
  * names another folder of a multi-folder project, the tab stays in this panel while reads/writes
  * target `root`.
@@ -807,7 +825,11 @@ export function openFile(
   projectPath: string,
   path: string,
   line: number | null = null,
-  options: OpenDocOptions & { agent?: OpenFile['agent']; root?: string } = {},
+  options: OpenDocOptions & {
+    agent?: OpenFile['agent']
+    root?: string
+    endLine?: number | null
+  } = {},
 ): void {
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
@@ -817,7 +839,7 @@ export function openFile(
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   notePanel(panel, projectPath)
-  const { agent, root, ...place } = options
+  const { agent, root, endLine = null, ...place } = options
   const externalRoot = root && root !== projectPath ? root : undefined
   const id = externalRoot ? rootFileTabId(projectPath, externalRoot, path) : path
   const replaced = openFileTab(
@@ -832,12 +854,17 @@ export function openFile(
   )
   if (replaced) release(panel, projectPath, replaced)
   if (findFile(projectPath, id)) {
-    update(projectPath, id, (file) => ({ line, jump: line === null ? file.jump : file.jump + 1 }))
+    update(projectPath, id, (file) => ({
+      line,
+      endLine,
+      jump: line === null ? file.jump : file.jump + 1,
+    }))
   } else {
     setFiles(projectPath, [
       ...filesOf(projectPath),
       {
         ...fresh(id, line, null),
+        endLine,
         ...(externalRoot && { root: externalRoot, relativePath: path }),
         ...(agent && { agent }),
       },
@@ -1028,6 +1055,11 @@ export function showMarkdownRendered(projectPath: string, path: string): void {
   update(projectPath, path, { line: null })
 }
 
+/** Forgets the line a reference asked for, which a file's own editor has no place for. */
+export function forgetLine(projectPath: string, path: string): void {
+  update(projectPath, path, { line: null })
+}
+
 /** A media URL without its token: the file's name and the time it was granted at. */
 export const mediaVersion = (url: string): string => mediaUrlVersion(url)
 
@@ -1040,12 +1072,61 @@ export const isSvgFile = (path: string) => /\.svg$/i.test(path)
 
 const readsSource = (path: string) => isSvgFile(path) && useFilesStore.getState().svgSource
 
+/** How the text on disk merges with a file's unsaved edits; null when the two cannot be. */
+function mergeWithDisk(buffer: Buffer, content: FileContent): LineMerge | null {
+  if (content.kind !== 'text' || !content.editable) return null
+  const { state } = buffer
+  if (/[\r\n]/.test(content.text) && lineBreakOf(content.text) !== state.lineBreak) return null
+  return mergeLines(buffer.base.toJSON(), state.doc.toJSON(), state.toText(content.text).toJSON())
+}
+
+/** Makes a merge the file's unsaved edits, in one step to undo, on the file as it is on disk now. */
+function takeMerge(
+  projectPath: string,
+  path: string,
+  content: Extract<FileContent, { kind: 'text' }>,
+  buffer: Buffer,
+  merge: LineMerge,
+): void {
+  const { state } = buffer
+  const changes = lineChanges(state.doc.toJSON(), merge.lines).map((change) => ({
+    ...change,
+    insert: state.toText(change.insert.join(state.lineBreak)),
+  }))
+  buffer.base = state.toText(content.text)
+  buffer.version = content.version
+  if (changes.length > 0) {
+    const edit = { changes, userEvent: 'merge' }
+    if (buffer.view) buffer.view.dispatch(edit)
+    else buffer.state = state.update(edit).state
+  }
+  update(projectPath, path, {
+    content,
+    error: null,
+    dirty: !buffer.state.doc.eq(buffer.base),
+    changedOnDisk: false,
+    clashes: null,
+    diskVersion: null,
+    kept: null,
+    saveError: null,
+  })
+  if (merge.taken > 0) {
+    const name = nameOf(findFile(projectPath, path)?.relativePath ?? path)
+    toast(i18n.t('files:preview.merged', { count: merge.taken, name }))
+  }
+}
+
 /**
  * Reads an open file again, keeping what is shown until the new text arrives. Unsaved edits are
- * never replaced: a different file on disk only says so. An unchanged media file keeps its URL,
- * so a clip goes on playing, unless `renew` asks for the fresh grant.
+ * never replaced: what changed on disk elsewhere in the file joins them, and where both changed
+ * one place it only says so, unless `keepMine` takes the edits there. An unchanged media file
+ * keeps its URL, so a clip goes on playing, unless `renew` asks for the fresh grant.
  */
-async function readOpenFile(projectPath: string, path: string, renew = false): Promise<void> {
+async function readOpenFile(
+  projectPath: string,
+  path: string,
+  { renew = false, keepMine = false }: { renew?: boolean; keepMine?: boolean } = {},
+): Promise<void> {
   const file = findFile(projectPath, path)
   if (!file) return
   const key = bufferKey(projectPath, path)
@@ -1066,6 +1147,20 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
     if (!isCurrentFileReadGen(projectPath, path, gen)) return
     const shouldRenew = renew || pendingMediaRenew.has(key)
     pendingMediaRenew.delete(key)
+    const before = findFile(projectPath, path)
+    const edited = getBuffer(projectPath, path)
+    const merge =
+      before?.dirty &&
+      !before.saving &&
+      edited &&
+      content.kind === 'text' &&
+      content.version !== edited.version &&
+      content.version !== before.kept
+        ? mergeWithDisk(edited, content)
+        : null
+    if (merge && edited && content.kind === 'text' && (keepMine || merge.clashes === 0)) {
+      return takeMerge(projectPath, path, content, edited, merge)
+    }
     update(projectPath, path, (now) => {
       // The choice of an SVG's picture or source changed meanwhile, and its own read follows.
       if (!now.agent && readsSource(targetPath) !== asText) return {}
@@ -1079,7 +1174,8 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
       const shown = now.content?.kind === 'media' ? { content, error: null } : { error: null }
       const version = content.kind === 'text' ? content.version : null
       if (version === buffer.version || (version !== null && version === now.kept)) return shown
-      return { ...shown, changedOnDisk: true, diskVersion: version, error: null }
+      const clashes = merge?.clashes ?? null
+      return { ...shown, changedOnDisk: true, clashes, diskVersion: version, error: null }
     })
   } catch (error) {
     if (!isCurrentFileReadGen(projectPath, path, gen)) return
@@ -1117,7 +1213,7 @@ export function showSvgSource(source: boolean): void {
 
 /** Reads an open media file again for a fresh grant, since main may have dropped its own. */
 export function renewOpenFile(projectPath: string, path: string): void {
-  void readOpenFile(projectPath, path, true)
+  void readOpenFile(projectPath, path, { renew: true })
 }
 
 function saveOnce(projectPath: string, path: string): Promise<boolean> {
@@ -1130,6 +1226,7 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
   if (!buffer) return Promise.resolve(false)
   const targetProject = file.root ?? projectPath
   const targetPath = file.relativePath ?? path
+  const { version } = buffer
   const doc = buffer.state.doc
   const text = buffer.state.sliceDoc()
   update(projectPath, path, { saving: true, saveError: null })
@@ -1140,7 +1237,7 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
         projectPath: targetProject,
         path: targetPath,
         text,
-        version: file.kept ?? buffer.version,
+        version: file.kept ?? version,
       })
       invalidateMediaForProject(targetProject)
       invalidateFilePreviewCache({ projectPath: targetProject })
@@ -1156,6 +1253,7 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
         // Typing during the save left more to save.
         dirty: !buffer.state.doc.eq(doc),
         changedOnDisk: false,
+        clashes: null,
         diskVersion: null,
         kept: null,
         ...(!picture && {
@@ -1176,6 +1274,8 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
         if (errorCode(error) === 'conflict') {
           update(projectPath, path, { saving: false })
           await readOpenFile(projectPath, path)
+          // Merged with what is on disk now, the edits can be saved again.
+          if (buffer.version !== version) return true
           // The file may have changed back meanwhile; the bar shows only when it still differs.
           update(projectPath, path, (now) =>
             now.changedOnDisk ? {} : { saveError: errorMessage(error) },
@@ -1258,7 +1358,14 @@ export function discardEdits(projectPath: string, path: string): void {
 /** Keeps the edits over the change on disk: the next save overwrites that version. */
 export function keepEdits(projectPath: string, path: string): void {
   const file = findFile(projectPath, path)
-  if (file) update(projectPath, path, { changedOnDisk: false, kept: file.diskVersion })
+  if (file) {
+    update(projectPath, path, { changedOnDisk: false, clashes: null, kept: file.diskVersion })
+  }
+}
+
+/** Takes what changed on disk into the edits, which stay as they are where both changed. */
+export function mergeEdits(projectPath: string, path: string): void {
+  void readOpenFile(projectPath, path, { keepMine: true })
 }
 
 /** The files with unsaved edits, for asking before the app quits. */

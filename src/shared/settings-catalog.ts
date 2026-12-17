@@ -54,7 +54,7 @@ import {
   resolveShortcut,
   type CustomizableShortcutId,
 } from './shortcuts'
-import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './started-sessions'
+import { STARTED_LIMIT_RANGES, type StartedLimitKey } from './started-sessions'
 import type { AgentId, HarnessId } from './thread'
 import { WORKING_STEP_LIMITS } from './workflow'
 
@@ -501,8 +501,8 @@ function startedLimit(
   return {
     access: 'change',
     kind: 'number',
-    min: STARTED_LIMIT_MIN,
-    max: STARTED_LIMIT_MAX,
+    min: STARTED_LIMIT_RANGES[key].min,
+    max: STARTED_LIMIT_RANGES[key].max,
     nullable: true,
     get: (file) => file.startedSessions[key],
     patch: (value) => ({ startedSessions: { [key]: value === null ? null : Number(value) } }),
@@ -613,6 +613,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'autoResumeAfterUpdate', (file) => file.general.autoResumeAfterUpdate),
   },
+  'general.auto-resume-after-restart': {
+    section: 'general',
+    row: 'auto-resume-after-restart',
+    group: 'general.groups.startup',
+    name: 'general.autoResumeAfterRestart.name',
+    description: 'general.autoResumeAfterRestart.description',
+    keywords: 'general.autoResumeAfterRestart.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'autoResumeAfterRestart', (file) => file.general.autoResumeAfterRestart),
+  },
   'general.confirm-quit': {
     section: 'general',
     row: 'confirm-quit',
@@ -679,6 +690,17 @@ const ENTRIES = {
     access: 'ask',
     warning: 'agentSettings.warning.passwords',
     ...flag('general', 'agentPasswords', (file) => file.general.agentPasswords),
+  },
+  'general.block-agent-push': {
+    section: 'agents',
+    row: 'block-agent-push',
+    group: 'agents.groups.sessions',
+    name: 'general.blockAgentPush.name',
+    description: 'general.blockAgentPush.description',
+    keywords: 'general.blockAgentPush.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'blockAgentPush', (file) => file.general.blockAgentPush),
   },
   'general.light-model': {
     section: 'agents',
@@ -2642,6 +2664,27 @@ const ENTRIES = {
     keywords: 'agents.started.keywords',
     part: 'host',
     ...startedLimit('unarchived'),
+  },
+  'agents.started-tokens': {
+    section: 'agents',
+    row: 'started-tokens',
+    group: 'agents.started.group',
+    name: 'agents.started.tokens.name',
+    description: 'agents.started.tokens.description',
+    keywords: 'agents.started.keywords',
+    part: 'host',
+    ...startedLimit('tokens'),
+  },
+  'agents.started-refuse-repeats': {
+    section: 'agents',
+    row: 'started-refuse-repeats',
+    group: 'agents.started.group',
+    name: 'agents.started.refuseRepeats.name',
+    description: 'agents.started.refuseRepeats.description',
+    keywords: 'agents.started.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('startedSessions', 'refuseRepeats', (file) => file.startedSessions.refuseRepeats),
   },
   'agents.workflow-auto': {
     section: 'workflows',

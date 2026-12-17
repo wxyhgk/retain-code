@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   Alert02Icon,
@@ -40,6 +40,7 @@ import { dayTime } from '@renderer/features/routines/model'
 import { PANEL } from './helpers'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
+import { foldMessages, useFoldLevel } from '@renderer/stores/reply-folds'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -50,6 +51,7 @@ import { ReplyContext } from '../markdown/live'
 import { CarriedImage } from '../media/carried-image'
 import { CarriedMedia } from '../media/carried-media'
 import { EntryIdContext, SessionIdContext } from '../media/grants'
+import { foldReply } from '../reply-fold'
 import { TurnDots } from '../turn-dots'
 import { replicaWritingId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -69,6 +71,7 @@ import { ChannelSource } from './channel-source'
 import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
+import { NoConclusion } from './no-conclusion'
 import { SentCommandNote } from './sent-command'
 import { HandoffResultCard } from './handoff-cards'
 import {
@@ -262,6 +265,16 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   // dots, for the label to fade out when it is done.
   const [wrote, setWrote] = useState(writing)
   if (writing && !wrote) setWrote(true)
+  const level = useFoldLevel(sessionId, entryId)
+  const folded = useMemo(
+    () => (entry && !entry.streaming && level !== 'full' ? foldReply(entry.markdown, level) : null),
+    [entry, level],
+  )
+  // A match the find bar goes to may be in what the fold leaves out.
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
+  useEffect(() => {
+    if (revealNonce > 0) foldMessages(sessionId, [entryId], 'full')
+  }, [sessionId, entryId, revealNonce])
   if (!entry) return null
   // Legacy threads recorded before host-side interception kept agy's inline warnings as agent text.
   // Skip while streaming so growing cons-strings are not flattened on every chunk.
@@ -303,9 +316,9 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
           <EntryIdContext value={entryId}>
             <ReplyContext value={sessionId}>
               <Markdown
-                markdown={entry.markdown}
+                markdown={folded ?? entry.markdown}
                 streaming={entry.streaming}
-                textLineage={entryTextLineage(entry)}
+                textLineage={folded === null ? entryTextLineage(entry) : undefined}
               />
             </ReplyContext>
           </EntryIdContext>
@@ -611,11 +624,15 @@ export const TurnEndEntry = memo(function TurnEndEntry({ sessionId, entryId }: E
     )
   }
   const text = turnEndTagText(entry.stopReason, entry.durationMs)
-  if (text === null) return null
   return (
-    <Marker className={cn('text-xs tabular', animation)}>
-      <MarkerContent>{text}</MarkerContent>
-    </Marker>
+    <>
+      <NoConclusion sessionId={sessionId} endId={entryId} />
+      {text !== null && (
+        <Marker className={cn('text-xs tabular', animation)}>
+          <MarkerContent>{text}</MarkerContent>
+        </Marker>
+      )}
+    </>
   )
 })
 

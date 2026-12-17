@@ -1,6 +1,8 @@
 // A passage of an agent message as offsets in the message's text, which find it again after the
 // message renders anew, as after switching sessions or a restart.
 
+import { passageMarkdown } from './selection-copy'
+
 /** The range's start and end as offsets in the text of `message`, which contains it. */
 export function passageOffsets(message: HTMLElement, range: Range): { start: number; end: number } {
   const before = document.createRange()
@@ -32,15 +34,24 @@ export function passageRange(message: HTMLElement, start: number, end: number): 
 }
 
 const bare = (text: string): string => text.replace(/\s+/g, '')
+const withoutImages = (markdown: string): string =>
+  bare(markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, ''))
 
 /**
- * The passage's range in `message`, when the text there is still the passage; a selection's text
- * spaces its blocks differently from the range's, so only what is not white space is compared.
+ * The passage's range in `message`, when the text there is still the passage, as the Markdown it
+ * was taken as or, for one of an older draft, as the page's text. The two space their blocks
+ * differently from the range's text, so only what is not white space is compared. An image right
+ * before the words belongs to the range found again, though the selection began after it.
  */
 export function findPassage(
   message: HTMLElement,
   passage: { passage: string; start: number; end: number },
 ): Range | null {
   const range = passageRange(message, passage.start, passage.end)
-  return range && bare(range.toString()) === bare(passage.passage) ? range : null
+  if (!range) return null
+  const wanted = bare(passage.passage)
+  const same =
+    bare(range.toString()) === wanted ||
+    withoutImages(passageMarkdown(range)) === withoutImages(passage.passage)
+  return same ? range : null
 }

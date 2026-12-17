@@ -55,6 +55,7 @@ import { isAccessKey, ownRelayProblem } from '@shared/remote/own-relay'
 import {
   MAX_ENABLED_OWN_RELAYS,
   WEB_FEATURE,
+  decodeRelayBytes,
   hostProfile,
   importRelayKey,
   isOwnRelayId,
@@ -570,6 +571,12 @@ export function startRemoteHost(
   let discoverable = false
   // The Kettu account this computer is signed in to, as a host and as a device alike.
   let account: string | null = null
+  // That account's pairing key, with which its computers add each other without asking.
+  let accountKey: Uint8Array | null = null
+  const readAccountKey = (value: unknown): Uint8Array | null => {
+    const key = account !== null && typeof value === 'string' ? decodeRelayBytes(value) : null
+    return key?.length === 32 ? key : null
+  }
   // 仅 daemon 主机在 init 中传入的静态系统与用户元数据。
   let daemonInfo: DaemonClientMeta | null = null
   const adminCalls = new Map<number, (answer: AdminAnswer) => void>()
@@ -1120,6 +1127,7 @@ export function startRemoteHost(
         notifications?.deviceJoined(device)
       },
       account: () => account,
+      accountKey: () => accountKey,
       clientId: hostClientId,
       regions: {
         offered: () => (anyCloudEnabled() ? (regions?.offered ?? false) : false),
@@ -1575,6 +1583,7 @@ export function startRemoteHost(
       ...(device.browser !== undefined ? { browser: device.browser } : {}),
       name: () => hostName,
       account: () => account,
+      accountKey: () => accountKey,
       ownKey,
       openMainPort: deps.openMainPort,
       dispatchToMain: (hostId, message, toMain) => windowEvents.dispatch(hostId, message, toMain),
@@ -1684,6 +1693,7 @@ export function startRemoteHost(
     windowEvents.setEnabled(message.directWindowEvents === true)
     discoverable = message.discoverable === true
     account = isAccountId(message.account) ? message.account : null
+    accountKey = readAccountKey(message.accountKey)
     if (
       message.daemonInfo &&
       typeof message.daemonInfo.os === 'string' &&
@@ -2033,8 +2043,13 @@ export function startRemoteHost(
       }
       case 'remote-host:account': {
         const next = isAccountId(message.account) ? message.account : null
-        if (next === account) break
+        const same = next === account
         account = next
+        accountKey = readAccountKey(message.accountKey)
+        if (same) {
+          withRunning(() => void client?.pairAccount())
+          break
+        }
         relayGroupsFromMain = null
         withServing(({ server: s }) => s.accountChanged())
         withRunning(() => client?.accountChanged())

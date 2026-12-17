@@ -6,7 +6,13 @@ import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
-import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '@shared/thread'
+import {
+  requestRetry,
+  type ConfigOption,
+  type PermissionOption,
+  type SideChatStep,
+  type TokenTotals,
+} from '@shared/thread'
 import {
   programFailure,
   runProgram,
@@ -884,6 +890,8 @@ export class CodexConnection implements AgentConnection {
   private readonly closeTransport: () => void
   private readonly threads = new Map<string, ThreadRecord>()
   private readonly targets = new Map<string, SessionTarget>()
+  /** The threads whose session shows a request Codex sends again. */
+  private readonly retrying = new Set<string>()
   private readonly pending = new Map<string, { at: number; items: PendingItem[] }>()
   private readonly unregistered = new Set<string>()
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
@@ -2581,6 +2589,7 @@ export class CodexConnection implements AgentConnection {
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
     if (target && this.targets.get(sessionId) !== target) return
     this.targets.delete(sessionId)
+    this.retrying.delete(sessionId)
     if (options?.unload) return
     this.pending.delete(sessionId)
     const record = this.threads.get(sessionId)
@@ -2920,6 +2929,12 @@ export class CodexConnection implements AgentConnection {
       if (!QUIET.has(method)) this.hooks.ignored(null, `notification ${method}`)
       return
     }
+    if (
+      this.retrying.has(threadId) &&
+      (method.startsWith('item/') || method === 'turn/completed')
+    ) {
+      this.setRetry(threadId, null)
+    }
     switch (method) {
       case 'turn/started':
         this.turnStarted(threadId, p.turn as Turn)
@@ -3190,9 +3205,28 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /** Shows a thread's retry, or ends it with null; a thread no session shows keeps none. */
+  private setRetry(threadId: string, count: { attempt?: number; max?: number } | null): void {
+    const target = this.targets.get(threadId)
+    if (!target) return
+    if (count) this.retrying.add(threadId)
+    else this.retrying.delete(threadId)
+    const retry = count && requestRetry(target.context().now, count)
+    target.apply({ patches: [{ op: 'session.update', changes: { retry } }], effects: [] })
+  }
+
   private turnError(params: Record<string, unknown>): void {
-    if (params.willRetry === true) return
     const threadId = typeof params.threadId === 'string' ? params.threadId : null
+    if (params.willRetry === true) {
+      const turnId = typeof params.turnId === 'string' ? params.turnId : ''
+      if (!threadId || this.threads.get(threadId)?.abandonedTurnIds.has(turnId)) return
+      // Codex gives the count only in its message, as "Reconnecting... 2/5".
+      const message = (params.error as Partial<TurnError> | null | undefined)?.message
+      const count =
+        typeof message === 'string' ? /^Reconnecting\.{3} (\d+)\/(\d+)$/.exec(message.trim()) : null
+      this.setRetry(threadId, count ? { attempt: +count[1]!, max: +count[2]! } : {})
+      return
+    }
     const running = threadId ? this.threads.get(threadId)?.running : null
     if (running && (!params.turnId || params.turnId === running.id)) {
       running.error = params.error as TurnError

@@ -10,6 +10,7 @@ import {
   type HostParams,
   type HostResult,
   type SessionViewer,
+  type ShownElsewhere,
 } from '@shared/agent-host'
 import {
   downgradeEntriesDiffs,
@@ -20,6 +21,7 @@ import { hostRequestLimit } from '@shared/host-request-limits'
 import { PatchPacer } from '@shared/patch-pacer'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortError } from '@shared/port-rpc'
+import { noteRequest } from '@shared/log/loop-stalls'
 import { withOperation, writeLog } from '@shared/log/process-log'
 import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
@@ -127,6 +129,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerSshRollout',
   'ssh.revokeLease',
   'ssh.stopForward',
+  'timers.cancel',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */
@@ -306,6 +309,8 @@ export class PortHub {
   private readonly loads = new Map<string, DeviceLoad>()
   /** The ports that take only some events, by port: the menu bar panel's takes its few. */
   private readonly takes = new Map<string, ReadonlySet<string>>()
+  /** What each port was last told the other clients show, as JSON. */
+  private readonly toldElsewhere = new Map<string, string>()
   private counter = 0
 
   constructor(private readonly deps: PortHubDeps) {}
@@ -348,6 +353,7 @@ export class PortHub {
       this.pacers.get(portId)?.dispose()
       this.pacers.delete(portId)
       this.takes.delete(portId)
+      this.toldElsewhere.delete(portId)
       this.forgetLoad(portId)
       this.deps.closed(portId)
     })
@@ -391,10 +397,11 @@ export class PortHub {
     return found
   }
 
-  broadcast(event: HostEvent): void {
+  /** Sends the event to every port, or every one but `except`. */
+  broadcast(event: HostEvent, except?: string): void {
     const cache: OutboundEventCache = {}
     for (const [portId, channel] of this.ports) {
-      if (!this.takesEvent(portId, event)) continue
+      if (portId === except || !this.takesEvent(portId, event)) continue
       const sent = adaptOutboundEvent(
         event,
         this.readsImageRefs(portId),
@@ -468,6 +475,45 @@ export class PortHub {
     ]
   }
 
+  /** What the clients other than the one `to` serves have in front; `shown` is by port. */
+  elsewhere(shown: ReadonlyMap<string, ReadonlySet<string>>, to: string): ShownElsewhere[] {
+    const own = this.devices.get(to)?.id ?? null
+    const host = new Set<string>()
+    const devices = new Map<string, { name: string; sessionIds: Set<string> }>()
+    for (const [portId, sessionIds] of shown) {
+      const device = this.devices.get(portId)
+      let into = host
+      if (device) {
+        if (device.id === own) continue
+        const entry = devices.get(device.id) ?? { name: device.name, sessionIds: new Set() }
+        devices.set(device.id, entry)
+        into = entry.sessionIds
+      } else if (own === null) continue
+      for (const id of sessionIds) into.add(id)
+    }
+    const named = [...devices].sort(
+      ([aId, a], [bId, b]) => a.name.localeCompare(b.name) || aId.localeCompare(bId),
+    )
+    return [
+      ...(host.size > 0 ? [{ viewer: { kind: 'host' as const }, sessionIds: [...host] }] : []),
+      ...named.map(([id, { name, sessionIds }]) => ({
+        viewer: { kind: 'device' as const, id, name },
+        sessionIds: [...sessionIds],
+      })),
+    ]
+  }
+
+  /** Tells each port what the other clients have in front, where that changed for it. */
+  tellElsewhere(shown: ReadonlyMap<string, ReadonlySet<string>>): void {
+    for (const portId of this.ports.keys()) {
+      const elsewhere = this.elsewhere(shown, portId)
+      const key = JSON.stringify(elsewhere)
+      if (key === (this.toldElsewhere.get(portId) ?? '[]')) continue
+      this.toldElsewhere.set(portId, key)
+      this.send([portId], { type: 'sessions.elsewhere', elsewhere })
+    }
+  }
+
   closeAll(): void {
     for (const [portId, channel] of [...this.ports]) {
       this.ports.delete(portId)
@@ -476,6 +522,7 @@ export class PortHub {
       this.pacers.get(portId)?.dispose()
       this.pacers.delete(portId)
       this.takes.delete(portId)
+      this.toldElsewhere.delete(portId)
       this.forgetLoad(portId)
       channel.close()
       this.deps.closed(portId)
@@ -565,9 +612,18 @@ export class PortHub {
     let ran = arrived
     const run = (): Promise<Outcome> => {
       ran = performance.now()
+      const ended = noteRequest(method)
+      // Ended within these handlers: another step of the chain would hold a snapshot back while the
+      // patches after it go out.
       return withOperation(op, () => this.dispatch(method as HostMethod, message.params, ctx)).then(
-        (result): Outcome => ({ ok: true, result }),
-        (error: unknown): Outcome => ({ ok: false, error }),
+        (result): Outcome => {
+          ended()
+          return { ok: true, result }
+        },
+        (error: unknown): Outcome => {
+          ended()
+          return { ok: false, error }
+        },
       )
     }
     const load = this.loads.get(portId)

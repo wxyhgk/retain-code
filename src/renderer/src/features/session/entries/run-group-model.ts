@@ -4,6 +4,7 @@ import {
   toolContentItems,
   type AnyToolContent,
   type ThreadEntry,
+  type ToolEntry,
 } from '@shared/thread'
 import { thoughtTitle, toolStep, type RunStep } from './helpers'
 import { splitStepPictures, type RowPicture } from './row-pictures'
@@ -18,6 +19,8 @@ export interface RunItemSnapshot {
   kind: ThreadEntry['kind']
   facts: StepFacts | null
   step: RunStep | null
+  /** A failed call that a later one in the run made good; see {@link recoveredCalls}. */
+  recovered: boolean
 }
 
 /**
@@ -116,6 +119,7 @@ export function sameRunSnapshot(a: RunSnapshot, b: RunSnapshot): boolean {
     if (
       ia.id !== ib.id ||
       ia.kind !== ib.kind ||
+      ia.recovered !== ib.recovered ||
       !sameStepFacts(ia.facts, ib.facts) ||
       !sameRunStep(ia.step, ib.step)
     ) {
@@ -123,6 +127,52 @@ export function sameRunSnapshot(a: RunSnapshot, b: RunSnapshot): boolean {
     }
   }
   return true
+}
+
+/**
+ * What a call did and on what, the same for a call made again, or null when its parts do not say.
+ * A file's calls are told apart by the file alone, since a second try at an edit sends other text.
+ */
+function attemptOf(entry: ToolEntry): string | null {
+  switch (entry.toolKind) {
+    case 'read':
+    case 'edit':
+    case 'delete':
+    case 'move': {
+      const paths = [
+        ...entry.locations.map((location) => location.path),
+        ...toolContentItems(entry).flatMap((item) => (isDiffContentItem(item) ? [item.path] : [])),
+      ]
+      if (paths.length === 0) return null
+      return JSON.stringify([entry.toolKind, ...[...new Set(paths)].sort()])
+    }
+    default: {
+      const input = entry.rawInput?.trim()
+      // The host cuts a very long input, and two that differ after the cut would read the same.
+      if (!input || input.endsWith('\u2026')) return null
+      return JSON.stringify([entry.toolKind, entry.title, input])
+    }
+  }
+}
+
+/**
+ * The failed calls of a run that the agent recovered from: a later call did the same thing, to
+ * the same files or with the same input, and finished. Anything less certain stays a failure.
+ */
+export function recoveredCalls(entries: readonly ThreadEntry[]): ReadonlySet<string> {
+  const recovered = new Set<string>()
+  if (!entries.some((entry) => entry.kind === 'tool' && entry.status === 'failed')) return recovered
+  const finished = new Set<string>()
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!
+    if (entry.kind !== 'tool') continue
+    if (entry.status !== 'completed' && entry.status !== 'failed') continue
+    const attempt = attemptOf(entry)
+    if (attempt === null) continue
+    if (entry.status === 'completed') finished.add(attempt)
+    else if (finished.has(attempt)) recovered.add(entry.id)
+  }
+  return recovered
 }
 
 export function buildRunSnapshot(
@@ -135,6 +185,7 @@ export function buildRunSnapshot(
   for (const entry of entries) {
     if (entry !== undefined) shown.push(entry)
   }
+  const recovered = recoveredCalls(shown)
   const items: RunItemSnapshot[] = []
   let running = false
   for (const entry of shown) {
@@ -149,7 +200,13 @@ export function buildRunSnapshot(
     } else if (entry.kind === 'memory' && isMemoryStep(entry)) {
       step = { kind: 'memory' }
     }
-    items.push({ id: entry.id, kind: entry.kind, facts, step })
+    items.push({
+      id: entry.id,
+      kind: entry.kind,
+      facts,
+      step,
+      recovered: recovered.has(entry.id),
+    })
   }
 
   const { pictures, generated } = splitStepPictures(shown, projectPath)

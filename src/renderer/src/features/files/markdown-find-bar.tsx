@@ -1,21 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
-import {
-  ArrowDown01Icon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-  Search01Icon,
-} from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { useReducedMotionConfig } from 'motion/react'
-import { useTranslation } from 'react-i18next'
 import {
   clampMarkdownMatchIndex,
   extractSingleLinePrefill,
   stepMarkdownMatch,
 } from '@shared/markdown-find'
 import { onAppEvent } from '@renderer/app/events'
-import { IconAction } from '@renderer/components/copy-action'
-import { isMac } from '@renderer/lib/platform'
+import { FindBar } from './find-bar'
+import { NO_MATCHES, type FindSummary } from './find-summary'
 import {
   buildDomMarkdownFindIndex,
   buildDomMarkdownFindMatches,
@@ -31,18 +23,20 @@ const BOTTOM_EDGE = 36
 /** Debounce delay (ms) for DOM mutations (e.g. async Shiki syntax highlighting) while open. */
 const MUTATION_REFRESH_MS = 120
 
-interface FindSummary {
-  total: number
-  capped: boolean
-  activeIndex: number
+/** The selection in the tree `root` is in; the document's own stops at a shadow root. */
+function selectionIn(root: Node | null): Selection | null {
+  const tree = root?.getRootNode()
+  if (tree instanceof ShadowRoot && 'getSelection' in tree) {
+    return (tree as ShadowRoot & { getSelection(): Selection | null }).getSelection()
+  }
+  return window.getSelection()
 }
 
-const EMPTY_SUMMARY: FindSummary = { total: 0, capped: false, activeIndex: -1 }
-
 /**
- * Lightweight floating find bar anchored at the top-right of `MarkdownReader`.
- * Opened solely via `Mod+F`, reusing `@shared/search-fold` and dedicated CSS Custom Highlight
- * registry names (`file-find-match` / `file-find-current`) with cached text indexing.
+ * Finding in a preview whose text is in the page: the Markdown reader's, or a Word document's in
+ * its shadow root. Opened solely via `Mod+F`, reusing `@shared/search-fold` and dedicated CSS
+ * Custom Highlight registry names (`file-find-match` / `file-find-current`) with cached text
+ * indexing.
  */
 export function MarkdownFindBar({
   readerKey,
@@ -55,11 +49,10 @@ export function MarkdownFindBar({
   viewportRef: RefObject<HTMLDivElement | null>
   contentRef: RefObject<HTMLElement | null>
 }) {
-  const { t } = useTranslation('files')
   const reduce = useReducedMotionConfig()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [summary, setSummary] = useState<FindSummary>(EMPTY_SUMMARY)
+  const [summary, setSummary] = useState<FindSummary>(NO_MATCHES)
   const inputRef = useRef<HTMLInputElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const ownerRef = useRef({})
@@ -84,10 +77,16 @@ export function MarkdownFindBar({
       const rect = range.getBoundingClientRect()
       if (rect.width === 0 && rect.height === 0) return
       const box = viewport.getBoundingClientRect()
-      if (rect.top >= box.top + TOP_EDGE && rect.bottom <= box.bottom - BOTTOM_EDGE) return
-      const targetTop = Math.max(0, viewport.scrollTop + rect.top - box.top - box.height / 3)
+      const shownDown = rect.top >= box.top + TOP_EDGE && rect.bottom <= box.bottom - BOTTOM_EDGE
+      // Only a Word page zoomed past the pane is wider than it.
+      const shownAcross = rect.left >= box.left && rect.right <= box.right
+      if (shownDown && shownAcross) return
+      const middle = (rect.left + rect.right) / 2 - box.left - box.width / 2
       viewport.scrollTo({
-        top: targetTop,
+        top: shownDown
+          ? viewport.scrollTop
+          : Math.max(0, viewport.scrollTop + rect.top - box.top - box.height / 3),
+        left: shownAcross ? viewport.scrollLeft : viewport.scrollLeft + middle,
         behavior: reduce || behavior === 'instant' ? 'instant' : 'smooth',
       })
     },
@@ -104,7 +103,7 @@ export function MarkdownFindBar({
         rangesRef.current = []
         activeIndexRef.current = -1
         clearFileFindMarks(ownerRef.current)
-        setSummary(EMPTY_SUMMARY)
+        setSummary(NO_MATCHES)
         return
       }
       if (options.rebuildIndex || !indexRef.current) {
@@ -118,7 +117,7 @@ export function MarkdownFindBar({
           : -1
         : clampMarkdownMatchIndex(activeIndexRef.current, result.ranges.length)
       activeIndexRef.current = nextIndex
-      setSummary({ total: result.ranges.length, capped: result.capped, activeIndex: nextIndex })
+      setSummary({ total: result.ranges.length, activeIndex: nextIndex, more: result.capped })
       setFileFindMarks(ownerRef.current, result.ranges, nextIndex)
       if (options.scroll && nextIndex >= 0) {
         scrollRangeIntoView(result.ranges[nextIndex], 'instant')
@@ -136,7 +135,7 @@ export function MarkdownFindBar({
     activeIndexRef.current = -1
     setOpen(false)
     setQuery('')
-    setSummary(EMPTY_SUMMARY)
+    setSummary(NO_MATCHES)
     const viewport = viewportRef.current
     const prior = previousFocusRef.current
     previousFocusRef.current = null
@@ -159,7 +158,7 @@ export function MarkdownFindBar({
         }
         let nextQuery = queryRef.current
         const root = contentRef.current
-        const selection = window.getSelection()
+        const selection = selectionIn(root)
         if (root && selection && !selection.isCollapsed && root.contains(selection.anchorNode)) {
           const prefill = extractSingleLinePrefill(selection.toString())
           if (prefill !== null) nextQuery = prefill
@@ -246,103 +245,19 @@ export function MarkdownFindBar({
     [scrollRangeIntoView],
   )
 
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-      return
-    }
-    if (event.key === 'F3') {
-      event.preventDefault()
-      event.stopPropagation()
-      step(event.shiftKey ? -1 : 1)
-      return
-    }
-    if (
-      isMac &&
-      event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      event.key.toLowerCase() === 'g'
-    ) {
-      event.preventDefault()
-      event.stopPropagation()
-      step(event.shiftKey ? -1 : 1)
-    }
-  }
-
   if (!open) return null
-
-  const { total, capped, activeIndex } = summary
-  const count =
-    query.length === 0
-      ? ''
-      : total === 0
-        ? '0 / 0'
-        : `${activeIndex + 1} / ${total}${capped ? '+' : ''}`
-
   return (
-    <div
-      role="search"
-      aria-label={t('reader.find.label')}
-      className="km-find"
-      data-markdown-find-bar=""
-      onPointerDown={(event) => event.stopPropagation()}
-      onKeyDown={onKeyDown}
-    >
-      <div className="km-find__bar">
-        <HugeiconsIcon
-          icon={Search01Icon}
-          strokeWidth={1.9}
-          aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
-        <input
-          ref={inputRef}
-          type="text"
-          value={query}
-          placeholder={t('reader.find.placeholder')}
-          aria-label={t('reader.find.placeholder')}
-          spellCheck={false}
-          autoComplete="off"
-          className="km-find__input"
-          onChange={(event) => {
-            const next = event.target.value
-            queryRef.current = next
-            setQuery(next)
-            runSearch(next, { resetCursor: true, scroll: true })
-          }}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              step(event.shiftKey ? -1 : 1)
-            }
-          }}
-        />
-        <span
-          role="status"
-          className="km-find__count"
-          data-state={query.length > 0 && total === 0 ? 'none' : undefined}
-        >
-          {count}
-        </span>
-        <IconAction
-          label={t('reader.find.previous')}
-          disabled={total === 0}
-          onClick={() => step(-1)}
-        >
-          <HugeiconsIcon icon={ArrowUp01Icon} strokeWidth={1.9} aria-hidden />
-        </IconAction>
-        <IconAction label={t('reader.find.next')} disabled={total === 0} onClick={() => step(1)}>
-          <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.9} aria-hidden />
-        </IconAction>
-        <IconAction label={t('reader.find.close')} onClick={close}>
-          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.9} aria-hidden />
-        </IconAction>
-      </div>
-    </div>
+    <FindBar
+      inputRef={inputRef}
+      query={query}
+      summary={summary}
+      onQuery={(next) => {
+        queryRef.current = next
+        setQuery(next)
+        runSearch(next, { resetCursor: true, scroll: true })
+      }}
+      onStep={step}
+      onClose={close}
+    />
   )
 }

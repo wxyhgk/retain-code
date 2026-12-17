@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { normalizeDeviceId } from '@shared/account-api'
+import { encodeAccountKeys, parseAccountKeys, type AccountKeys } from '@shared/account-key'
 import type { IdentityCipher } from '../remote-identity'
 import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 
@@ -31,6 +32,18 @@ export interface StoredAccount {
   encrypted: boolean
   /** Kept without the system's encryption, as on Linux without a keyring. */
   plainText: boolean
+  /**
+   * The keys of an account that signs in with a password, kept as the token is; none for an
+   * account of the project's own service, which has none.
+   */
+  keys?: { value: string; encrypted: boolean }
+  /** The address of the service that made the sign-in; none in files of earlier versions. */
+  server?: string
+}
+
+/** Whether the sign-in is of the service at `base`, the only one its token may be sent to. */
+export function issuedBy(stored: StoredAccount, base: string): boolean {
+  return stored.server === undefined || stored.server === base
 }
 
 export function accountFile(dataPath: string): string {
@@ -95,10 +108,8 @@ const isNullableText = (value: unknown): value is string | null =>
 
 function parse(raw: unknown): StoredAccount | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
-  const { version, profile, subscription, token, encrypted, plainText } = raw as Record<
-    string,
-    unknown
-  >
+  const { version, profile, subscription, token, encrypted, plainText, keys, server } =
+    raw as Record<string, unknown>
   if (version !== VERSION || typeof encrypted !== 'boolean' || typeof plainText !== 'boolean') {
     return null
   }
@@ -114,7 +125,15 @@ function parse(raw: unknown): StoredAccount | null {
     token,
     encrypted,
     plainText,
+    ...(isStoredKeys(keys) ? { keys: { value: keys.value, encrypted: keys.encrypted } } : {}),
+    ...(isText(server) ? { server } : {}),
   }
+}
+
+function isStoredKeys(value: unknown): value is NonNullable<StoredAccount['keys']> {
+  if (typeof value !== 'object' || value === null) return false
+  const keys = value as Record<string, unknown>
+  return isText(keys.value, MAX_STORED_CHARS) && typeof keys.encrypted === 'boolean'
 }
 
 /** The stored account, or null when none is; a file that is not one is moved aside. */
@@ -155,6 +174,26 @@ export async function openToken(stored: StoredAccount, cipher: IdentityCipher): 
   if (!stored.encrypted) return stored.token
   const { result } = await cipher.decrypt(Buffer.from(stored.token, 'base64'))
   return result
+}
+
+/** The account's keys kept as the system can keep them. */
+export async function sealKeys(
+  keys: AccountKeys,
+  cipher: IdentityCipher,
+): Promise<NonNullable<StoredAccount['keys']>> {
+  const sealed = await sealToken(JSON.stringify(encodeAccountKeys(keys)), cipher)
+  return { value: sealed.token, encrypted: sealed.encrypted }
+}
+
+/** The stored account's keys, or null when it has none or the system cannot decrypt them. */
+export async function openKeys(
+  stored: StoredAccount | null,
+  cipher: IdentityCipher,
+): Promise<AccountKeys | null> {
+  if (!stored?.keys) return null
+  const { value, encrypted } = stored.keys
+  const text = encrypted ? (await cipher.decrypt(Buffer.from(value, 'base64'))).result : value
+  return parseAccountKeys(JSON.parse(text))
 }
 
 export async function writeAccount(path: string, stored: StoredAccount): Promise<void> {

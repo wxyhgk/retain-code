@@ -73,8 +73,21 @@ export interface FileSearch {
   truncated: boolean
 }
 
+/** What a replacement across files did. */
+export interface FileReplace {
+  replaced: number
+  files: number
+  /** Files left as they were, such as one that is not UTF-8 text. */
+  failed: string[]
+}
+
 export const FILE_LIST_LIMIT = 50_000
 export const FILE_READ_LIMIT = 1024 * 1024
+
+/** A file's text from before Kettu saved over it, named by when that was. */
+export interface FileVersion {
+  at: number
+}
 /** Maximum size in bytes for reading and previewing HTML files (10 MB). */
 export const HTML_PREVIEW_LIMIT = 10_000_000
 /** Threshold in bytes above which an HTML preview displays a dismissible large-file banner (2 MB). */
@@ -95,13 +108,12 @@ export function isMarkdownPath(path: string): boolean {
   return MARKDOWN_EXTENSION.test(path)
 }
 
-/** Whether a file opens in rendered Markdown preview rather than the code/source editor. */
-export function isMarkdownRendered(
-  path: string,
-  markdownSource: boolean,
-  line: number | null,
-): boolean {
-  return isMarkdownPath(path) && !markdownSource && line === null
+/**
+ * Whether a file opens in rendered Markdown preview rather than the code/source editor. A line a
+ * reference asks for is shown there too, so it never changes the view.
+ */
+export function isMarkdownRendered(path: string, markdownSource: boolean): boolean {
+  return isMarkdownPath(path) && !markdownSource
 }
 
 export type FilePreviewSelection = readonly [number, number] | 'text' | null

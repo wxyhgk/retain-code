@@ -13,6 +13,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
 import { onColorsChange } from '@renderer/stores/themes'
+import { terminalFileLinks } from './file-links'
 import { terminalFontStack } from './font-stack'
 import { attachShellIntegration, type ShellIntegration } from './shell-integration'
 import { createTerminalKeyController } from './terminal-keys'
@@ -265,6 +266,7 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
       openTerminalLink(id, event, uri)
     }),
   )
+  term.registerLinkProvider(terminalFileLinks(id, term))
   const element = document.createElement('div')
   element.className = 'size-full'
   element.dataset.terminal = id

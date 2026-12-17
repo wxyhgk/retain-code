@@ -619,6 +619,14 @@ div[data-callout='caution'] .kd-callout-head svg {
   font-size: 1.15em;
   overflow-x: auto;
 }
+/* A formula wider than the page scrolls whole, its \tag after it instead of over it. */
+.kd-prose [data-type='block-math'] .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}
+.kd-prose [data-type='block-math'] .katex-html:has(> .tag) {
+  padding-inline: 3.2em;
+}
 .kd-prose [data-type='inline-math'],
 .kd-prose [data-type='block-math'] {
   cursor: default;

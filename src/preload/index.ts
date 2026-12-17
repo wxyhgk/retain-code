@@ -359,6 +359,7 @@ const api: KettuApi = {
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
+    openEditorFrame: (html) => invoke('genui:open-editor-frame', html),
     closeFrame: (url) => invoke('genui:close-frame', url),
   },
   remote: {
@@ -471,6 +472,13 @@ const api: KettuApi = {
     signIn: () => invoke('account:sign-in'),
     cancelSignIn: () => invoke('account:cancel-sign-in'),
     signOut: () => invoke('account:sign-out'),
+    server: {
+      status: () => invoke('account:server'),
+      check: (address) => invoke('account:check-server', address),
+      signIn: (address, form, letIn) => invoke('account:password-sign-in', address, form, letIn),
+      useOfficial: () => invoke('account:use-official'),
+      restart: () => invoke('account:restart'),
+    },
     onChanged: onAccountChanged,
   },
   sharing: {

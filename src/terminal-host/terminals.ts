@@ -394,6 +394,7 @@ export class TerminalManager {
         info: {
           id: randomUUID(),
           projectPath: project.projectPath,
+          ...(params.folder && { folder: params.folder.replace(/\\/g, '/') }),
           sessionId: params.sessionId ?? null,
           shell: shell.name,
           title: naming.title || shell.name,

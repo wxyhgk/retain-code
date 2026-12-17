@@ -7,6 +7,7 @@
 
 import { networkInterfaces } from 'node:os'
 import type { DaemonDelegationMode } from '@shared/account-api'
+import { accountProof, provesAccount } from '@shared/account-key'
 import type { BrowserForward } from '@shared/browser'
 import type { DelegateDaemonAnswer } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
@@ -235,6 +236,11 @@ const PAIRING_FAST_REGIONS = 3
 /** Minimum interval between automatic background relay-discovery heal probes for offline hosts. */
 const AUTO_HEAL_COOLDOWN_MS = 60_000
 
+/** How often a computer with the account's pairing key looks for hosts it is not on yet. */
+const ACCOUNT_PAIR_MS = 30_000
+/** How long one such pairing may take, which waits for nobody. */
+const UNATTENDED_PAIR_MS = 30_000
+
 /** 数据面拨号时直连地址相对中继的优先窗口（毫秒）：局域网直连直接胜出且不占用中继槽位。 */
 const DATA_LANE_DIRECT_HEAD_START_MS = 250
 
@@ -403,6 +409,13 @@ export interface HostClientOptions {
    * none. Hosts of another account are folded away and not connected.
    */
   account?(): string | null
+  /**
+   * The pairing key of that account, null for an account without one: with it this computer adds
+   * itself to the account's other hosts, each side proving it holds the key.
+   */
+  accountKey?(): Uint8Array | null
+  /** How often the account's hosts are looked through for new ones, null for never. */
+  accountPairMs?: number | null
   /** A port to main for a welcomed host's session, or null when there is none. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
   /** 可选直连事件路由钩子：高频事件直发渲染窗口，主进程仅保留控制面和轻量元数据。 */
@@ -2891,11 +2904,16 @@ class DiscoveryPairing {
   private matched = false
   private done = false
   private reverse = false
+  private timer: ReturnType<typeof setTimeout> | null = null
 
+  /** `unattended`: hears how a pairing ended that the account's key alone makes, shown nowhere. */
   constructor(
     private readonly client: HostClient,
     readonly pairId: number,
-  ) {}
+    private readonly unattended: ((failure: HostPairingFailure | null) => void) | null = null,
+  ) {
+    if (unattended) this.timer = setTimeout(() => this.fail('unreachable'), UNATTENDED_PAIR_MS)
+  }
 
   async run(
     relayId: string,
@@ -2903,7 +2921,6 @@ class DiscoveryPairing {
     model: string,
     group: PairGroup | null,
   ): Promise<void> {
-    const { options } = this.client
     this.say({ state: 'connecting' })
     // Listed again, so the key and relays are the relay's now and not a page's.
     const listed = await this.client.accountHosts(ownKey)
@@ -2913,6 +2930,13 @@ class DiscoveryPairing {
     }
     const found = listed.hosts.find((host) => host.relayId === relayId)
     if (!found) return this.fail('host_offline')
+    return this.reach(found, model, group)
+  }
+
+  /** Pairs with a host just listed. */
+  async reach(found: AccountHost, model: string, group: PairGroup | null): Promise<void> {
+    const { options } = this.client
+    const { relayId } = found
     const relayClient = options.relay
     if (!relayClient) return this.fail('unreachable')
     const token = relayClient.token()
@@ -2967,7 +2991,13 @@ class DiscoveryPairing {
       },
       null,
     )
-    session.send(this.client.hello(model))
+    const accountKey = options.accountKey?.() ?? null
+    const proof = accountKey && accountProof(accountKey, 'device', exchange.transcript)
+    session.send({
+      ...this.client.hello(model),
+      ...(proof ? { accountProof: proof } : {}),
+      ...(this.unattended ? { unattended: true as const } : {}),
+    })
     this.say({
       state: 'compare',
       code: exchange.code,
@@ -2993,13 +3023,28 @@ class DiscoveryPairing {
   /** Add host closed: a pairing the host has not added ends, and the host's request with it. */
   close(): void {
     if (this.done) return
-    this.done = true
+    this.finish(null)
     this.aborting.abort()
     if (!this.session?.welcome) this.session?.close()
+  }
+
+  private finish(failure: HostPairingFailure | null): void {
+    this.done = true
+    if (this.timer) clearTimeout(this.timer)
     this.client.ended(this)
+    this.unattended?.(failure)
   }
 
   private async added(session: HostSession, found: AccountHost, welcome: Welcome): Promise<void> {
+    if (this.done) return
+    // A host is kept only once this computer knows who welcomed it: by its user, who saw the same
+    // code there, or by the host's proof. The relay alone could have listed a key of its own.
+    const accountKey = this.client.options.accountKey?.() ?? null
+    const vouched =
+      accountKey !== null &&
+      this.transcript !== null &&
+      provesAccount(welcome.accountProof, accountKey, 'host', this.transcript)
+    if (!this.matched && !vouched) return this.fail('void')
     const main = this.client.options.relay?.main
     const ownEntry = found.relays.find((entry) => entry.own === true)
     const officialRelays = found.relays.filter((entry) => !entry.own)
@@ -3026,8 +3071,7 @@ class DiscoveryPairing {
     })
     if (!kept) return this.fail('void')
     if (this.done) return
-    this.done = true
-    this.client.ended(this)
+    this.finish(null)
     const { status, updated } = kept
     const extra = updated ? { updated: true as const } : {}
     if (!this.reverse) return this.say({ state: 'added', host: status, ...extra })
@@ -3040,14 +3084,14 @@ class DiscoveryPairing {
 
   private fail(reason: HostPairingFailure): void {
     if (this.done) return
-    this.done = true
+    this.finish(reason)
     this.aborting.abort()
     this.session?.close()
-    this.client.ended(this)
     this.say({ state: 'failed', reason })
   }
 
   private say(state: HostPairingState): void {
+    if (this.unattended) return
     this.client.options.pairing(this.pairId, state)
   }
 }
@@ -3563,6 +3607,11 @@ export class HostClient {
   private lastAutoHealAt = -Infinity
   private networkTimer: ReturnType<typeof setInterval> | null = null
   private network = ''
+  private accountPairing = false
+  private accountPairTimer: ReturnType<typeof setInterval> | null = null
+  /** Hosts that turned this computer's proof down, by relay id: not tried again in this run. */
+  private readonly unproven = new Set<string>()
+  private nextUnattended = -1
 
   constructor(readonly options: HostClientOptions) {
     this.connect = options.connect ?? connectTransport
@@ -4770,6 +4819,13 @@ export class HostClient {
   /** Starts a connection to each known host, and watches the network for a change. */
   start(): void {
     for (const host of this.options.hosts.list()) this.linkFor(host.id).start()
+    const pairEvery =
+      this.options.accountPairMs === undefined ? ACCOUNT_PAIR_MS : this.options.accountPairMs
+    if (pairEvery !== null && !this.accountPairTimer) {
+      this.accountPairTimer = setInterval(() => void this.pairAccount(), pairEvery)
+      this.accountPairTimer.unref?.()
+      void this.pairAccount()
+    }
     const ownRelays = this.knownOwnRelays()
     if (ownRelays.length > 0) {
       void this.options.relay?.regions?.measureOwnRelays?.(ownRelays)
@@ -4805,6 +4861,55 @@ export class HostClient {
       if (foldedHost(host, currentAccount)) this.dataLanes.closeHost(host.id)
     }
     for (const link of this.links.values()) link.accountChanged()
+    this.unproven.clear()
+    void this.pairAccount()
+  }
+
+  /**
+   * Adds this computer to each host of the account the relay lists that it is not on yet, by the
+   * account's pairing key alone: both sides prove they hold it, and nobody is asked. A host the
+   * user forgot here, or that removed this computer, is left for them to add again.
+   */
+  async pairAccount(): Promise<void> {
+    if (this.stopped || this.accountPairing) return
+    if (!this.options.accountKey?.() || !this.options.relay?.token()) return
+    this.accountPairing = true
+    try {
+      const ownKey = (await this.options.ownKey?.().catch(() => null)) ?? null
+      const listed = await this.accountHosts(ownKey)
+      if (listed.state !== 'ok') return
+      const known = new Set(this.options.hosts.list().map((host) => host.publicKey))
+      for (const found of listed.hosts) {
+        if (this.stopped || !this.options.accountKey?.()) return
+        // A relay of the user's own lists hosts by its key, whatever account they are on.
+        if (found.ownRelay || known.has(found.publicKey)) continue
+        if (this.unproven.has(found.relayId)) continue
+        const id = await deviceId(new Uint8Array(Buffer.from(found.publicKey, 'base64')))
+        if (this.options.hosts.wasForgotten(id)) continue
+        const failure = await this.pairUnattended(found)
+        if (failure === null) {
+          this.options.log('info', `Added this computer to host ${id} of the same account`)
+          this.options.changed()
+        } else if (failure !== 'busy' && failure !== 'unreachable' && failure !== 'host_offline') {
+          this.unproven.add(found.relayId)
+        }
+      }
+    } catch (error) {
+      this.options.log('warn', `Could not pair with the account's hosts: ${String(error)}`)
+    } finally {
+      this.accountPairing = false
+    }
+  }
+
+  private pairUnattended(found: AccountHost): Promise<HostPairingFailure | null> {
+    return new Promise((resolve) => {
+      const pairing = new DiscoveryPairing(this, this.nextUnattended--, resolve)
+      this.pairings.set(pairing.pairId, pairing)
+      void pairing.reach(found, '', null).catch(() => {
+        pairing.close()
+        resolve('unreachable')
+      })
+    })
   }
 
   /** 判断当前 welcome 是否属于一台需要代签发挂载账号的未登录 daemon（豁免纯自建中继）。 */
@@ -5656,11 +5761,13 @@ export class HostClient {
   resume(): void {
     this.network = networkPrint()
     for (const link of this.links.values()) link.wake()
+    void this.pairAccount()
   }
 
   /** Retries hosts that are not currently connected, e.g. after a fresh relay token arrives. */
   retryOffline(): void {
     for (const link of this.links.values()) link.retry()
+    void this.pairAccount()
   }
 
   async stop(): Promise<void> {
@@ -5668,6 +5775,8 @@ export class HostClient {
     this.pendingAutoHeal = false
     if (this.networkTimer) clearInterval(this.networkTimer)
     this.networkTimer = null
+    if (this.accountPairTimer) clearInterval(this.accountPairTimer)
+    this.accountPairTimer = null
     this.dataLanes.closeAll()
     for (const pairing of [...this.pairings.values()]) pairing.close()
     for (const aborting of this.managing.values()) aborting.abort()

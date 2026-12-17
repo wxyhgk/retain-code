@@ -1,0 +1,124 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body {
+        overflow: auto;
+        padding: 12px 16px;
+        font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12.5px;
+      }
+      details > :not(summary),
+      .leaf {
+        margin-left: 18px;
+      }
+      summary {
+        cursor: default;
+        border-radius: 4px;
+        list-style-position: outside;
+        margin-left: 14px;
+      }
+      summary:hover {
+        background: var(--bg-hover);
+      }
+      summary:focus-visible {
+        outline: 2px solid var(--focus);
+      }
+      .key {
+        color: var(--text-primary);
+      }
+      .note {
+        color: var(--text-tertiary);
+      }
+      .string {
+        color: var(--success);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .number,
+      .boolean {
+        color: var(--agent-teal);
+      }
+      .null {
+        color: var(--text-tertiary);
+      }
+      #problem {
+        color: var(--danger);
+        white-space: pre-wrap;
+      }
+      button {
+        font: inherit;
+        margin-left: 18px;
+        color: var(--text-secondary);
+        background: none;
+        border: 1px solid var(--border-default);
+        border-radius: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      const PAGE = 200
+      let zh = false
+      const span = (kind, text) => {
+        const box = document.createElement('span')
+        box.className = kind
+        box.textContent = text
+        return box
+      }
+      const label = (key) => (key === null ? [] : [span('key', key), span('note', ': ')])
+
+      function node(key, value, open) {
+        if (value === null || typeof value !== 'object') {
+          const leaf = document.createElement('div')
+          leaf.className = 'leaf'
+          leaf.append(
+            ...label(key),
+            span(value === null ? 'null' : typeof value, JSON.stringify(value)),
+          )
+          return leaf
+        }
+        const list = Array.isArray(value)
+        const keys = list ? null : Object.keys(value)
+        const size = list ? value.length : keys.length
+        const box = document.createElement('details')
+        const head = document.createElement('summary')
+        head.append(...label(key), span('note', list ? `[${size}]` : `{${size}}`))
+        box.append(head)
+        let filled = 0
+        const more = () => {
+          const stop = Math.min(size, filled + PAGE)
+          for (; filled < stop; filled++) {
+            const name = list ? filled : keys[filled]
+            box.append(node(String(name), value[name], false))
+          }
+          if (filled >= size) return
+          const next = document.createElement('button')
+          next.textContent = zh
+            ? `再显示（还有 ${size - filled} 项）`
+            : `Show more (${size - filled} left)`
+          next.addEventListener('click', () => (next.remove(), more()))
+          box.append(next)
+        }
+        // Children are made when first shown, so a large file opens at once.
+        box.addEventListener('toggle', () => box.open && filled === 0 && more())
+        box.open = open
+        return box
+      }
+
+      window.kettuEditor.onOpen((file) => {
+        zh = file.locale.startsWith('zh')
+        document.body.replaceChildren()
+        try {
+          document.body.append(node(null, JSON.parse(file.text), true))
+        } catch (error) {
+          const problem = document.createElement('div')
+          problem.id = 'problem'
+          problem.textContent = `${zh ? '不是有效的 JSON：' : 'Not valid JSON: '}${error.message}`
+          document.body.append(problem)
+        }
+      })
+    </script>
+  </body>
+</html>

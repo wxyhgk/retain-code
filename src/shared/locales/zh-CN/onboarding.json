@@ -50,7 +50,7 @@
     "doneLead": "这台电脑已经用上 Kettu 云服务，随时可以配对手机或打开网页版。",
     "devices": "设备",
     "devicesUsed": "{{used}} / {{max}}",
-    "manage": "在 kettu.sh 管理账号",
+    "manage": "在 {{server}} 管理账号",
     "open": "打开"
   },
   "agents": {

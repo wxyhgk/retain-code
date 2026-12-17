@@ -1,0 +1,53 @@
+# One address for everything: the accounts, the relay and the web client.
+#   KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.yaml up -d
+name: kettu
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ['80:80', '443:443', '443:443/udp']
+    environment:
+      KETTU_DOMAIN: ${KETTU_DOMAIN:?set KETTU_DOMAIN to the name that points at this server}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on: [account]
+
+  account:
+    build:
+      context: ../..
+      dockerfile: tools/account-server/Dockerfile
+    restart: unless-stopped
+    environment:
+      KETTU_ACCOUNT_RELAY: http://relay:8798
+      # Only Caddy reaches this service, and it names the client.
+      KETTU_ACCOUNT_TRUST_PROXY: '1'
+      KETTU_ACCOUNT_SIGNUP: ${KETTU_ACCOUNT_SIGNUP:-first}
+      KETTU_ACCOUNT_SIGNUP_CODE: ${KETTU_ACCOUNT_SIGNUP_CODE:-}
+    volumes:
+      - account:/data
+      - keys:/keys
+
+  relay:
+    image: ghcr.io/kettuai/relay:latest
+    restart: unless-stopped
+    environment:
+      KETTU_RELAY_URL: https://${KETTU_DOMAIN}
+      KETTU_RELAY_LISTEN: 0.0.0.0:8798
+      KETTU_RELAY_TOKEN_KEYS_FILE: /keys/relay-keys.json
+      KETTU_RELAY_TRUSTED_PROXIES: ${KETTU_RELAY_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16}
+      KETTU_RELAY_WEB: 'off'
+    volumes:
+      - relay:/data
+      - keys:/keys:ro
+    # It reads the key the account service makes at its first start.
+    depends_on:
+      account:
+        condition: service_healthy
+
+volumes:
+  caddy:
+  account:
+  keys:
+  relay:

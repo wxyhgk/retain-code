@@ -18,6 +18,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/opencode/connection.test.ts',
   'src/agent-host/pi/connection.test.ts',
   'src/agent-host/worktrees/copy.test.ts',
+  'src/agent-host/no-push.test.ts',
   'src/agent-host/worktrees/git.test.ts',
   'src/agent-host/worktrees/task-folder.test.ts',
   'src/agent-host/plugin-runtime/client.test.ts',

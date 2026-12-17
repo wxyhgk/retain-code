@@ -10,6 +10,8 @@ import type {
   SignedOutReason,
   SignInFailure,
 } from '@shared/account'
+import type { AccountKeys } from '@shared/account-key'
+import { signInWithPassword, type PasswordSignIn } from '@shared/account-password'
 import type { Locale } from '@shared/locale'
 import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import type { ReportSubmitFailure } from '@shared/report'
@@ -46,10 +48,13 @@ import {
   type TokenSet,
 } from './service'
 import {
+  openKeys,
   openToken,
   peekAccount,
+  issuedBy,
   readAccount,
   removeAccount,
+  sealKeys,
   sealToken,
   withAccountRefreshLock,
   writeAccount,
@@ -184,6 +189,9 @@ export class Account {
     exchanging: boolean
   } | null = null
   private startingSignIn = false
+  private checkingPassword = false
+  /** The keys of an account that signs in with a password, null without one. */
+  private keys: AccountKeys | null = null
   private signedOut: { reason: SignedOutReason | null; failure: SignInFailure | null } = {
     reason: null,
     failure: null,
@@ -235,11 +243,30 @@ export class Account {
         return null
       },
     )
-    return new Account(options, stored)
+    const account = new Account(
+      options,
+      stored && issuedBy(stored, options.api.base) ? stored : null,
+    )
+    await account.loadKeys()
+    return account
+  }
+
+  /** The signed-in account's keys, null when signed out or for an account without keys. */
+  accountKeys(): AccountKeys | null {
+    return this.stored ? this.keys : null
+  }
+
+  private async loadKeys(): Promise<void> {
+    const { stored } = this
+    const keys = await openKeys(stored, this.options.cipher).catch((error: unknown) => {
+      this.options.log.error(`The keys in ${this.options.file} cannot be read`, error)
+      return null
+    })
+    if (this.stored === stored) this.keys = keys
   }
 
   status(): AccountStatus {
-    if (this.signingIn) return { state: 'signing-in' }
+    if (this.signingIn || this.checkingPassword) return { state: 'signing-in' }
     const stored = this.stored
     if (!stored) {
       return {
@@ -512,6 +539,55 @@ export class Account {
     return this.status()
   }
 
+  /** Signs in to a service of the user's own, or makes the account there first. */
+  async signInWithPassword(form: PasswordSignIn): Promise<AccountStatus> {
+    if (this.stored || this.checkingPassword || !this.options.cloud()) return this.status()
+    this.cancelSignIn()
+    const { api } = this.options
+    this.checkingPassword = true
+    this.signedOut = { reason: null, failure: null }
+    this.emit()
+    let tokens: TokenSet | null = null
+    try {
+      const info = await this.options.clientInfo()
+      const signedIn = await signInWithPassword(api, this.client, info, form)
+      tokens = signedIn.tokens
+      await this.keep(tokens, await api.me(tokens.accessToken), signedIn.keys)
+    } catch (error) {
+      if (tokens) void api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+      this.options.log.warn(`Could not sign in with a password: ${(error as Error).message}`)
+      this.checkingPassword = false
+      return this.fail(signInFailure(error))
+    }
+    this.checkingPassword = false
+    this.loadAvatar(true)
+    this.emit()
+    if (this.options.deviceName) void this.syncClientName()
+    return this.status()
+  }
+
+  /**
+   * Signs in to another service than the one this run talks to and keeps that sign-in for the next
+   * start, with nothing of it in memory: this run would send its tokens to the wrong service.
+   */
+  async signInForNextStart(api: AccountApi, form: PasswordSignIn): Promise<SignInFailure | null> {
+    if (this.stored) return 'local'
+    let tokens: TokenSet | null = null
+    try {
+      const info = await this.options.clientInfo()
+      const signedIn = await signInWithPassword(api, this.client, info, form)
+      tokens = signedIn.tokens
+      const me = await api.me(tokens.accessToken)
+      const stored = await this.sealed(tokens, me, signedIn.keys, api.base)
+      await this.enqueuePersist(() => writeAccount(this.options.file, stored))
+      return null
+    } catch (error) {
+      if (tokens) void api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+      this.options.log.warn(`Could not sign in with a password: ${(error as Error).message}`)
+      return signInFailure(error)
+    }
+  }
+
   cancelSignIn(): void {
     const active = this.signingIn
     if (!active) return
@@ -691,9 +767,11 @@ export class Account {
         await this.refreshing.catch(() => undefined)
       }
       const apply = (async () => {
-        const stored = await readAccount(this.options.file, (message) =>
+        const read = await readAccount(this.options.file, (message) =>
           this.options.log.warn(message),
         ).catch(() => null)
+        // Another service's sign-in waits for the next start, which talks to that service.
+        const stored = read && issuedBy(read, this.options.api.base) ? read : null
         const same =
           stored?.profile.id === this.stored?.profile.id && stored?.token === this.stored?.token
         if (same) {
@@ -702,6 +780,8 @@ export class Account {
         }
         this.generation++
         this.stored = stored
+        this.keys = null
+        await this.loadKeys()
         this.lastPersistedToken = stored?.token ?? null
         this.access = null
         if (!stored || this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
@@ -823,15 +903,27 @@ export class Account {
     return `${this.options.api.base}${prefix}${path}`
   }
 
-  private async keep(tokens: TokenSet, me: Me): Promise<void> {
-    const stored: StoredAccount = {
+  private async sealed(
+    tokens: TokenSet,
+    me: Me,
+    keys: AccountKeys | null,
+    server = this.options.api.base,
+  ): Promise<StoredAccount> {
+    return {
+      server,
       profile: me.account,
       subscription: me.subscription,
       ...(await sealToken(tokens.refreshToken, this.options.cipher)),
+      ...(keys ? { keys: await sealKeys(keys, this.options.cipher) } : {}),
     }
+  }
+
+  private async keep(tokens: TokenSet, me: Me, keys: AccountKeys | null = null): Promise<void> {
+    const stored = await this.sealed(tokens, me, keys)
     await this.enqueuePersist(() => writeAccount(this.options.file, stored))
     this.generation++
     this.stored = stored
+    this.keys = keys
     this.lastPersistedToken = stored.token
     this.limits = { plan: me.plan, usage: me.usage, points: me.points }
     this.relayGroupsCache = parseAccountRelayGroups(me.relayGroups) ?? null
@@ -1011,7 +1103,9 @@ export class Account {
       if (this.lastPersistedToken !== null) throw new SignedOut()
     } else if (peek.kind === 'ok') {
       const disk = peek.account
-      if (disk.profile.id !== this.stored.profile.id) throw new SignedOut()
+      if (disk.profile.id !== this.stored.profile.id || !issuedBy(disk, this.options.api.base)) {
+        throw new SignedOut()
+      }
       if (disk.token !== this.lastPersistedToken && disk.token !== this.stored.token) {
         this.stored = disk
         this.lastPersistedToken = disk.token
@@ -1169,6 +1263,7 @@ export class Account {
     if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
     this.generation++
     this.stored = null
+    this.keys = null
     this.lastPersistedToken = null
     this.access = null
     this.avatar = null
@@ -1179,11 +1274,13 @@ export class Account {
     this.relayGroupsCache = null
     this.signedOut = { reason, failure: null }
     this.emit()
-    await this.enqueuePersist(() =>
-      removeAccount(this.options.file).catch((error: unknown) =>
+    await this.enqueuePersist(async () => {
+      const peek = await peekAccount(this.options.file)
+      if (peek.kind === 'ok' && !issuedBy(peek.account, this.options.api.base)) return
+      await removeAccount(this.options.file).catch((error: unknown) =>
         this.options.log.error(`Could not remove ${this.options.file}`, error),
-      ),
-    )
+      )
+    })
   }
 
   private recordTransientRefreshFailure(error: unknown): void {

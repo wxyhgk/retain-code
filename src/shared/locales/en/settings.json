@@ -94,6 +94,11 @@
       "description": "On by default. Automatically resumes running sessions interrupted by an update restart, skipping sessions waiting for your approval or input. Turn off to flag them for manual continuation instead.",
       "keywords": "update restart interrupt auto resume continue recover session"
     },
+    "autoResumeAfterRestart": {
+      "name": "Auto-resume sessions after a crash or restart",
+      "description": "Off by default. Sends running sessions cut off by a crash or an ordinary restart a prompt to check what already took effect and carry on. Skips sessions waiting for your approval or input, ones cut off more than 24 hours ago, and ones cut off again and again.",
+      "keywords": "crash restart quit interrupt auto resume continue recover session"
+    },
     "confirmQuit": {
       "name": "Ask before quitting",
       "keywords": "quit confirm",
@@ -123,6 +128,11 @@
       "name": "Let agents type passwords",
       "description": "Agents type passwords and codes you gave them or the project holds, such as a test account’s. What they type goes through their model provider.",
       "keywords": "password sudo ssh sign in login test account code"
+    },
+    "blockAgentPush": {
+      "name": "Agents may commit, not push",
+      "description": "Git that agents run commits and fetches as usual but pushes nowhere. A reminder for agents, not a sandbox: one can get around it, and it does not cover remotes with a push address of their own or tools such as gh. Pushes, pull requests and autofix you start in Kettu still work. Takes effect when an agent next starts, after its current work.",
+      "keywords": "git push commit remote guardrail block agent"
     },
     "lightModel": {
       "name": "Model for lightweight tasks",
@@ -973,7 +983,12 @@
       "service": "The account service couldn’t finish the sign-in. Try again.",
       "disabled": "This Kettu account is disabled. Contact hello@kettu.sh for help.",
       "device-limit": "This account’s devices are full. Sign one out on the website, then sign in again.",
-      "local": "Kettu couldn’t open the sign-in page in your browser."
+      "local": "Kettu couldn’t open the sign-in page in your browser.",
+      "password": "The email address or the password is wrong.",
+      "attempts": "Too many wrong passwords. Wait a few minutes, then try again.",
+      "email-taken": "An account with this email address exists already. Sign in instead.",
+      "sign-up-closed": "This server takes no new accounts. Ask whoever runs it.",
+      "sign-up-code": "The sign-up code is wrong. Ask whoever runs the server."
     },
     "plainText": "This system has no keyring, so the sign-in is stored without the system’s encryption.",
     "plan": {
@@ -1022,6 +1037,50 @@
     },
     "groups": {
       "storage": "Cloud storage"
+    },
+    "password": {
+      "email": "Email",
+      "password": "Password",
+      "again": "Password again",
+      "current": "Current password",
+      "new": "New password",
+      "code": "Sign-up code",
+      "create": "Create account",
+      "createInstead": "Create an account",
+      "haveOne": "I have an account",
+      "noReset": "Nobody can reset it: it unlocks your keys, and the server never sees it.",
+      "change": "Change password",
+      "changeHint": "It signs out every other device. What you synced stays.",
+      "changed": "Password changed. Other devices were signed out.",
+      "problems": {
+        "email": "Enter an email address.",
+        "password": "Enter your password.",
+        "short_one": "Use at least {{count}} character.",
+        "short_other": "Use at least {{count}} characters.",
+        "mismatch": "The passwords don’t match.",
+        "code": "Enter the sign-up code."
+      }
+    },
+    "server": {
+      "title": "Sign in to your own server",
+      "intro": "One account on a server you run connects all your computers and browsers, and syncs your SSH servers and keys.",
+      "at": "On {{server}}",
+      "address": "Server address",
+      "addressHint": "Where kettu-account runs. On your own network, start with http:// if it has no certificate.",
+      "continue": "Continue",
+      "letIn": "Let my other devices reach this computer",
+      "letInHint": "Turns on remote access. Devices signed in to this account connect without pairing.",
+      "restarts": "Kettu restarts to use this server.",
+      "useOwn": "Use your own server…",
+      "useOfficial": "Use Kettu’s service",
+      "using": "Not signed in to {{server}}.",
+      "pending": "Signed in to {{server}}. Restart Kettu to use it.",
+      "restart": "Restart",
+      "problems": {
+        "address": "Enter an https address. Plain http works only on your own network.",
+        "network": "Kettu couldn’t reach this server. Check the address and your connection.",
+        "no-server": "This address isn’t a Kettu account server."
+      }
     }
   },
   "browser": {
@@ -2112,6 +2171,14 @@
       "unarchived": {
         "name": "Unarchived sub-sessions",
         "description": "Optional cap on how many unarchived child sessions one parent session may keep open at once (leave empty for unlimited)."
+      },
+      "tokens": {
+        "name": "Tokens per session",
+        "description": "Optional cap on the tokens one started session may use, counting what its turns used without cache reads, or its context when that is more. Past it, Kettu stops the turn and refuses further messages from the agent; you can still write there. Agents that report tokens only when a turn ends may go over. Sessions started on another computer, and a Bot’s work, are not counted (leave empty for unlimited)."
+      },
+      "refuseRepeats": {
+        "name": "Refuse repeated tasks",
+        "description": "Refuses a new session whose task is nearly identical to one this session started that is still running, for the same agent and project. Off by default."
       }
     },
     "workflow": {
@@ -4414,6 +4481,19 @@
       "semanticPlaceholder": "Search memory semantically…",
       "semanticBadge": "Semantic",
       "none": "No memory matches “{{query}}”"
+    },
+    "upkeep": {
+      "group": "Worth tidying",
+      "note": "Found by comparing titles, text and dates. Nothing changes until you edit or delete an entry.",
+      "pair": "{{first}} and {{second}}",
+      "conflict": "Two entries share this title but say different things",
+      "duplicate": "These two entries say almost the same",
+      "stale_one": "Not changed for {{count}} month; check that it still holds",
+      "stale_other": "Not changed for {{count}} months; check that it still holds",
+      "open": "Open",
+      "openOlder": "Open older",
+      "openNewer": "Open newer",
+      "dismiss": "Dismiss"
     },
     "loadMore": "Load more",
     "showMore_one": "Show {{count}} more",

@@ -15,6 +15,9 @@ import { ARTIFACT_ENTRY, artifactFileType, isHtmlPath } from '@shared/artifact-f
 import { parseServed, servedHtml } from '@shared/artifact-page'
 import {
   ARTIFACT_PERMISSIONS_POLICY,
+  SANDBOX_FRAME_PATHS,
+  SANDBOX_SHELL_HTML,
+  sandboxFrameCsp,
   SANDBOX_DIRECTIVE,
   artifactCsp,
 } from '@shared/artifact-policy'
@@ -269,6 +272,7 @@ export class WebServer {
     const url = URL.parse(request.url ?? '', 'http://host')
     const frame = url ? framePath(url.pathname) : null
     if (url && frame) return this.frame(request, response, frame, url.searchParams)
+    if (url?.pathname === SANDBOX_FRAME_PATHS.strict) return sandboxShell(request, response)
     const files = await this.load()
     const index = files?.get('/index.html')
     if (!files || !index) {
@@ -403,6 +407,21 @@ export class WebServer {
       this.options.server.accept(webSocketTransport(ws, settle))
     })
   }
+}
+
+/** The empty sandboxed page a plugin's file editor is put into, under a policy of its own. */
+function sandboxShell(request: IncomingMessage, response: ServerResponse): void {
+  const body = Buffer.from(SANDBOX_SHELL_HTML, 'utf8')
+  response.writeHead(200, {
+    'Content-Security-Policy': sandboxFrameCsp('strict'),
+    'Permissions-Policy': ARTIFACT_PERMISSIONS_POLICY,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-cache',
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': body.length,
+  })
+  response.end(request.method === 'HEAD' ? undefined : body)
 }
 
 /**

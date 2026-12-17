@@ -1,0 +1,29 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "file-editors",
+  "version": "1.0.0",
+  "description": "Edits todo lists as a checklist and shows any binary file as bytes.",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "permissions": ["files.editors"],
+      "editors": [
+        {
+          "id": "checklist",
+          "title": { "en": "Checklist", "zh-CN": "清单" },
+          "extensions": [".todo"],
+          "filenames": ["todo.txt"],
+          "entry": "./sh.kettu/editors/checklist.html",
+          "priority": "default"
+        },
+        {
+          "id": "hex",
+          "title": { "en": "Bytes", "zh-CN": "字节" },
+          "extensions": [".bin", ".dat", ".wasm", ".png"],
+          "entry": "./sh.kettu/editors/hex.html",
+          "content": "bytes"
+        }
+      ]
+    }
+  }
+}

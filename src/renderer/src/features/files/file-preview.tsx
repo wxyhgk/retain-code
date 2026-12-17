@@ -17,6 +17,7 @@ import {
   BrowserIcon,
   Cancel01Icon,
   CodeIcon,
+  Clock01Icon,
   Comment01Icon,
   Download01Icon,
   FileNotFoundIcon,
@@ -31,6 +32,7 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { officeFormatOf } from '@shared/artifact-office-file'
+import { FILE_EDITOR_LIMITS } from '@shared/file-editors'
 import {
   filePreviewHeaderNoteState,
   isLargeHtmlPreview,
@@ -73,6 +75,12 @@ import {
   PanelButton,
 } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import {
+  chooseFileEditor,
+  NO_EDITOR,
+  useFileEditors,
+  type FileEditor,
+} from '@renderer/stores/file-editors'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   canDownloadFromProject,
@@ -106,9 +114,11 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   autoSaveFile,
   discardEdits,
+  forgetLine,
   getBuffer,
   isSvgFile,
   keepEdits,
+  mergeEdits,
   openFile,
   readAgain,
   renewOpenFile,
@@ -127,6 +137,8 @@ import {
 } from '@renderer/stores/file-reviews'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
+import { useEditorTitle } from './editors/editor-title'
+import { OpenWith } from './editors/open-with'
 import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
@@ -136,6 +148,7 @@ import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './fi
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
 import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
 import { resolveFilePath } from './file-location'
+import { FileVersionsDialog } from './file-versions'
 import { copyPaths, isLocalProject } from './operations'
 import { openInEditor } from './open-in-editor'
 import { nameOf } from './paths'
@@ -149,6 +162,7 @@ const SheetStage = lazy(() => import('./sheet-viewer'))
 const PptxStage = lazy(() => import('./pptx-viewer'))
 const MarkdownReader = lazy(() => import('./markdown-reader'))
 const SelectionActions = lazy(() => import('./selection-actions'))
+const FileEditorFrame = lazy(() => import('./editors/file-editor-frame'))
 
 /** The picture's controls and zoom, which its stage hands up to the header. */
 export interface Picture {
@@ -192,7 +206,12 @@ export function FilePreview({
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
   const displayPath = displayPathOf(file)
-  const markdown = isMarkdownPath(relPath) && file.content?.kind === 'text'
+  const { editors, editor, pending } = useEditorOf(projectPath, file)
+  const pickEditor = (key: string) => {
+    if (key !== NO_EDITOR) forgetLine(projectPath, file.path)
+    chooseFileEditor(relPath, key)
+  }
+  const markdown = !editor && isMarkdownPath(relPath) && file.content?.kind === 'text'
   const office = officeFormatOf(relPath)
   const local = isLocalProject(fileRoot)
   const remoteDownloadable = canDownloadFromProject(fileRoot)
@@ -362,6 +381,7 @@ export function FilePreview({
   )
   const hasMarkdownToc = tocHeadings.length >= MIN_TOC_HEADINGS
   const [tocOpenFor, setTocOpenFor] = useState<string | null>(null)
+  const [versionsOpen, setVersionsOpen] = useState(false)
   const tocOpen = hasMarkdownToc && tocOpenFor === activeViewKey
   const setTocOpen = useCallback(
     (open: boolean) => setTocOpenFor(open ? activeViewKey : null),
@@ -528,6 +548,9 @@ export function FilePreview({
               </span>
             )}
             {picture && <ZoomControls zoom={picture.zoom} controls={picture.controls} size="xs" />}
+            {editors.length > 0 && (
+              <OpenWith path={relPath} editors={editors} active={editor} onPick={pickEditor} />
+            )}
             {markdown && (
               <PreviewEditToggle
                 value={rendered(file, source) ? 'preview' : 'edit'}
@@ -544,7 +567,7 @@ export function FilePreview({
                 }}
               />
             )}
-            {isSvgFile(relPath) && file.content && (
+            {!editor && isSvgFile(relPath) && file.content && (
               <PreviewEditToggle
                 value={svgSource ? 'edit' : 'preview'}
                 onChange={(next) => showSvgSource(next === 'edit')}
@@ -563,7 +586,7 @@ export function FilePreview({
                 <PaneIcon icon={GitCompareIcon} />
               </PanelButton>
             )}
-            {headerNote.mounted && (
+            {!editor && headerNote.mounted && (
               <PanelButton
                 label={
                   headerNote.unavailable ? t('preview.addNoteSelectHint') : t('preview.addNote')
@@ -628,6 +651,12 @@ export function FilePreview({
                     {t('tree.copyRelativePath')}
                   </DropdownMenuItem>
                 )}
+                {!file.agent && file.content?.kind === 'text' && file.content.editable && (
+                  <DropdownMenuItem onClick={() => setVersionsOpen(true)}>
+                    <PaneIcon icon={Clock01Icon} size={16} />
+                    {t('versions.open')}
+                  </DropdownMenuItem>
+                )}
                 {local && (
                   <DropdownMenuItem
                     onClick={() => openOutside(window.kettu.shell.showItem, fileRoot, relPath)}
@@ -654,7 +683,16 @@ export function FilePreview({
         {change && <ChangeBadge status={change} />}
       </PaneContext>
       <Notes projectPath={projectPath} file={file} />
-      {office && !file.agent && !file.root && !file.missing && (
+      {file.content?.kind === 'text' && (
+        <FileVersionsDialog
+          projectPath={projectPath}
+          file={file}
+          content={file.content}
+          open={versionsOpen}
+          onClose={() => setVersionsOpen(false)}
+        />
+      )}
+      {office && !editor && !file.agent && !file.root && !file.missing && (
         <OfficeOpenBar projectPath={projectPath} panel={panel} path={relPath} format={office} />
       )}
       {showLargeHtmlBanner && file.content?.kind === 'text' && (
@@ -665,6 +703,9 @@ export function FilePreview({
           projectPath={projectPath}
           panel={panel}
           file={file}
+          editor={editor}
+          pending={pending}
+          onLeaveEditor={() => pickEditor(NO_EDITOR)}
           onPicture={onPicture}
           reviews={fileReviews}
           hoveredReviewId={hoveredReviewId}
@@ -721,6 +762,37 @@ export function FilePreview({
   )
 }
 
+/**
+ * The plugins' and Kettu's own editors that can open the file as it was read, and the one it is
+ * open in: none while a reference asks for a line, which the text shows. `pending` while the start
+ * of a file Kettu shows no text of is read to tell.
+ */
+function useEditorOf(
+  projectPath: string,
+  file: OpenFile,
+): { editors: FileEditor[]; editor: FileEditor | null; pending: boolean } {
+  const { content } = file
+  const {
+    editors: all,
+    chosen,
+    pending,
+  } = useFileEditors(
+    file.root ?? projectPath,
+    file.relativePath ?? file.path,
+    content,
+    !!file.agent,
+  )
+  const opens = (editor: FileEditor) =>
+    editor.content === 'text'
+      ? content?.kind === 'text'
+      : !!content &&
+        !file.agent &&
+        (content.kind !== 'too-large' || content.size <= FILE_EDITOR_LIMITS.bytes)
+  const editors = all.filter(opens)
+  const shown = chosen && opens(chosen) && file.line === null ? chosen : null
+  return { editors, editor: shown, pending }
+}
+
 /** The file as the bar and a quote name it: under its folder's name when outside the project. */
 function displayPathOf(file: OpenFile): string {
   const relPath = file.relativePath ?? file.path
@@ -739,7 +811,7 @@ function passageIn(
   file: OpenFile,
   source: boolean,
 ): FilePassage | null {
-  if (file.content?.kind !== 'text') return null
+  if (file.content?.kind !== 'text' || root?.querySelector('[data-file-editor]')) return null
   if (!rendered(file, source)) {
     const state = getBuffer(projectPath, file.path)?.state
     if (!state) return null
@@ -842,9 +914,9 @@ function useSelectedLines(
   return [start, end]
 }
 
-/** Markdown shows rendered unless the source was chosen or a reference asks for a line. */
+/** Markdown shows rendered unless the source was chosen. */
 const rendered = (file: OpenFile, source: boolean) =>
-  isMarkdownRendered(file.relativePath ?? file.path, source, file.line)
+  isMarkdownRendered(file.relativePath ?? file.path, source)
 
 /** The text with its unsaved edits, when it has any. */
 function editedText(projectPath: string, file: OpenFile): string | null {
@@ -869,7 +941,25 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
   if (file.changedOnDisk) {
     return (
       <Bar tone="notice">
-        <span className="min-w-0 flex-1">{t('preview.changedOnDisk')}</span>
+        <span className="min-w-0 flex-1">
+          {file.clashes
+            ? t('preview.clashesOnDisk', { count: file.clashes })
+            : t('preview.changedOnDisk')}
+        </span>
+        {file.clashes !== null && (
+          <button
+            type="button"
+            className="kp-btn kp-btn--sm"
+            title={t('preview.mergeHint')}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              backToEditor(event.currentTarget)
+              mergeEdits(projectPath, file.path)
+            }}
+          >
+            {t('preview.merge')}
+          </button>
+        )}
         <button
           type="button"
           className="kp-btn kp-btn--sm"
@@ -991,6 +1081,9 @@ function Body({
   projectPath,
   panel,
   file,
+  editor,
+  pending,
+  onLeaveEditor,
   onPicture,
   reviews,
   hoveredReviewId,
@@ -1006,6 +1099,10 @@ function Body({
   projectPath: string
   panel: string
   file: OpenFile
+  editor: FileEditor | null
+  /** The editor the file opens in is not known yet. */
+  pending: boolean
+  onLeaveEditor: () => void
   onPicture: (path: string, picture: Picture | null) => void
   reviews: readonly { item: FileReviewItem; number: number }[]
   hoveredReviewId: string | null
@@ -1025,6 +1122,7 @@ function Body({
 }) {
   const { t } = useTranslation('files')
   const source = useFilesStore((s) => s.markdownSource)
+  const titleOf = useEditorTitle()
   const { content, error } = file
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
@@ -1045,7 +1143,22 @@ function Body({
       </Notice>
     )
   }
-  if (!content) return <Lines />
+  if (!content || pending) return <Lines />
+  if (editor) {
+    return (
+      <Suspense fallback={<Lines />}>
+        <FileEditorFrame
+          key={`${projectPath}\0${file.path}\0${editor.key}\0${editor.revision}`}
+          projectPath={projectPath}
+          file={file}
+          content={content}
+          editor={editor}
+          title={titleOf(editor)}
+          onLeave={onLeaveEditor}
+        />
+      </Suspense>
+    )
+  }
   if (content.kind === 'binary') {
     return <BinaryFile projectPath={fileRoot} file={file} size={content.size} />
   }
@@ -1262,6 +1375,13 @@ function FileReader({
     () => (file.agent ? null : { projectPath: fileRoot, path: relPath }),
     [file.agent, fileRoot, relPath],
   )
+  const cited = useMemo(
+    () =>
+      file.line === null
+        ? null
+        : { line: file.line, endLine: file.endLine ?? null, jump: file.jump },
+    [file.line, file.endLine, file.jump],
+  )
   const send = usePassageSend(projectPath, panel, file)
   const handleOpenFileLink = useCallback(
     (resolved: ResolvedMarkdownFileLink) => {
@@ -1299,6 +1419,7 @@ function FileReader({
         preview={preview}
         sessionId={send.sessionId}
         onOpenFile={handleOpenFileLink}
+        cited={cited}
         initialAnchor={initialAnchor}
         onConsumeInitialAnchor={onConsumeInitialAnchor}
         registerAnchorCapture={registerAnchorCapture}

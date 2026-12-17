@@ -50,7 +50,7 @@
     "doneLead": "Kettu cloud is on for this computer. Pair your phone or open the web app whenever you like.",
     "devices": "Devices",
     "devicesUsed": "{{used}} of {{max}}",
-    "manage": "Manage your account at kettu.sh",
+    "manage": "Manage your account at {{server}}",
     "open": "Open"
   },
   "agents": {

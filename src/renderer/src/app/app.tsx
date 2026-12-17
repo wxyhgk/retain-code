@@ -56,6 +56,7 @@ import {
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useAccountStore } from '@renderer/stores/account'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -153,6 +154,11 @@ const ReportDialog = lazy(() =>
 const SignInsDialog = lazy(() =>
   import('@renderer/features/browser/sign-ins-dialog').then((m) => ({ default: m.SignInsDialog })),
 )
+const AccountServerDialog = lazy(() =>
+  import('@renderer/features/account/server-dialog').then((m) => ({
+    default: m.AccountServerDialog,
+  })),
+)
 const GitDialogsHost = lazy(() =>
   import('@renderer/features/git/git-dialogs').then((m) => ({ default: m.GitDialogsHost })),
 )
@@ -211,6 +217,7 @@ export function App() {
   const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
   const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
+  const serverDialogMounted = useMountedOnce(useAccountStore((s) => s.serverDialog))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
   const boardDragMounted = useMountedOnce(
     useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null),
@@ -367,6 +374,11 @@ export function App() {
         {!isWeb && signInsMounted && (
           <Suspense fallback={null}>
             <SignInsDialog />
+          </Suspense>
+        )}
+        {serverDialogMounted && (
+          <Suspense fallback={null}>
+            <AccountServerDialog />
           </Suspense>
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}

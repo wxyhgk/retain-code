@@ -564,7 +564,7 @@ import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, notFound } from './errors'
-import { listOf, t, type HostKey } from './i18n'
+import { currentLocale, listOf, t, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -579,6 +579,7 @@ import {
   type WorktreeKeptRepository,
 } from '@shared/git'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
+import { isFreshInterruption, nextAutoResumes, restartResumePrompt } from './restart-resume'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import type { GitEventDraft, GitServiceApi } from './git/api'
 import {
@@ -1564,6 +1565,8 @@ interface Turn {
   reportEntryId?: string
   /** Set when `stop_session` cancels this turn so no redundant stop report wakes the caller. */
   suppressReport?: boolean
+  /** The token ceiling that stopped this turn, which its report names. */
+  tokenLimit?: number
   /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
   markReadOnEnd?: boolean
   /** The window or device that sent the message, which a failed turn gives it back to. */
@@ -5395,6 +5398,12 @@ export class SessionManager {
         }
       }
     }
+    if (
+      live.record.startedBy !== undefined &&
+      patches.some((patch) => patch.op === 'session.update' && patch.changes.usage)
+    ) {
+      this.checkTokenLimit(live)
+    }
     if (becameNonEmpty && live.saved) this.persist(live)
     this.scheduleFlush(live)
     this.scheduleCheckpoint(live)
@@ -5402,6 +5411,55 @@ export class SessionManager {
     const shouldTouch = (plan || activity || becameNonEmpty) && !live.replaying
     if (shouldTouch && !options?.deferTouch) this.touch(live.id)
     return shouldTouch
+  }
+
+  /**
+   * The ceiling on what a session an agent started may use, once it is past it. A Bot's work has
+   * limits of its own.
+   */
+  private tokenLimitReached(live: Live): number | null {
+    if (live.record.startedBy === undefined || live.record.origin !== 'user') return null
+    const limit = this.deps.settings().startedSessions?.tokens ?? null
+    const usage = live.thread.session.usage
+    if (limit === null || !usage) return null
+    // Most agents give a turn's tokens only at its end, so its context stands for them until then.
+    const spent = usage.tokens ? usage.tokens.total - (usage.tokens.cacheRead ?? 0) : 0
+    return Math.max(spent, usage.pending ? 0 : usage.used) > limit ? limit : null
+  }
+
+  /** Stops a turn an agent asked for once its session is past the ceiling; the user's own go on. */
+  private checkTokenLimit(live: Live): void {
+    const turn = live.turn
+    if (!turn || turn.ended || turn.cancelRequested || live.userTurn || live.replaying) return
+    if (turn.tokenLimit !== undefined) return
+    const limit = this.tokenLimitReached(live)
+    if (limit === null) return
+    turn.tokenLimit = limit
+    // Not within the patch that brought the count, which may be a turn's end being written.
+    queueMicrotask(() => {
+      if (this.stopped || live.turn !== turn || turn.ended) return
+      this.emit(live, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'notice',
+            id: this.nextId(live),
+            severity: 'warning',
+            title: t('notice.startedTokens.title'),
+            description: t('notice.startedTokens.description', {
+              limit: limit.toLocaleString(currentLocale()),
+            }),
+            after: agentEntryBefore(live.thread),
+          },
+        },
+      ])
+      void this.cancel(live.id).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not stop ${live.id} at its token limit: ${(error as Error).message}`,
+        )
+      })
+    })
   }
 
   /** Applies one patch and queues it to send; false for one the thread could not take. */
@@ -17138,6 +17196,11 @@ export class SessionManager {
     return [...ports]
   }
 
+  /** The sessions each port shows in front now. */
+  shownByPort(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.shown
+  }
+
   /** User settings controlling agent/Bot auto-archiving (Settings › Conversation). */
   private autoArchiveSettings(): AutoArchiveSettings {
     const settings = this.deps.settings()
@@ -18188,6 +18251,52 @@ export class SessionManager {
       return await this.wakeQueuedItem(live, id, false)
     }
     return 'queued'
+  }
+
+  /**
+   * Whether the session is one its agent may set timers in and be woken by them: the user's own or
+   * one another session started, still in the list.
+   */
+  takesTimers(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record?.origin === 'user' && !this.isArchived(record) && !this.isProjectArchived(record)
+  }
+
+  /** The agent's own timer came due: its session gets `text` from Kettu, after a running turn. */
+  async wakeByTimer(
+    sessionId: string,
+    text: string,
+    due: () => boolean,
+  ): Promise<StepSendDelivery> {
+    if (!this.takesTimers(sessionId)) throw notFound(t('session.notFound'))
+    this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: false })
+    const tokenLimit = this.tokenLimitReached(await this.revive(sessionId))
+    if (tokenLimit !== null) {
+      throw new HostError(
+        'restricted',
+        t('session.startedTokens', { limit: tokenLimit.toLocaleString(currentLocale()) }),
+      )
+    }
+    return this.sendFromKettu(sessionId, text, due)
+  }
+
+  /** The thread says that timers of its agent went without waking it. */
+  async noteDroppedTimers(sessionId: string, title: string, description: string): Promise<void> {
+    if (!this.takesTimers(sessionId)) return
+    const live = await this.revive(sessionId)
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: 'warning',
+          title,
+          description,
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
   }
 
   /**
@@ -40993,6 +41102,13 @@ export class SessionManager {
     if (live.record.worktree?.removed === 'branch') {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
+    const tokenLimit = this.tokenLimitReached(live)
+    if (tokenLimit !== null) {
+      throw new HostError(
+        'restricted',
+        t('session.startedTokens', { limit: tokenLimit.toLocaleString(currentLocale()) }),
+      )
+    }
     const effectiveFrom =
       from ??
       (live.record.origin === 'bot_work' && live.record.bot
@@ -42045,7 +42161,7 @@ export class SessionManager {
     const completedAt = this.now()
     const round = turnRoundOf(live.thread, entryId)
     const pos = live.positions.get(entryId)
-    const text = reportText(agent, live.id, stopReason, round)
+    const text = reportText(agent, live.id, stopReason, round, turn.tokenLimit)
     this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
     const from: FromSession = {
       sessionId: live.id,
@@ -44433,7 +44549,7 @@ export class SessionManager {
   /**
    * Reconciles running-session snapshots from the previous launch (update restart, graceful
    * quit/restart, or unexpected crash) and flags affected user sessions with a persisted
-   * `interrupted` marker. Never auto-sends prompts or silently re-runs interrupted turns.
+   * `interrupted` marker. Sends nothing itself: `autoResumeInterrupted` does, where settings allow.
    */
   async reconcileInterruptedOnStartup(pendingUpdate?: UpdateResumeFile | null): Promise<string[]> {
     if (this.stopped) return []
@@ -44614,11 +44730,19 @@ export class SessionManager {
     }
   }
 
-  /** Whether post-update auto-resume is enabled in host settings (defaults to true). */
-  private autoResumeAfterUpdateEnabled(): boolean {
-    return (
-      this.deps.settings().autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate
-    )
+  /**
+   * Whether the settings let a session cut off for `reason` carry on by itself: after an update by
+   * default, after a crash or an ordinary restart only where the user turned it on.
+   */
+  private autoResumesAfter(reason: SessionInterruptedReason): boolean {
+    const settings = this.deps.settings()
+    return reason === 'update'
+      ? (settings.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate)
+      : (settings.autoResumeAfterRestart ?? DEFAULT_SETTINGS.general.autoResumeAfterRestart)
+  }
+
+  private autoResumeEnabled(): boolean {
+    return this.autoResumesAfter('update') || this.autoResumesAfter('restart')
   }
 
   /** Configured max concurrent sessions auto-resumed after an update restart. */
@@ -44637,9 +44761,9 @@ export class SessionManager {
   }
 
   /**
-   * Whether a session is eligible for post-update auto-resume right now.
-   * Only `user` and non-paused `bot_main` sessions interrupted by an update (`reason === 'update'`)
-   * without `waitingForUser` qualify; `bot_work` is managed by `BotManager`.
+   * Whether a session is eligible for auto-resume right now.
+   * Only `user` and non-paused `bot_main` sessions without `waitingForUser` qualify, where the
+   * setting for what interrupted them is on; `bot_work` is managed by `BotManager`.
    */
   private isEligibleForUpdateAutoResume(sessionId: string): boolean {
     const record = this.records.get(sessionId)
@@ -44654,7 +44778,9 @@ export class SessionManager {
       return false
     }
     const interrupted = record.interrupted
-    if (!interrupted || interrupted.reason !== 'update' || interrupted.waitingForUser === true) {
+    if (!interrupted || interrupted.waitingForUser === true) return false
+    if (!this.autoResumesAfter(interrupted.reason)) return false
+    if (interrupted.reason !== 'update' && !isFreshInterruption(interrupted, this.now())) {
       return false
     }
     if (record.worktree && record.worktree.removed !== undefined) return false
@@ -44712,20 +44838,20 @@ export class SessionManager {
     })
   }
 
-  /** Cancels any still-queued post-update auto-resumes when the user turns off the setting. */
-  autoResumeAfterUpdateSettingChanged(enabled: boolean): void {
-    if (!enabled) {
-      this.updateAutoResumeQueue.length = 0
-    }
+  /** Drops what waits to auto-resume and no longer may, once the user changed the settings. */
+  autoResumeSettingsChanged(): void {
+    const kept = this.updateAutoResumeQueue.filter((id) => this.isEligibleForUpdateAutoResume(id))
+    this.updateAutoResumeQueue.splice(0, this.updateAutoResumeQueue.length, ...kept)
   }
 
   /**
-   * Automatically resumes sessions interrupted by this launch's app update restart (`reason: 'update'`),
-   * skipping `waitingForUser` sessions and throttling startup concurrency (most recently active first).
+   * Automatically resumes sessions this launch found interrupted, by an update restart or, where the
+   * user turned it on, by a crash or an ordinary restart, skipping `waitingForUser` sessions and
+   * throttling startup concurrency (most recently active first).
    * Sessions that cannot safely resume remain flagged `interrupted` for explicit manual recovery.
    */
-  async autoResumeAfterUpdate(sessionIds: readonly string[]): Promise<void> {
-    if (this.stopped || !this.autoResumeAfterUpdateEnabled()) return
+  async autoResumeInterrupted(sessionIds: readonly string[]): Promise<void> {
+    if (this.stopped || !this.autoResumeEnabled()) return
     const seen = new Set<string>([...this.updateAutoResumeQueue, ...this.updateAutoResuming])
     const candidates: { sessionId: string; activityAt: number }[] = []
     for (const sessionId of sessionIds) {
@@ -44769,7 +44895,7 @@ export class SessionManager {
     try {
       do {
         this.updateAutoResumeDrainAgain = false
-        if (this.stopped || !this.autoResumeAfterUpdateEnabled()) {
+        if (this.stopped || !this.autoResumeEnabled()) {
           this.updateAutoResumeQueue.length = 0
           return
         }
@@ -44778,7 +44904,7 @@ export class SessionManager {
         const wave: Promise<void>[] = []
         while (
           !this.stopped &&
-          this.autoResumeAfterUpdateEnabled() &&
+          this.autoResumeEnabled() &&
           this.updateAutoResumeQueue.length > 0 &&
           this.updateAutoResuming.size < limit
         ) {
@@ -44794,7 +44920,7 @@ export class SessionManager {
           this.pruneUpdateAutoResuming()
           if (
             !this.stopped &&
-            this.autoResumeAfterUpdateEnabled() &&
+            this.autoResumeEnabled() &&
             this.updateAutoResumeQueue.length > 0 &&
             this.updateAutoResuming.size < limit
           ) {
@@ -44821,7 +44947,7 @@ export class SessionManager {
     this.resumingInterrupted.add(sessionId)
     let started = false
     try {
-      if (this.stopped || !this.autoResumeAfterUpdateEnabled()) return
+      if (this.stopped || !this.autoResumeEnabled()) return
       if (!this.isEligibleForUpdateAutoResume(sessionId)) return
       const record = this.records.get(sessionId)
       if (!record?.interrupted) return
@@ -44830,7 +44956,7 @@ export class SessionManager {
       if (!(await isFolder(record.projectPath))) {
         this.deps.diagnostics.log(
           'info',
-          `Skipped post-update auto-resume for ${sessionId}: project directory is missing`,
+          `Skipped auto-resume for ${sessionId}: project directory is missing`,
         )
         return
       }
@@ -44845,7 +44971,7 @@ export class SessionManager {
         if (!worktreeReady) {
           this.deps.diagnostics.log(
             'info',
-            `Skipped post-update auto-resume for ${sessionId}: worktree is not ready (${worktreeState})`,
+            `Skipped auto-resume for ${sessionId}: worktree is not ready (${worktreeState})`,
           )
           return
         }
@@ -44856,7 +44982,7 @@ export class SessionManager {
       if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled(agentId)) {
         this.deps.diagnostics.log(
           'info',
-          `Skipped post-update auto-resume for ${sessionId}: agent ${agentId} is unavailable or disabled`,
+          `Skipped auto-resume for ${sessionId}: agent ${agentId} is unavailable or disabled`,
         )
         return
       }
@@ -44869,20 +44995,42 @@ export class SessionManager {
       ) {
         this.deps.diagnostics.log(
           'info',
-          `Skipped post-update auto-resume for ${sessionId}: agent ${agentId} is ${agentStatus.state} (signIn=${agentStatus.signIn})`,
+          `Skipped auto-resume for ${sessionId}: agent ${agentId} is ${agentStatus.state} (signIn=${agentStatus.signIn})`,
         )
         return
       }
 
+      const { reason } = record.interrupted
+      if (reason !== 'update') {
+        const times = nextAutoResumes(record.autoResumes, this.now())
+        if (!times) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Left ${sessionId} for the user: it was cut off again right after being auto-resumed`,
+          )
+          return
+        }
+        // Stored before anything starts, so a session that takes the host down is counted.
+        record.autoResumes = times
+        this.saveIndex(sessionId)
+        if (!(await this.deps.file.flushWritten())) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Skipped auto-resume for ${sessionId}: the attempt could not be stored`,
+          )
+          return
+        }
+      }
+
       const live = await this.revive(sessionId)
-      if (this.stopped || live.closing || live.removing || !this.autoResumeAfterUpdateEnabled()) {
+      if (this.stopped || live.closing || live.removing || !this.autoResumeEnabled()) {
         return
       }
       if (!this.isEligibleForUpdateAutoResume(sessionId)) return
       if (live.thread.session.heldOutside) {
         this.deps.diagnostics.log(
           'info',
-          `Skipped post-update auto-resume for ${sessionId}: session is open in an external terminal`,
+          `Skipped auto-resume for ${sessionId}: session is open in an external terminal`,
         )
         return
       }
@@ -44903,15 +45051,13 @@ export class SessionManager {
       if (live.thread.session.status === 'closed') {
         await this.attachClosed(live)
       }
-      if (this.stopped || live.closing || live.removing || !this.autoResumeAfterUpdateEnabled()) {
+      if (this.stopped || live.closing || live.removing || !this.autoResumeEnabled()) {
         return
       }
       if (!this.isEligibleForUpdateAutoResume(sessionId)) return
       const interrupted = live.record.interrupted
       if (
         !interrupted ||
-        interrupted.reason !== 'update' ||
-        interrupted.waitingForUser === true ||
         live.thread.session.heldOutside ||
         !canSend(live.thread.session.status) ||
         live.turn !== null ||
@@ -44926,7 +45072,10 @@ export class SessionManager {
 
       this.reportsSent.delete(sessionId)
       delete live.record.cancelledLimit
-      const promptText = interruptedResumePrompt(interrupted)
+      const promptText =
+        interrupted.reason === 'update'
+          ? interruptedResumePrompt(interrupted)
+          : restartResumePrompt(interrupted)
       this.sendPrompt(
         live,
         [{ type: 'text', text: promptText }],
@@ -44937,11 +45086,11 @@ export class SessionManager {
         true,
       )
       started = true
-      this.deps.diagnostics.log('info', `Auto-resumed session ${sessionId} after update restart`)
+      this.deps.diagnostics.log('info', `Auto-resumed session ${sessionId} after ${reason}`)
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
-        `Could not auto-resume session ${sessionId} after update: ${(error as Error).message}`,
+        `Could not auto-resume session ${sessionId}: ${(error as Error).message}`,
       )
     } finally {
       this.updateAutoResumeLaunching.delete(sessionId)

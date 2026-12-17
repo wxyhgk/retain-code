@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { activeBrowserControl } from '@shared/browser'
+import type { RequestRetry } from '@shared/thread'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { duration, tokens } from '@renderer/lib/format'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
@@ -11,7 +12,7 @@ import { deviceInUse, useDevicesStore } from '@renderer/stores/devices'
 import { terminalInUse, useTerminalsStore } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { StatusGlint, TurnDots } from './turn-dots'
-import { askedStep, replicaTurnPhase, replicaWritingId, turnTokens } from './turn-phase'
+import { askedStep, replicaTurnPhase, replicaWritingId, turnRetry, turnTokens } from './turn-phase'
 
 /** Phases in which the agent thinks or writes rather than works in the app it uses. */
 const QUIET_PHASES = new Set([
@@ -64,12 +65,73 @@ export function TurnClock({ since }: { since: number }) {
   return <span className="tabular">{duration(elapsed - (elapsed % 1000))}</span>
 }
 
+const secondsTo = (end: number) => Math.max(0, Math.ceil((end - Date.now()) / 1000))
+
+/**
+ * The whole seconds left of a retry's wait, 0 once it is over or when the agent told of none. It
+ * never counts from more than the wait itself, since another computer's clock may differ.
+ */
+function useWaitLeft({ at, waitMs }: RequestRetry): number {
+  const [end] = useState(() => {
+    const now = Date.now()
+    return waitMs === null ? 0 : Math.min(at + waitMs, now + waitMs)
+  })
+  const [left, setLeft] = useState(() => secondsTo(end))
+  useEffect(() => {
+    if (left === 0) return
+    const timer = setTimeout(
+      () => setLeft(secondsTo(end)),
+      Math.max(0, end - Date.now() - (left - 1) * 1000) + 5,
+    )
+    return () => clearTimeout(timer)
+  }, [end, left])
+  return left
+}
+
+/** That the agent sends a failed request again, when, and which try it is, where it said so. */
+function RetryLabel({ retry }: { retry: RequestRetry }) {
+  const { t } = useTranslation('session')
+  const left = useWaitLeft(retry)
+  const { attempt, max } = retry
+  const which =
+    attempt === null
+      ? null
+      : max === null
+        ? t('thread.retry.attempt', { attempt })
+        : t('thread.retry.attemptOf', { attempt, max })
+  const text =
+    left > 0 ? t('thread.retry.in', { time: duration(left * 1000) }) : t('thread.retry.now')
+  return (
+    <>
+      {/* Read out once for each try; the count below changes every second. */}
+      <span className="sr-only">{[t('thread.retry.now'), which].filter(Boolean).join(', ')}</span>
+      <span
+        aria-hidden
+        className="ks-status__label ks-status__label--shimmer tabular min-w-0 animate-in truncate animation-duration-(--duration-base) fade-in slide-in-from-bottom-1"
+        data-text={text}
+      >
+        {text}
+        <StatusGlint text={text} />
+      </span>
+      {which !== null && (
+        <>
+          <i aria-hidden>·</i>
+          <span aria-hidden className="tabular">
+            {which}
+          </span>
+        </>
+      )}
+    </>
+  )
+}
+
 /**
  * The running turn's status, the thread's last line at the left, where the reply will start: how
  * long it has run, its tokens and its phase, with the attention dot in place of the running dots
  * while it waits for you: to answer, to do a step it asked for, or to hand back the page or the
  * app you took over. While the agent writes a message, that message's own label carries the
- * turn, so this line steps aside: two turn marks never show at once.
+ * turn, so this line steps aside: two turn marks never show at once. While the agent sends a failed
+ * request again, the line says so in the phase's place.
  */
 export const TurnStatus = memo(function TurnStatus({
   sessionId,
@@ -89,6 +151,7 @@ export const TurnStatus = memo(function TurnStatus({
   )
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) !== null)
   const asked = useThreadsStore((s) => askedStep(s.replicas[sessionId]?.state))
+  const retry = useThreadsStore((s) => turnRetry(s.replicas[sessionId]?.state))
   // The session's page on this computer: the user holds it, or a call of the agent's acts on it.
   const page = useBrowserStore((s) => {
     const control = activeBrowserControl(s.bySession[sessionId])
@@ -167,22 +230,26 @@ export const TurnStatus = memo(function TurnStatus({
           {separator}
         </>
       )}
-      <span
-        key={
-          asked ??
-          page ??
-          (appHeld ? 'app-held' : holding !== null ? 'held' : appUsed ? 'app' : device.state) ??
-          phase
-        }
-        className={cn(
-          'ks-status__label min-w-0 animate-in truncate animation-duration-(--duration-base) fade-in slide-in-from-bottom-1',
-          !waiting && 'ks-status__label--shimmer',
-        )}
-        data-text={!waiting ? text : undefined}
-      >
-        {text}
-        {!waiting && <StatusGlint text={text} />}
-      </span>
+      {retry && !waiting ? (
+        <RetryLabel key={retry.at} retry={retry} />
+      ) : (
+        <span
+          key={
+            asked ??
+            page ??
+            (appHeld ? 'app-held' : holding !== null ? 'held' : appUsed ? 'app' : device.state) ??
+            phase
+          }
+          className={cn(
+            'ks-status__label min-w-0 animate-in truncate animation-duration-(--duration-base) fade-in slide-in-from-bottom-1',
+            !waiting && 'ks-status__label--shimmer',
+          )}
+          data-text={!waiting ? text : undefined}
+        >
+          {text}
+          {!waiting && <StatusGlint text={text} />}
+        </span>
+      )}
     </div>
   )
 })

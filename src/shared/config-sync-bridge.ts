@@ -143,6 +143,7 @@ export interface HostSyncRoutineItem {
   scope: PermissionScope
   permissionMode?: Routine['permissionMode']
   allowSubsessions?: boolean
+  quiet?: boolean
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */

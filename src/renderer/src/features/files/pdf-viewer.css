@@ -82,6 +82,20 @@
   cursor: default;
   user-select: none;
 }
+/* A match lies over the page's picture, so its tint lets the letters through. */
+.kp-pdf .textLayer .highlight {
+  --find-tint: color-mix(in srgb, var(--mark) 70%, transparent);
+  background: var(--find-tint);
+}
+.kp-pdf .textLayer .highlight.appended {
+  position: static;
+  font-size: inherit;
+  transform: none;
+}
+.kp-pdf .textLayer .highlight.selected {
+  --find-tint: color-mix(in srgb, var(--attention-dot) 45%, transparent);
+  scroll-margin-top: 56px;
+}
 .kp-pdf .textLayer ::selection {
   background: var(--selection);
   color: transparent;

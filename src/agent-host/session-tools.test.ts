@@ -827,6 +827,47 @@ describe('start_session limits', () => {
     expect(raised.start).toHaveBeenCalled()
   })
 
+  it('refuses a task nearly identical to one still running where the settings say so', async () => {
+    const task =
+      'Read src/agent-host/sessions.ts and list every place that writes to disk, with line numbers.'
+    const again =
+      'Read  src/agent-host/sessions.ts, and list every place that writes to disk with line numbers!'
+    const setup = (change: Partial<StartedSessionLimits>) => {
+      const started: ToolSession[] = []
+      const h = starting({ started, limits: limits(change) })
+      let seq = 0
+      h.start.mockImplementation(async () => {
+        const id = `started-${++seq}`
+        started.push(session(id, 'starter'))
+        return id
+      })
+      const ask = async (prompt: string, more: Record<string, unknown> = {}) =>
+        text(await h.tools.call(caller, 'start_session', { prompt, ...more }))
+      return { h, started, ask }
+    }
+
+    const off = setup({})
+    await off.ask(task).catch(() => {})
+    await off.ask(again).catch(() => {})
+    expect(off.h.start).toHaveBeenCalledTimes(2)
+
+    const on = setup({ refuseRepeats: true })
+    // Two at once, as an agent may call: the second sees the one still being started.
+    const both = await Promise.allSettled([on.ask(task), on.ask(again)])
+    expect(on.h.start).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(both)).toContain('nearly identical task')
+    expect(await on.ask(again)).toContain('started-1 is already working on a nearly identical task')
+    // Another task, or the same one for another model, is not a repeat.
+    await on.ask('Read src/main/ipc.ts and list every channel it handles.').catch(() => {})
+    await on.ask(task, { model: 'gpt-mini' }).catch(() => {})
+    expect(on.h.start.mock.calls.length).toBeGreaterThanOrEqual(2)
+    // Once the first has ended, the task may be given again.
+    const before = on.h.start.mock.calls.length
+    on.started[0] = { ...on.started[0]!, status: 'ready' }
+    await on.ask(task).catch(() => {})
+    expect(on.h.start.mock.calls.length).toBe(before + 1)
+  })
+
   it('does not impose a daily cap once finished child sessions are archived', async () => {
     const manyArchivedToday = today(50)
     const allowed = starting({ started: manyArchivedToday, limits: limits({ working: 3 }) })
@@ -7402,7 +7443,7 @@ describe('parallel start_session child limits (#5966)', () => {
     })
     const tools = makeToolDeps({
       sessions: records,
-      limits: { ...limits, reports: null },
+      limits: { ...DEFAULT_STARTED_LIMITS, ...limits },
       start: startMock,
     })
     return { tools, records, startMock }
@@ -7454,7 +7495,7 @@ describe('parallel start_session child limits (#5966)', () => {
     const archived: string[] = []
     const tools = makeToolDeps({
       sessions: records,
-      limits: { working: 1, unarchived: 1, reports: null },
+      limits: { ...DEFAULT_STARTED_LIMITS, working: 1, unarchived: 1 },
       start: async (ownerId: string) => {
         await Promise.resolve()
         if (failFirst) {

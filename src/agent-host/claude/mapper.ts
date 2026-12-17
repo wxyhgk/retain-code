@@ -3,12 +3,13 @@
 // session, which Kettu shows as a session of its own; everything else to the session it came on.
 
 import path from 'node:path'
-import type {
-  BackgroundTaskView,
-  PlanItem,
-  SlashCommand,
-  ToolEntry,
-  UserContent,
+import {
+  requestRetry,
+  type BackgroundTaskView,
+  type PlanItem,
+  type SlashCommand,
+  type ToolEntry,
+  type UserContent,
 } from '@shared/thread'
 import { kettuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
@@ -262,6 +263,8 @@ export class ClaudeMapper {
   private readonly subagentModels = new Map<string, string>()
   /** When the main thread last sent the model something: a tool result, a retry or a message's end. */
   private lastSentAt: number | null = null
+  /** Whether the session shows a request sent again that the model has not answered yet. */
+  private retrying = false
   /** The main thread's request streaming now, timed for its speed. */
   private timing: RequestTiming | null = null
   /** Artifact writes whose arguments stream now, by `<lane>:<block index>`. */
@@ -288,6 +291,22 @@ export class ClaudeMapper {
 
   /** What one live message adds to the sessions it belongs to; null for one Kettu does not know. */
   live(message: SdkMessage): Delivery[] | null {
+    const { type } = message
+    const answered = type === 'stream_event' || type === 'assistant' || type === 'user'
+    if (!this.retrying || !answered) return this.mapped(message)
+    this.retrying = false
+    const settled: Delivery = {
+      sessionId: this.sessionId,
+      map: () => {
+        const out = output()
+        out.patches.push({ op: 'session.update', changes: { retry: null } })
+        return out
+      },
+    }
+    return [settled, ...(this.mapped(message) ?? [])]
+  }
+
+  private mapped(message: SdkMessage): Delivery[] | null {
     switch (message.type) {
       case 'stream_event':
         return this.streamEvent(message as StreamEvent)
@@ -1158,7 +1177,22 @@ export class ClaudeMapper {
       case 'api_retry':
         // The request goes out again, so its first token is timed from the retry.
         this.lastSentAt = Date.now()
-        return []
+        this.retrying = true
+        return [
+          {
+            sessionId: parent,
+            map: (ctx) => {
+              const out = output()
+              const retry = requestRetry(ctx.now, {
+                attempt: message.attempt,
+                max: message.max_retries,
+                waitMs: message.retry_delay_ms,
+              })
+              out.patches.push({ op: 'session.update', changes: { retry } })
+              return out
+            },
+          },
+        ]
       case 'init':
       case 'session_state_changed':
       case 'hook_started':

@@ -68,6 +68,8 @@ export const SCOPES: readonly SearchScope[] = GLOBAL_SEARCH_SCOPES
 
 /** Rows of Recent, the empty All view. */
 export const RECENT_LIMIT = 6
+/** Rows of the sessions open on the user's other devices, above Recent. */
+export const ELSEWHERE_LIMIT = 3
 /** Rows per group while All shows matches. */
 export const ALL_GROUP_LIMIT = 3
 /** Rows of a scope while the field is empty, and while it holds a query. */
@@ -175,7 +177,7 @@ export interface SearchPlugin {
 }
 
 /** A plugin's group is keyed by its host and its id: one plugin can be on several hosts. */
-export type GroupKey = SearchKind | 'recent' | `plugin:${string}`
+export type GroupKey = SearchKind | 'elsewhere' | 'recent' | `plugin:${string}`
 
 export interface ResultGroup {
   key: GroupKey
@@ -223,6 +225,7 @@ export interface SearchResults {
 }
 
 const NO_GROUPS: ReadonlySet<string> = new Set()
+const NO_SESSIONS: ReadonlyMap<string, string> = new Map()
 
 function byRecency(a: SearchEntry, b: SearchEntry): number {
   return b.at - a.at
@@ -233,13 +236,15 @@ function byRecency(a: SearchEntry, b: SearchEntry): number {
  * except for conversations, which the host has matched already. Matches rank by relevance tier
  * first (exact title/handle, primary text, then metadata) and recency within a tier. An empty
  * query lists Recent and the actions in All, and the latest few of a scope; All groups a query's
- * matches by kind, a few each, and a scope lists more.
+ * matches by kind, a few each, and a scope lists more. `elsewhere` names the devices that have a
+ * session open, by its id: those come first while the query is empty.
  */
 export function runSearch(
   entries: readonly SearchEntry[],
   query: string,
   scope: SearchScope,
   expanded: ReadonlySet<string> = NO_GROUPS,
+  elsewhere: ReadonlyMap<string, string> = NO_SESSIONS,
 ): SearchResults {
   const words = queryWords(query)
   const found = filterSearchEntries(entries, words)
@@ -274,7 +279,20 @@ export function runSearch(
       groups.push({ key: kind, items: items.slice(0, limit), total: items.length })
     }
   } else if (words.length === 0) {
-    const recent = found.filter((entry) => GLOBAL_RECENT_KINDS.has(entry.kind)).sort(byRecency)
+    const openElsewhere = (byKind.get('session') ?? [])
+      .flatMap((entry) => {
+        const devices = entry.kind === 'session' ? elsewhere.get(entry.sessionId) : undefined
+        return devices === undefined ? [] : [{ ...entry, trailing: devices }]
+      })
+      .sort(byRecency)
+      .slice(0, ELSEWHERE_LIMIT)
+    if (openElsewhere.length > 0) {
+      groups.push({ key: 'elsewhere', items: openElsewhere, total: openElsewhere.length })
+    }
+    const above = new Set(openElsewhere.map((entry) => entry.key))
+    const recent = found
+      .filter((entry) => GLOBAL_RECENT_KINDS.has(entry.kind) && !above.has(entry.key))
+      .sort(byRecency)
     if (recent.length > 0) {
       const items = recent.slice(0, RECENT_LIMIT)
       groups.push({ key: 'recent', items, total: items.length })

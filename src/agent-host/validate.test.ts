@@ -4,6 +4,7 @@ import {
   REMOVED_PLUGIN_METHODS,
   THOUGHT_TRANSLATE_MAX_CHARS,
 } from '@shared/agent-host'
+import { SESSION_DRAFT_CHARS } from '@shared/session-drafts'
 import { createValidators, promptContent } from './validate'
 
 const posix = createValidators('darwin')
@@ -647,6 +648,11 @@ describe('createValidators', () => {
       values: { on: true, note: 'x' },
     })
     rejects(() => posix['plugins.viewAction']({ pluginId, viewId: 'label' }))
+    expect(posix['plugins.editorPage']({ pluginId, editorId: 'board', path: '/etc' })).toEqual({
+      pluginId,
+      editorId: 'board',
+    })
+    rejects(() => posix['plugins.editorPage']({ pluginId, editorId: '../board' }))
     rejects(() => posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'a b' }))
     rejects(() =>
       posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', values: { a: 1 } }),
@@ -1517,6 +1523,13 @@ describe('createValidators', () => {
     rejects(() => windows['files.read']({ projectPath: 'C:\\p', path: '\\Windows\\a.ini' }))
     expect(windows['files.read']({ projectPath: 'C:\\p', path: 'src/a.ts' })).toMatchObject({})
 
+    const part = { projectPath: '/p', path: 'a.cube', offset: 4_194_304, length: 4_194_304 }
+    expect(posix['files.readBytes']({ ...part, extra: 1 })).toEqual(part)
+    rejects(() => posix['files.readBytes']({ ...part, length: part.length + 1 }))
+    rejects(() => posix['files.readBytes']({ ...part, offset: 32 * 1024 * 1024 }))
+    rejects(() => posix['files.readBytes']({ ...part, offset: -1 }))
+    rejects(() => posix['files.readBytes']({ projectPath: '/p', path: 'a.cube' }))
+
     // The host decides which files of the session's folder it serves.
     const preview = posix['files.preview']
     expect(preview({ sessionId: 's', path: 'site/index.html', extra: 1 })).toEqual({
@@ -1592,6 +1605,25 @@ describe('createValidators', () => {
     rejects(() => search({ projectPath: '/p', query: 'x'.repeat(4_097) }))
     rejects(() => search({ projectPath: '/p' }))
     rejects(() => search({ projectPath: 'p', query: 'x' }))
+
+    const replace = posix['files.replace']
+    const replacing = { projectPath: '/p', paths: ['a.ts'], query: 'x', replacement: '' }
+    expect(replace({ ...replacing, matchCase: true, extra: 1 })).toEqual({
+      ...replacing,
+      matchCase: true,
+    })
+    rejects(() => replace({ ...replacing, query: '' }))
+    rejects(() => replace({ ...replacing, replacement: 1 }))
+    rejects(() => replace({ ...replacing, paths: [] }))
+    rejects(() => replace({ ...replacing, paths: ['/a.ts'] }))
+
+    const version = posix['files.versionText']
+    expect(version({ projectPath: '/p', path: 'a.ts', at: 1 })).toEqual({
+      projectPath: '/p',
+      path: 'a.ts',
+      at: 1,
+    })
+    rejects(() => version({ projectPath: '/p', path: 'a.ts', at: '../1' }))
 
     const sessionSearch = posix['sessions.search']
     expect(sessionSearch({ query: 'needle', extra: 1 })).toEqual({ query: 'needle' })
@@ -4679,6 +4711,8 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['routines.create']({ ...routineBase, permissionMode: 'invalid' }))
     rejects(() => posix['routines.create']({ ...routineBase, allowSubsessions: 'yes' }))
+    expect(posix['routines.create']({ ...routineBase, quiet: true })).toMatchObject({ quiet: true })
+    rejects(() => posix['routines.create']({ ...routineBase, quiet: 'yes' }))
 
     // 校验 readRoots 合法绝对路径、清空、相对路径、NUL 与数量上限。
     expect(
@@ -5450,6 +5484,30 @@ describe('static model provider requests', () => {
     })
     for (const bad of ['false', 0, null, {}]) {
       rejects(() => posix['sessions.show']({ sessionIds: ['sess-1'], focused: bad }))
+    }
+  })
+
+  it('validates sessions.setDraft text, size and age', () => {
+    const fn = posix['sessions.setDraft']
+    expect(fn({ sessionId: 'sess-1', text: ' a\n', ageMs: 5, by: 'x' })).toEqual({
+      sessionId: 'sess-1',
+      text: ' a\n',
+      ageMs: 5,
+    })
+    expect(fn({ sessionId: 'sess-1', text: '', ageMs: 0 })).toEqual({
+      sessionId: 'sess-1',
+      text: '',
+      ageMs: 0,
+    })
+    const longest = 'x'.repeat(SESSION_DRAFT_CHARS)
+    expect(fn({ sessionId: 'sess-1', text: longest, ageMs: 0 }).text).toBe(longest)
+    rejects(() => fn({ sessionId: 'sess-1', text: `${longest}x`, ageMs: 0 }))
+    rejects(() => fn({ sessionId: '', text: 'a', ageMs: 0 }))
+    for (const text of [undefined, null, 1, {}, ['a']]) {
+      rejects(() => fn({ sessionId: 'sess-1', text, ageMs: 0 }))
+    }
+    for (const ageMs of [undefined, null, '1', -1, 0.5, Number.NaN, Infinity]) {
+      rejects(() => fn({ sessionId: 'sess-1', text: 'a', ageMs }))
     }
   })
 

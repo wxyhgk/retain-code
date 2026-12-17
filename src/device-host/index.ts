@@ -2,6 +2,7 @@
 // the host's channels. The only file of the host that uses Electron.
 
 import { startHostInspector } from '@shared/log/debug-inspector'
+import { watchLoopStalls } from '@shared/log/loop-stalls'
 import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
 import type { MainToDeviceHost } from '@shared/host-control'
@@ -10,6 +11,7 @@ import { parsePortDevice } from '@shared/remote/device'
 import { startDeviceHost } from './start'
 
 startHostLog('device-host')
+watchLoopStalls()
 startHostInspector()
 
 const parentPort = process.parentPort

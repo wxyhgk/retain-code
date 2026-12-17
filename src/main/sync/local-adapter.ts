@@ -35,6 +35,7 @@ import { isRelayRoutingMode } from '@shared/remote/relay'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { OwnRelayConfig, SettingsPatch } from '@shared/settings'
+import type { SshCredentialSecret } from '@shared/ssh-vault'
 import { THEME_ID } from '@shared/themes'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
@@ -43,6 +44,7 @@ import type { MarketKeys } from '../market-keys'
 import type { SettingsStore } from '../settings'
 import type { SshSecretsStore } from '../ssh-secrets'
 import type { SshVault } from '../ssh-vault'
+import { configCredentialId, type SshKeyFiles } from './ssh-key-files'
 import type { ThemeStore } from '../themes'
 import type {
   LocalSyncAdapter,
@@ -112,6 +114,8 @@ export interface DesktopLocalSyncAdapterDeps {
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
   sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete'>
+  /** Puts the keys managed servers read from this computer's disk among the synced ones. */
+  sshKeyFiles?: SshKeyFiles
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
   ownRelayKey?: {
     read(): Promise<string | null>
@@ -530,8 +534,18 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const workflows = await readWorkflowsDir(this.workflowsDir, pluginWorkflowIds)
 
     const sshSnapshot = this.deps.sshVault ? this.deps.sshVault.snapshot() : null
-    const sshBookmarks = sshSnapshot ? sshSnapshot.servers : []
-    const sshCredentials = sshSnapshot ? sshSnapshot.credentials : []
+    let storedSshSecrets: Record<string, SshCredentialSecret> | null = null
+    try {
+      storedSshSecrets = this.deps.sshSecrets?.pushPayload().byId ?? null
+    } catch {
+      // Reported as unavailable with the other secrets below.
+    }
+    const portableSsh =
+      sshSnapshot && storedSshSecrets && this.deps.sshKeyFiles
+        ? await this.deps.sshKeyFiles.portable(sshSnapshot, storedSshSecrets)
+        : null
+    const sshBookmarks = portableSsh?.servers ?? sshSnapshot?.servers ?? []
+    const sshCredentials = portableSsh?.credentials ?? sshSnapshot?.credentials ?? []
     const skillRefs = file.marketplace.skills.filter(
       (skill) => skill.source !== 'local' && skill.source !== 'plugin',
     )
@@ -576,7 +590,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
       if (this.deps.sshSecrets) {
         try {
-          vault.sshSecrets = this.deps.sshSecrets.pushPayload().byId
+          vault.sshSecrets = { ...this.deps.sshSecrets.pushPayload().byId, ...portableSsh?.secrets }
+          if (portableSsh?.incomplete) unavailableScopes.push('secrets.ssh')
         } catch {
           unavailableScopes.push('secrets.ssh')
         }
@@ -1824,7 +1839,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             let resolvedCredentialId: string | null | undefined = undefined
             let missingCredential = false
 
-            if (item.signIn === 'ssh_config') {
+            // This computer's own ssh_config still signs the server in; the key it names went to the
+            // others under an id of its own.
+            const fromConfigHere =
+              existingServer?.signIn === 'ssh_config' &&
+              item.credentialId === configCredentialId(item.id) &&
+              !snap.credentials.some((c) => c.id === item.credentialId)
+            if (item.signIn === 'ssh_config' || fromConfigHere) {
               resolvedSignIn = 'ssh_config'
               resolvedCredentialId = null
             } else if (item.credentialId) {

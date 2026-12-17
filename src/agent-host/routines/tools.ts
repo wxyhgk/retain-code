@@ -680,7 +680,8 @@ export class RoutineTools {
         ? `, read roots ${view.readRoots.join(', ')}`
         : '') +
       (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
-      (view.allowSubsessions ? ', sub-sessions allowed' : '')
+      (view.allowSubsessions ? ', sub-sessions allowed' : '') +
+      (view.quiet ? ', no notification when nothing is found' : '')
     const line =
       `- ${view.id} "${view.name}": ${state}${next}\n` +
       `  schedule: ${scheduleText(schedule)}\n` +
@@ -708,6 +709,7 @@ export class RoutineTools {
         web: view.scope.web,
         permissionMode: view.permissionMode ?? null,
         allowSubsessions: view.allowSubsessions === true,
+        quiet: view.quiet === true,
         timeLimitMinutes: view.timeLimitMinutes,
         activeRun: view.activeRun ? runData(view.activeRun) : null,
         lastRun: view.lastRun ? runData(view.lastRun) : null,
@@ -1296,6 +1298,7 @@ function runData(run: RoutineRun): Record<string, unknown> {
     startedAt: run.startedAt === null ? null : localTime(run.startedAt),
     endedAt: run.endedAt === null ? null : localTime(run.endedAt),
     error: run.error?.message ?? null,
+    ...(run.quiet ? { nothingToReport: true } : {}),
   }
 }
 

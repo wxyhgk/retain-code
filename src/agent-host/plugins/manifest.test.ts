@@ -1153,3 +1153,58 @@ describe('manifest catalog metadata parity (category, tags, locales, i18n, nativ
     expect(() => read(text)).toThrowError(expect.objectContaining({ code: 'invalid_params' }))
   })
 })
+
+describe('the file editors of a manifest', () => {
+  const EDITOR = {
+    id: 'board',
+    title: { en: 'Board' },
+    extensions: ['.Board.json'],
+    entry: './sh.kettu/board.html',
+  }
+  const editors = (list: unknown, permissions: unknown = ['files.editors']) =>
+    read(kettu({ permissions, editors: list }))
+
+  it('reads an editor, which is an option and edits text unless it says otherwise', () => {
+    expect(editors([EDITOR]).kettu?.editors).toEqual([
+      {
+        id: 'board',
+        title: { en: 'Board' },
+        extensions: ['.board.json'],
+        filenames: [],
+        entry: 'sh.kettu/board.html',
+        priority: 'option',
+        content: 'text',
+      },
+    ])
+  })
+
+  it('keeps the texts an editor looks for as they are written', () => {
+    const contains = ['Entering Gaussian System', '* O   R   C   A *']
+    expect(editors([{ ...EDITOR, contains }]).kettu?.editors[0]?.contains).toEqual(contains)
+  })
+
+  it('leaves editors out without the permission the user agrees to', () => {
+    const parsed = editors([EDITOR], [])
+    expect(parsed.kettu?.editors).toEqual([])
+    expect(parsed.warnings).toHaveLength(1)
+  })
+
+  it.each([
+    ['a page outside the package', { entry: './../board.html' }],
+    ['a page by an absolute path', { entry: '/etc/board.html' }],
+    ['a page that is not HTML', { entry: './board.js' }],
+    ['an extension without its dot', { extensions: ['json'] }],
+    ['an extension for every file', { extensions: ['.*'] }],
+    ['no file at all', { extensions: [] }],
+    ['a file name with a folder', { filenames: ['a/b.json'] }],
+    ['an id with a path', { id: '../x' }],
+    ['an unknown kind of content', { content: 'project' }],
+    ['no text to look for', { contains: [] }],
+    ['a blank text to look for', { contains: [' '] }],
+    ['a text to look for that is too long', { contains: ['x'.repeat(121)] }],
+  ])('refuses an editor with %s', (_, fields) => {
+    expect(() => editors([{ ...EDITOR, ...fields }])).toThrowError(
+      expect.objectContaining({ code: 'invalid_params' }),
+    )
+  })
+})

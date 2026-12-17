@@ -56,6 +56,8 @@ const TARGETS = {
   stop_session: [{ session: 'id' }],
   request_decision: ['title'],
   post_inbox: ['title'],
+  set_timer: ['note'],
+  cancel_timer: [],
   request_file_access: [],
   set_plan: [],
   report_problem: ['title'],

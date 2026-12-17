@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   CheckmarkCircle02Icon,
@@ -44,6 +44,7 @@ import {
   useTerminalsStore,
 } from '@renderer/stores/terminals'
 import { BlockCopy } from './block-frame'
+import { useBlockSource } from './block-source'
 import { blockCommand, isTranscript } from './command'
 
 /**
@@ -65,6 +66,8 @@ export function CommandBar({
   platform: Platform
 }) {
   const { t } = useTranslation('session')
+  const barRef = useRef<HTMLDivElement>(null)
+  useBlockSource(barRef, code, language)
   const command = blockCommand(code, language)
   const transcript = isTranscript(language)
   const projectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath)
@@ -100,6 +103,7 @@ export function CommandBar({
 
   return (
     <div
+      ref={barRef}
       data-block-frame=""
       data-kettu-slot="code-block"
       className="command-bar"

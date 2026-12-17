@@ -113,7 +113,9 @@ export function FileReviewDock({ panel, projectPath }: FileReviewDockProps) {
               panel={panel}
               item={item}
               number={index + 1}
-              onJump={() => openFile(item.projectPath, item.path, item.startLine)}
+              onJump={() =>
+                openFile(item.projectPath, item.path, item.startLine, { endLine: item.endLine })
+              }
             />
           ))}
         </ol>

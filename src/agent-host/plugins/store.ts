@@ -1,6 +1,7 @@
 // The host's record of each installed plugin: where it came from, the version in place, what it
 // holds, the ids its items are kept by, and an update that waits for the user.
 
+import { FILE_EDITORS_PERMISSION } from '@shared/file-editors'
 import path from 'node:path'
 import { isArtifactTypeName } from '@shared/artifact-types'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
@@ -31,6 +32,7 @@ import { isAbsolutePath } from '../paths'
 import { JsonFile, type LogFn, type Migration } from '../storage'
 import {
   parseActions,
+  parseEditors,
   parseBotChannels,
   parseChannels,
   parseLinks,
@@ -157,6 +159,25 @@ function viewsOf(value: unknown): PluginContents['views'] {
 function actionsOf(value: unknown): NonNullable<PluginContents['actions']> {
   try {
     return parseActions(value ?? undefined, 'actions', [])
+  } catch {
+    return []
+  }
+}
+
+/** The file editors a stored package declares; ones that no longer read are left out. */
+function editorsOf(
+  value: unknown,
+  permissions: readonly string[],
+): NonNullable<PluginContents['editors']> {
+  if (!permissions.includes(FILE_EDITORS_PERMISSION)) return []
+  // Kept without the leading `./` a manifest writes.
+  const declared = Array.isArray(value)
+    ? value.map((raw: unknown) =>
+        isRecord(raw) && typeof raw.entry === 'string' ? { ...raw, entry: `./${raw.entry}` } : raw,
+      )
+    : undefined
+  try {
+    return parseEditors(declared, 'editors', [])
   } catch {
     return []
   }
@@ -322,6 +343,7 @@ function contentsOf(value: unknown): PluginContents | null {
       : [],
     views: viewsOf(value.views),
     actions: actionsOf(value.actions),
+    editors: editorsOf(value.editors, permissions),
     ...refsOf(value, permissions),
     channels: channelsOf(value.channels),
     botChannels: botChannelsOf(value.botChannels, permissions),

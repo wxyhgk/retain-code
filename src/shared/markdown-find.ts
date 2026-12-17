@@ -21,14 +21,14 @@ export interface MarkdownPreviewFindContext {
   inFilesPanel: boolean
   /** True when `usedPane()?.kind === 'files'`. */
   usedFilesPane: boolean
-  /** True when the resolved Files panel currently renders a visible Markdown preview. */
-  hasVisibleMarkdownReader: boolean
+  /** True when the resolved Files panel shows a preview with a find bar: Markdown, PDF, Word, Excel. */
+  hasFindablePreview: boolean
 }
 
 /**
- * Whether plain `Mod+F` should route to the right-side Files pane's Markdown preview find bar.
- * Never intercepts CodeMirror's own search, terminals, built-in browser, modals, or non-Markdown
- * file previews, and leaves main-thread `find-in-session` untouched when Files is not active.
+ * Whether plain `Mod+F` should route to the right-side Files pane's preview find bar.
+ * Never intercepts CodeMirror's own search, terminals, built-in browser, modals, or previews without
+ * a find bar, and leaves main-thread `find-in-session` untouched when Files is not active.
  */
 export function canTriggerMarkdownPreviewFind(ctx: MarkdownPreviewFindContext): boolean {
   if (
@@ -42,7 +42,7 @@ export function canTriggerMarkdownPreviewFind(ctx: MarkdownPreviewFindContext): 
     return false
   }
   if (!ctx.inFilesPanel && !ctx.usedFilesPane) return false
-  return ctx.hasVisibleMarkdownReader
+  return ctx.hasFindablePreview
 }
 
 export interface MarkdownFindChunk {

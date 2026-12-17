@@ -125,6 +125,14 @@
 .kp-sheet__cell[data-kind='2'] {
   text-align: center;
 }
+.kp-sheet__cell[data-find] {
+  background: var(--mark);
+}
+.kp-sheet__cell[data-find='current'] {
+  background: color-mix(in srgb, var(--attention-dot) 30%, transparent);
+  outline: 2px solid var(--attention-dot);
+  outline-offset: -2px;
+}
 
 /* The labels stick to the edges from zero-sized bars, whose children lie at their own places. */
 .kp-sheet__bar {

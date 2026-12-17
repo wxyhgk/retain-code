@@ -44,7 +44,9 @@ import {
  * Stands in for a step's card while its group is folded. The group's line reads the icon, status
  * and times off its children's props, so it needs them even when nothing is drawn.
  */
-export function StepStub(props: Omit<StepFacts, 'glyph'> & { icon: ReactNode }): null {
+export function StepStub(
+  props: Omit<StepFacts, 'glyph'> & { icon: ReactNode; recovered?: boolean },
+): null {
   void props
   return null
 }
@@ -200,6 +202,7 @@ export function StepCard({
   duration,
   time,
   icon,
+  recovered = false,
   late = false,
 }: Omit<StepFacts, 'glyph'> & {
   sessionId: string
@@ -209,6 +212,8 @@ export function StepCard({
   note?: string
   rail?: boolean
   icon: ReactNode
+  /** A failed call that a later one in its run made good. */
+  recovered?: boolean
   /** Mounted after its run first opened, out of view, so it takes no part in the entrance. */
   late?: boolean
 }) {
@@ -239,6 +244,7 @@ export function StepCard({
   const facts = {
     'data-entry-id': entry.id,
     status,
+    recovered,
     startedAt,
     duration,
     time,

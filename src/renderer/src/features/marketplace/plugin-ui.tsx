@@ -14,6 +14,7 @@ import {
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { FILE_EDITORS_PERMISSION } from '@shared/file-editors'
 import { PLUGIN_FORMAT, pluginState } from '@shared/plugins'
 import type { InstalledKettuPlugin, PluginContents } from '@shared/plugins'
 import { communityName, type CommunityItem } from '@shared/market-community'
@@ -426,6 +427,10 @@ export function PluginRunsSection({ contents }: { contents: PluginContents }) {
               rows.map((row) => <PermissionLine key={row.permission} row={row} />)
             )}
           </>
+        ) : contents.editors?.length ? (
+          rows
+            .filter((row) => row.permission === FILE_EDITORS_PERMISSION)
+            .map((row) => <PermissionLine key={row.permission} row={row} />)
         ) : (
           <Line
             icon={InformationCircleIcon}

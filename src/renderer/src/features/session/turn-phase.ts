@@ -1,5 +1,5 @@
 import type { ControlStep } from '@shared/control'
-import type { SessionView, ThreadState } from '@shared/thread'
+import type { RequestRetry, SessionView, ThreadState } from '@shared/thread'
 import { effectiveTurnPhase, writingEntryId, type TurnPhase } from '@shared/turn-phase'
 
 export {
@@ -14,6 +14,16 @@ export {
 
 // These are read on every streamed chunk, so a long run of tool calls is read no further back.
 const LOOKBACK = 64
+
+/**
+ * The request the running turn sends to its model again, or null. One from before the turn started
+ * was left by a turn that ended while it still retried.
+ */
+export function turnRetry(state: ThreadState | null | undefined): RequestRetry | null {
+  const session = state?.session
+  if (!session?.retry || session.status !== 'running' || session.waitingBackground) return null
+  return session.retry.at >= (session.turnStartedAt ?? 0) ? session.retry : null
+}
 
 /** The step the agent asked the user to do on a surface, while its card waits; else null. */
 export function askedStep(state: ThreadState | null | undefined): ControlStep | null {
@@ -95,7 +105,9 @@ export function writingId(state: ThreadState | null | undefined): string | null 
  * reply has gone silent (>= 6 s) or been interleaved by a `plan` update.
  */
 export function replicaTurnPhase(replica: ReplicaPhaseSource | null | undefined): TurnPhase {
-  return effectiveTurnPhase(replica?.state, replica?.writingStalled ?? false)
+  // A reply whose request is sent again stopped where it was, as a stalled one does.
+  const stopped = replica?.writingStalled || turnRetry(replica?.state) !== null
+  return effectiveTurnPhase(replica?.state, stopped)
 }
 
 /**
@@ -103,7 +115,7 @@ export function replicaTurnPhase(replica: ReplicaPhaseSource | null | undefined)
  * once writing has stalled and yielded the turn mark back to `TurnStatus`.
  */
 export function replicaWritingId(replica: ReplicaPhaseSource | null | undefined): string | null {
-  if (!replica || replica.writingStalled) return null
+  if (!replica || replica.writingStalled || turnRetry(replica.state)) return null
   return writingId(replica.state)
 }
 

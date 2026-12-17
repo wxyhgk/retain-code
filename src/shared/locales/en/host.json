@@ -70,6 +70,7 @@
     "cannotArchive": "This session cannot be archived on its own",
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
+    "startedTokens": "This session reached the token limit for sessions agents start ({{limit}}). Only the user can carry it on, by writing there.",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
     "untitled": "Untitled session",
@@ -225,6 +226,14 @@
     }
   },
   "notice": {
+    "timerDropped": {
+      "late_one": "The agent’s timer was dropped because it came due more than a day ago",
+      "late_other": "{{count}} of the agent’s timers were dropped because they came due more than a day ago",
+      "failed_one": "The agent’s timer was dropped because the session couldn’t be woken",
+      "failed_other": "{{count}} of the agent’s timers were dropped because the session couldn’t be woken",
+      "off_one": "The agent’s timer was dropped because its timer tool is turned off",
+      "off_other": "{{count}} of the agent’s timers were dropped because its timer tool is turned off"
+    },
     "historyUnavailable": {
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."
@@ -345,6 +354,10 @@
     "computerStopped": {
       "title": "Stopped using the computer",
       "description": "Agents can use it again after your next message."
+    },
+    "startedTokens": {
+      "title": "Stopped at the token limit",
+      "description": "This session reached the {{limit}} tokens a session started by an agent may use. Write here to carry on, or change the limit in Settings › Agents."
     },
     "fullAccessNotCarried": {
       "title": "Full access was not carried over",
@@ -801,6 +814,7 @@
     "insideGit": "{{path}} is inside .git",
     "textTooLarge": "The text is larger than {{bytes}} bytes",
     "changedSinceRead": "{{path}} changed since it was read",
+    "versionGone": "That version of {{path}} is no longer kept.",
     "moveIntoItself": "{{path}} cannot move into itself",
     "copyIntoItself": "{{path}} cannot be copied into itself",
     "alreadyExists": "{{path}} already exists",
@@ -1951,7 +1965,9 @@
       "item": "{{path}} was left out: {{reason}}",
       "server": "The MCP server {{name}} was left out: {{reason}}",
       "cwd": "The MCP server {{name}} asks to start in {{cwd}}. Agents start it in the session’s folder instead.",
-      "hooks": "This plugin’s hooks don’t run in Kettu."
+      "hooks": "This plugin’s hooks don’t run in Kettu.",
+      "editorField": "The editor {{editor}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
+      "editorsPermission": "It declares file editors without the files.editors permission, so they’re left out."
     },
     "reason": {
       "entry": "it doesn’t fit the plugin format",
@@ -2004,7 +2020,10 @@
         "nameTaken": "Another one is named {{name}}.",
         "nameTakenFile": "A Kettu plugin’s own files have this name."
       }
-    }
+    },
+    "noEditorPage": "the page of its editor {{editor}}, {{path}}, isn’t in the package.",
+    "editorTooLarge": "the page of its editor {{editor}} is larger than {{mb}} MB.",
+    "editorGone": "This plugin doesn’t have that editor any more."
   },
   "commands": {
     "missingArguments": "/{{command}} wasn’t sent. It needs a value for {{names}}, typed after it.",

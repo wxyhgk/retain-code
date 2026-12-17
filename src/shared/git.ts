@@ -995,22 +995,31 @@ export const DEFAULT_WORKTREE_SETTINGS: ProjectWorktreeSettings = {
 }
 
 /**
- * Turns on `core.longpaths` for every git a process starts on Windows, through git's environment
+ * Sets a git configuration value for every git a process starts, through git's environment
  * variables after those already set, so no repository's config is changed.
  */
-export function withLongPaths<E extends Record<string, string | undefined>>(
+export function withGitConfig<E extends Record<string, string | undefined>>(
   env: E,
-  platform: Platform,
+  key: string,
+  value: string,
 ): E {
-  if (platform !== 'win32') return env
   const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10)
   const index = Number.isInteger(count) && count >= 0 ? count : 0
   return {
     ...env,
     GIT_CONFIG_COUNT: String(index + 1),
-    [`GIT_CONFIG_KEY_${index}`]: 'core.longpaths',
-    [`GIT_CONFIG_VALUE_${index}`]: 'true',
+    [`GIT_CONFIG_KEY_${index}`]: key,
+    [`GIT_CONFIG_VALUE_${index}`]: value,
   }
+}
+
+/** Turns on `core.longpaths` for every git a process starts on Windows. */
+export function withLongPaths<E extends Record<string, string | undefined>>(
+  env: E,
+  platform: Platform,
+): E {
+  if (platform !== 'win32') return env
+  return withGitConfig(env, 'core.longpaths', 'true')
 }
 
 /** Where a project's repository comes from: the project folder, found inside it, or added. */

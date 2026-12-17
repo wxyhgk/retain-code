@@ -1,0 +1,608 @@
+<!doctype html>
+<!-- Built by tools/build/plugin-chemistry.mjs from packages/plugin-chemistry/src; do not edit.
+     Licenses: packages/plugin-chemistry/THIRD-PARTY-NOTICES.md -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+#app,
+.page {
+  height: 100%;
+}
+[hidden] {
+  display: none !important;
+}
+.page {
+  display: flex;
+}
+.main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.side {
+  flex: none;
+  width: 380px;
+  overflow: auto;
+  border-left: 1px solid var(--border-subtle);
+}
+.stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.picture {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.picture canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  touch-action: none;
+}
+.picture canvas:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+.reading {
+  position: absolute;
+  left: 12px;
+  bottom: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  pointer-events: none;
+}
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  color: var(--text-tertiary);
+  text-align: center;
+  background: var(--bg-surface);
+}
+.player {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.player input {
+  flex: 1;
+  min-width: 60px;
+}
+.count {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+button,
+select,
+textarea,
+input[type='text'],
+input[type='number'] {
+  min-height: 26px;
+  padding: 2px 8px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+}
+button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+}
+button:hover,
+select:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+button[aria-pressed='true'] {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+button:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+pre:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+input[type='number'] {
+  width: 72px;
+}
+input[type='number']:invalid,
+input[type='text']:user-invalid,
+input.flagged:invalid,
+textarea:user-invalid {
+  border-color: var(--danger);
+}
+button:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+input[type='range'],
+input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--focus);
+}
+.segmented {
+  display: flex;
+}
+.segmented button {
+  border-radius: 0;
+}
+.segmented button + button {
+  margin-left: -1px;
+}
+.segmented button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.segmented button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+.icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+section {
+  padding: 12px 16px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+h2 {
+  margin: 0 0 8px;
+  font-weight: 600;
+  font-size: 13px;
+}
+p {
+  margin: 6px 0;
+}
+.hint {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.error {
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  font-size: 12px;
+  background: var(--danger-tint);
+  border-radius: 6px;
+}
+dl {
+  display: grid;
+  grid-template-columns: minmax(96px, auto) 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+dt {
+  color: var(--text-tertiary);
+}
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+dd.strong {
+  font-weight: 600;
+}
+.good {
+  color: var(--success);
+}
+.warn {
+  color: var(--warning);
+}
+.bad {
+  color: var(--danger);
+}
+.field,
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  margin: 6px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.fields .field {
+  margin: 0;
+}
+.field input[type='range'] {
+  flex: 1;
+  min-width: 90px;
+}
+.check {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.scroll {
+  max-height: 260px;
+  overflow: auto;
+}
+table {
+  width: 100%;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-collapse: collapse;
+}
+th {
+  position: sticky;
+  top: 0;
+  color: var(--text-tertiary);
+  font-weight: 400;
+  background: var(--bg-surface);
+}
+th,
+td {
+  padding: 3px 6px;
+  text-align: right;
+  border-bottom: 1px solid var(--border-subtle);
+}
+th:first-child,
+td:first-child {
+  text-align: left;
+}
+tr.on td {
+  background: var(--bg-hover);
+}
+td button {
+  min-width: 34px;
+  min-height: 22px;
+  padding: 0 6px;
+}
+
+.chart {
+  min-height: 190px;
+}
+.chart svg {
+  display: block;
+}
+.chart text {
+  fill: var(--text-tertiary);
+  font-size: 11px;
+}
+.chart .grid {
+  stroke: var(--border-subtle);
+}
+.chart .line {
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.chart .soft {
+  stroke: var(--text-tertiary);
+}
+.chart .dot {
+  fill: var(--text-secondary);
+}
+.chart line.mark {
+  stroke: var(--focus);
+  stroke-dasharray: 3 3;
+}
+.chart circle.mark {
+  fill: var(--bg-surface);
+  stroke: var(--focus);
+  stroke-width: 2;
+}
+.chart .stick {
+  stroke: var(--text-primary);
+  stroke-width: 1.5;
+}
+.chart .stick.on {
+  stroke: var(--focus);
+  stroke-width: 3;
+}
+.chart .hit {
+  fill: transparent;
+  cursor: pointer;
+}
+.chart .none {
+  display: none;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+.message code {
+  max-width: 60ch;
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.waiting {
+  width: 60%;
+  height: 12px;
+  background: var(--bg-hover);
+  border-radius: 6px;
+}
+
+/* The energy diagram and its table. */
+.plot {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+}
+.plot figure {
+  flex: 1;
+  min-width: 0;
+  margin: auto;
+  text-align: center;
+}
+.plot .message {
+  flex: 1;
+}
+.plot svg {
+  display: block;
+  width: 100%;
+  margin: 0 auto;
+}
+.plot text {
+  fill: var(--text-secondary);
+  font-size: 12px;
+  text-anchor: middle;
+  /* A label stays legible where a line passes under it. */
+  stroke: var(--bg-surface);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.plot .value {
+  fill: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.plot .legend {
+  text-anchor: start;
+}
+.plot .axis {
+  stroke: var(--text-tertiary);
+}
+.plot .arrow {
+  fill: var(--text-tertiary);
+}
+.plot .level {
+  stroke: var(--path);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.plot .link {
+  stroke: var(--path);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 4;
+}
+.plot figcaption {
+  margin-top: 8px;
+  font-weight: 600;
+}
+.path-0 {
+  --path: var(--text-primary);
+}
+.path-1 {
+  --path: var(--focus);
+}
+.path-2 {
+  --path: var(--warning);
+}
+.path-3 {
+  --path: var(--merged);
+}
+.path-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.path-head .swatch {
+  flex: none;
+  background: var(--path);
+}
+.path-head h2 {
+  margin: 0;
+}
+.path-head input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.field.line span {
+  width: 72px;
+}
+.field.line input {
+  flex: 1;
+  min-width: 0;
+}
+.levels {
+  margin-bottom: 8px;
+}
+.levels td,
+.levels th {
+  padding: 3px 4px 3px 0;
+  text-align: left;
+  border: 0;
+}
+.levels td + td {
+  width: 1%;
+}
+.levels td button {
+  min-height: 26px;
+}
+.levels input {
+  width: 100%;
+}
+.levels input.number {
+  width: 92px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.levels .hint {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+/* The form of a Gaussian input. */
+.form {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: auto;
+}
+.form > section {
+  flex: none;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+.form > section:last-child {
+  border-bottom: 0;
+}
+.form textarea,
+.form pre {
+  font-size: 12px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  line-height: 1.5;
+}
+.part {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.part label {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.part textarea {
+  width: 100%;
+  resize: vertical;
+}
+.part textarea,
+.part input {
+  padding: 5px 8px;
+  color: var(--text-primary);
+}
+.refused {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+.refused:empty {
+  display: none;
+}
+.pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.pair .part {
+  min-width: 140px;
+}
+.form pre {
+  max-height: 360px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  background: var(--bg-code-block);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+.notice {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.notice p {
+  flex: 1;
+  margin: 0;
+}
+.form .whole {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 12px;
+  color: var(--text-primary);
+  border: 0;
+  border-radius: 0;
+  outline-offset: -2px;
+  resize: none;
+}
+
+@media (width < 760px) {
+  .toolbar select {
+    max-width: 116px;
+  }
+  .page {
+    flex-direction: column;
+  }
+  .main {
+    flex: none;
+    height: 52%;
+  }
+  .side {
+    flex: 1;
+    width: auto;
+    min-height: 0;
+    border-top: 1px solid var(--border-subtle);
+    border-left: 0;
+  }
+}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>(function(){function e(e,t){for(let[n,r]of Object.entries(t??{}))r!=null&&r!==!1&&(n.startsWith(`on`)?e.addEventListener(n.slice(2),r):n===`value`?e.value=r:e.setAttribute(n,r===!0?``:String(r)))}function t(t,n,...r){let i=document.createElement(t);return i.append(...r.flat().filter(e=>e!=null)),e(i,n),i}function n(t,n,...r){let i=document.createElementNS(`http://www.w3.org/2000/svg`,t);return i.append(...r),e(i,n),i}var r={reading:`Reading the file`,failed:`This file cannot be shown`,empty:`The file is empty`,noStructure:`No structure in this file`,noStructureYet:`The output has no geometry yet.`,noAtoms:`The file has no atoms that can be read.`,zMatrix:`Only Cartesian coordinates can be shown, not a Z-matrix.`,noCharge:`The line with the charge and multiplicity is missing.`,notOutput:`This is no Gaussian or ORCA output.`,tooManyAtoms:(e,t)=>`It has ${e} atoms; the viewer shows up to ${t}.`,canvas:`Structure. Arrow keys turn it, plus and minus zoom, Home resets the view.`,style:`Style`,ballStick:`Ball and stick`,stick:`Sticks`,spacefill:`Space filling`,labels:`Labels`,labelNone:`No labels`,labelElement:`Elements`,labelNumber:`Numbers`,labelBoth:`Elements and numbers`,hydrogens:`Hydrogens`,measure:`Measure`,measureHint:`Click 2 atoms for a distance, 3 for an angle, 4 for a torsion.`,distance:`Distance`,angle:`Angle`,torsion:`Torsion`,resetView:`Reset view`,play:`Play`,pause:`Pause`,previous:`Previous`,next:`Next`,frame:`Frame`,record:`Record`,of:(e,t)=>`${e} / ${t}`,structure:`Structure`,formula:`Formula`,atoms:`Atoms`,frames:`Frames`,records:`Records`,title:`Title`,route:`Route`,chargeMultiplicity:`Charge, multiplicity`,cutOff:`The last frame is incomplete and left out.`,energy:`Energy`,energyOfFrames:`Energy of the frames`,scfEnergy:`SCF energy`,relative:`Relative energy (kcal/mol)`,step:`Step`,isosurface:`Isosurface`,orbital:`Orbital`,level:`Level`,opacity:`Opacity`,positive:`Positive`,negative:`Negative`,grid:`Grid`,range:`Range`,compare:`Compare frames`,compareWith:`Compare with frame`,rmsd:`RMSD`,sameFrame:`Move to another frame to compare it with this one.`,noBondChange:`No bond differs by more than 0.1 Å.`,bond:`Bond`,before:`Before`,after:`Now`,summary:`Summary`,program:`Program`,method:`Method`,jobs:`Jobs`,status:`Status`,done:`Normal termination`,ended:`Ended with an error`,unfinished:`Not finished`,zpe:`Zero-point correction`,enthalpy:`Enthalpy H`,freeEnergy:`Free energy G`,temperature:`Temperature`,homo:`HOMO`,lumo:`LUMO`,gap:`HOMO-LUMO gap`,dipole:`Dipole`,wallTime:`Wall time`,imaginary:`Imaginary frequencies`,convergence:`Geometry convergence`,converged:e=>`Converged in ${e} steps`,notConverged:e=>`Not converged after ${e} steps`,item:`Item`,value:`Value`,threshold:`Threshold`,met:`met`,notMet:`not met`,pathOpt:`Optimization`,pathScan:`Scan`,pathIrc:`Reaction path (IRC)`,reactionCoordinate:`Reaction coordinate`,vibrations:`IR spectrum`,vibrationHint:`Pick a band to see the mode move.`,noIntensities:`The output gives no IR intensities.`,stopMode:`Stop the mode`,mode:`Mode`,frequency:`Frequency (cm⁻¹)`,intensity:`Intensity (km/mol)`,halfWidth:`Half width`,scale:`Scale`,excited:`UV-Vis spectrum`,excitedState:`State`,strength:`Oscillator strength`,wavelength:`Wavelength (nm)`,symmetry:`Symmetry`,minutes:(e,t)=>`${e} min ${t} s`,hours:(e,t)=>`${e} h ${t} min`,seconds:e=>`${e} s`,scfOnly:`Energies are SCF energies; correlated totals such as MP2 or CCSD(T) are not read.`,undo:`Undo`,energyDiagram:`Reaction energy diagram`,relativeEnergy:`Relative energy`,energyAxis:`Energy axis`,species:`Species`,pathName:`Name of the path`,pathNumber:e=>`Path ${e}`,addLevel:`Add species`,removeLevel:e=>`Delete ${e}`,addPath:`Add path`,removePath:`Delete path`,noLevels:`No levels to draw yet`,noLevelsHint:`Add a species and its energy.`,nameMissing:`Give the species a name.`,nameRefused:`A name cannot start with #, title: or y:.`,energyMissing:`This species has no energy yet, so it is not drawn.`,energyRefused:`Not a number, so it is not written to the file.`,charge:`Charge`,multiplicity:`Multiplicity`,job:`Job`,beforeRoute:`Before the route`,geometry:`Geometry and what follows`,keptHint:`Kept exactly as written.`,moreLines:e=>`${e} more lines are not shown here.`,fromCheckpoint:`The route takes the title, charge and geometry from the checkpoint file.`,routeRefused:`Not written to the file: the route starts with #.`,otherInput:`Not written to the file: the other parts would then read differently. Open the file as text for this change.`,titleRefused:`Not written to the file: the title needs at least one line.`,chargeRefused:`Not written to the file: the charge is a whole number.`,multiplicityRefused:`Not written to the file: the multiplicity is a whole number from 1.`,inputText:`Gaussian input`,asText:`This input does not fit the form, so it is shown as text.`,readable:`The form can read this input now.`,openForm:`Show the form`,noRoute:`No route line starting with # was found where it belongs.`,noTitle:`The title after the route is missing.`},i={reading:`正在读取文件`,failed:`无法显示此文件`,empty:`文件为空`,noStructure:`文件中没有结构`,noStructureYet:`输出中还没有几何结构。`,noAtoms:`文件中没有可读取的原子。`,zMatrix:`仅支持笛卡尔坐标，不支持 Z 矩阵。`,noCharge:`缺少电荷与多重度一行。`,notOutput:`这不是 Gaussian 或 ORCA 的输出文件。`,tooManyAtoms:(e,t)=>`共有 ${e} 个原子，最多可显示 ${t} 个。`,canvas:`分子结构。方向键旋转，加减号缩放，Home 重置视角。`,style:`样式`,ballStick:`球棍`,stick:`棍状`,spacefill:`空间填充`,labels:`标签`,labelNone:`无标签`,labelElement:`元素`,labelNumber:`编号`,labelBoth:`元素和编号`,hydrogens:`氢原子`,measure:`测量`,measureHint:`点选 2 个原子测距离，3 个测键角，4 个测二面角。`,distance:`距离`,angle:`键角`,torsion:`二面角`,resetView:`重置视角`,play:`播放`,pause:`暂停`,previous:`上一个`,next:`下一个`,frame:`帧`,record:`记录`,of:(e,t)=>`${e} / ${t}`,structure:`结构`,formula:`分子式`,atoms:`原子数`,frames:`帧数`,records:`记录数`,title:`标题`,route:`计算设置`,chargeMultiplicity:`电荷、多重度`,cutOff:`最后一帧不完整，已略去。`,energy:`能量`,energyOfFrames:`各帧能量`,scfEnergy:`SCF 能量`,relative:`相对能量 (kcal/mol)`,step:`步数`,isosurface:`等值面`,orbital:`轨道`,level:`等值`,opacity:`不透明度`,positive:`正相`,negative:`负相`,grid:`格点`,range:`范围`,compare:`比较两帧`,compareWith:`对比帧`,rmsd:`RMSD`,sameFrame:`切换到其他帧即可与此帧比较。`,noBondChange:`没有变化超过 0.1 Å 的键。`,bond:`键`,before:`对比帧`,after:`当前帧`,summary:`概要`,program:`程序`,method:`方法`,jobs:`任务`,status:`状态`,done:`正常结束`,ended:`出错终止`,unfinished:`未完成`,zpe:`零点能校正`,enthalpy:`焓 H`,freeEnergy:`自由能 G`,temperature:`温度`,homo:`HOMO`,lumo:`LUMO`,gap:`HOMO-LUMO 能隙`,dipole:`偶极矩`,wallTime:`用时`,imaginary:`虚频数`,convergence:`几何收敛`,converged:e=>`经 ${e} 步收敛`,notConverged:e=>`${e} 步后仍未收敛`,item:`项目`,value:`数值`,threshold:`阈值`,met:`已达到`,notMet:`未达到`,pathOpt:`优化过程`,pathScan:`扫描`,pathIrc:`反应路径 (IRC)`,reactionCoordinate:`反应坐标`,vibrations:`红外光谱`,vibrationHint:`点选谱带可查看对应的振动。`,noIntensities:`输出中没有红外强度。`,stopMode:`停止振动`,mode:`模式`,frequency:`频率 (cm⁻¹)`,intensity:`强度 (km/mol)`,halfWidth:`半宽`,scale:`校正系数`,excited:`紫外可见光谱`,excitedState:`激发态`,strength:`振子强度`,wavelength:`波长 (nm)`,symmetry:`对称性`,minutes:(e,t)=>`${e} 分 ${t} 秒`,hours:(e,t)=>`${e} 小时 ${t} 分`,seconds:e=>`${e} 秒`,scfOnly:`能量均为 SCF 能量，不读取 MP2、CCSD(T) 等相关能总值。`,undo:`撤销`,energyDiagram:`反应能量图`,relativeEnergy:`相对能量`,energyAxis:`能量轴`,species:`物种`,pathName:`路径名称`,pathNumber:e=>`路径 ${e}`,addLevel:`添加物种`,removeLevel:e=>`删除 ${e}`,addPath:`添加路径`,removePath:`删除路径`,noLevels:`还没有可绘制的能级`,noLevelsHint:`添加一个物种及其能量即可。`,nameMissing:`请填写物种名称。`,nameRefused:`名称不能以 #、title: 或 y: 开头。`,energyMissing:`此物种还没有能量，因此未绘制。`,energyRefused:`不是数字，因此未写入文件。`,charge:`电荷`,multiplicity:`多重度`,job:`任务`,beforeRoute:`计算设置之前的内容`,geometry:`几何结构及其后内容`,keptHint:`原样保留，不作改动。`,moreLines:e=>`另有 ${e} 行未在此显示。`,fromCheckpoint:`按计算设置，标题、电荷和几何结构均取自检查点文件。`,routeRefused:`未写入文件：计算设置须以 # 开头。`,otherInput:`未写入文件：这样会改变其余内容的含义。如需此改动，请以文本打开文件。`,titleRefused:`未写入文件：标题至少需要一行。`,chargeRefused:`未写入文件：电荷须为整数。`,multiplicityRefused:`未写入文件：多重度须为不小于 1 的整数。`,inputText:`Gaussian 输入`,asText:`此输入不适用表单，因此以文本显示。`,readable:`现在可以用表单打开此输入。`,openForm:`显示表单`,noRoute:`未在应有的位置找到以 # 开头的计算设置行。`,noTitle:`计算设置之后缺少标题。`},a=e=>/^zh/i.test(e)?i:r;function o(e){let n=document.getElementById(`app`);n.replaceChildren(t(`div`,{class:`message`},t(`div`,{class:`waiting`}))),window.kettuEditor.onOpen(t=>{document.documentElement.lang=t.locale,n.replaceChildren(e(t,a(t.locale)))})}var s=12,c=64,l=220,u=44,d=4,f=e=>Math.round(e*10)/10;function p(e){let t=0;for(let n of e)t+=n>=`⺀`?s:s*.6;return t}function m(e){let t=new Map,n=e.map(({levels:e})=>{let n=e.map(({name:e})=>t.get(e)),r=n.flatMap((e,t)=>e===void 0?[]:[t]),i=n.map((e,t)=>{if(e!==void 0)return e;let i=r.findLast(e=>e<t),a=r.find(e=>e>t);if(i===void 0&&a===void 0)return t;if(i===void 0)return n[a]-(a-t);if(a===void 0)return n[i]+(t-i);let o=(t-i)/(a-i);return n[i]+(n[a]-n[i])*o});return e.forEach(({name:e},n)=>{t.has(e)||t.set(e,i[n])}),i}),r=Math.min(0,...n.flat());return n.map(e=>e.map(e=>e-r))}function h(e){return[...Map.groupBy(e,({column:e})=>e).values()].flatMap(e=>{e.sort((e,t)=>e.y-t.y);let t=[];for(let[n,r]of e.entries()){let i=t[n-1],a=i?(i.named?20:0)+(i.below?16:0):0,o=i?r.y-i.y-a:1/0;t.push({...r,named:e[n+1]?.name!==r.name,below:o<18})}return t})}function g({title:e,axis:t,paths:r},i){let a=r.map((e,t)=>({...e,name:e.name||i.pathNumber(t+1),style:`path-${t%d}`})).filter(({levels:e})=>e.length>0),o=a.flatMap(e=>e.levels);if(o.length===0)return null;let g=m(a),_=Math.max(110,...o.map(({name:e})=>p(e)+24)),v=a.length>1,y=30+(v?24:0),b=o.map(({value:e})=>e),x=Math.max(...b),S=Math.min(...b),C=e=>f(y+(x===S?l/2:(x-e)/(x-S)*l)),w=e=>f(56+e*_+(_-c)/2),T=y+l+12,E=f((y-20+T)/2),D=[n(`line`,{class:`axis`,x1:u,y1:T,x2:u,y2:y-20}),n(`path`,{class:`arrow`,d:`M40 ${y-12}L${u} ${y-22}L48 ${y-12}Z`}),n(`text`,{class:`name`,x:-E,y:16,transform:`rotate(-90)`},t||i.relativeEnergy)],O=new Map,k=[];a.forEach((e,t)=>{let{style:r}=e;e.levels.forEach((i,a)=>{let o=g[t][a],s=w(o),l=C(i.value),u=e.levels[a-1];u&&D.push(n(`line`,{class:`link ${r}`,x1:w(g[t][a-1])+c,y1:C(u.value),x2:s,y2:l}));let d=`${o}|${i.name}|${i.value}`;O.has(d)||(O.set(d,{column:o,x:s,y:l,name:i.name,shown:i.shown}),k.push(n(`line`,{class:`level ${r}`,x1:s,y1:l,x2:s+c,y2:l})))})}),D.push(...k);let A=y+l;for(let{x:e,y:t,name:r,shown:i,named:a,below:o}of h([...O.values()])){let l=e+c/2,u=o?t+s+6:t-6;if(D.push(n(`text`,{class:`value`,x:l,y:f(u)},i)),!a)continue;let d=f(t+s+6+(o?16:0));D.push(n(`text`,{class:`name`,x:l,y:d},r)),A=Math.max(A,d)}let j=60;if(v)for(let{name:e,style:t}of a)D.push(n(`line`,{class:`link ${t}`,x1:j,y1:14,x2:j+24,y2:14}),n(`text`,{class:`legend`,x:j+30,y:18},e)),j+=30+p(e)+20;let M=Math.ceil(Math.max(j,56+(Math.max(...g.flat())+1)*_+12));return n(`svg`,{viewBox:`0 0 ${M} ${Math.ceil(Math.max(y+l+34,A+8))}`,role:`img`,"aria-label":e||i.energyDiagram,style:`min-width: ${f(M*.75)}px; max-width: ${f(M*1.5)}px`},...D)}var _=/^[+\-−–]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-−–]?\d+)?$/,v=/^(y|title)\s*[:：]\s*(.*)$/i,y=/\s+@\S+$/;function b(e){if(!_.test(e))return null;let t=Number(e.replace(/[−–]/g,`-`));return Number.isFinite(t)?t:null}var x=e=>!e.startsWith(`#`)&&!v.test(e);function S(e){let t=e.trim();if(t===``)return{kind:`blank`};let n=v.exec(t);if(n)return{kind:n[1].toLowerCase()===`y`?`axis`:`title`,value:n[2]};if(t.startsWith(`#`))return{kind:`path`,name:t.replace(/^#+/,``).trim()};let r=y.exec(t)?.[0]??``,i=t.slice(0,t.length-r.length),[,a,o]=/^(.*\S)\s+(\S+)$/.exec(i)??[];return o===`?`?{kind:`level`,name:a,energy:``,reference:r}:b(o??``)===null?b(i)===null?{kind:`level`,name:i,energy:``,reference:r}:{kind:`level`,name:``,energy:i,reference:r}:{kind:`level`,name:a,energy:o,reference:r}}function C(e){return e.kind===`axis`?`y: ${e.value}`.trim():e.kind===`title`?`title: ${e.value}`.trim():e.kind===`path`?`# ${e.name}`.trim():e.name===``&&e.energy===``?e.reference.trim():`${e.name} ${e.energy||`?`}`.trim()+e.reference}function w(e){let t=e.split(/(\r\n|\r|\n)/),n=[];for(let e=0;e<t.length;e+=2){let r=t[e+1]??``;(r!==``||t[e]!==``)&&n.push({...S(t[e]),text:t[e],end:r})}return n}var T=e=>e.map(({text:e,end:t})=>e+t).join(``);function E(e,t){Object.assign(e,t),e.text=C(e)}function D(e,t,n){let r=e.find(({end:e})=>e!==``)?.end??`
+`,i={reference:``,...n,end:r};i.text=C(i);let a=e[t-1];return a?.end===``&&([a.end,i.end]=[r,``]),e.splice(t,0,i),i}function O(e){let t=[];for(let n of e)n.kind===`path`?t.push({heading:n,levels:[]}):n.kind===`level`&&(t.length===0&&t.push({heading:null,levels:[]}),t.at(-1).levels.push(n));return t}var k=(e,t)=>e.findLast(e=>e.kind===t),A=200;o((e,n)=>{let{readOnly:r}=e,i=w(e.text),a=[],o=t(`div`,{class:`plot`}),s=t(`div`,{class:`side`}),c=t(`button`,{type:`button`,onclick:f,disabled:!0},n.undo);function l(){let e=O(i).map(({heading:e,levels:t})=>({name:e?.name??``,levels:t.filter(({name:e,energy:t})=>e!==``&&b(t)!==null).map(({name:e,energy:t})=>({name:e,value:b(t),shown:t.replace(/^[-–]/,`−`).replace(/^\+/,``)}))})),r=k(i,`title`)?.value??``,a=g({title:r,axis:k(i,`axis`)?.value??``,paths:e},n);o.replaceChildren(a?t(`figure`,null,a,r?t(`figcaption`,null,r):null):t(`div`,{class:`message`},t(`strong`,null,n.noLevels),t(`p`,null,n.noLevelsHint)))}function u(e){(e===null||a.at(-1)?.what!==e)&&(a.push({text:T(i),what:e}),a.length>A&&a.shift(),c.disabled=!1)}function d(){window.kettuEditor.change(T(i)),l()}function f(){let e=a.pop();e&&(i=w(e.text),d(),M())}function p(e){u(null);let t=e();d(),M(t)}let m=(e,n,i)=>t(`input`,{type:`text`,value:e,readonly:r,"aria-label":n,autocomplete:`off`,spellcheck:`false`,...i});function h(e,t,r,i,a){let o=m(e[t],r,{class:e.text===``?null:`flagged`,...a}),s=()=>{let e=i?.(o.value.trim())??``;return o.setCustomValidity(e),o.title=e,e};return s(),o.addEventListener(`input`,()=>{let r=s();(r===``||r===n.energyMissing)&&(u(o),E(e,{[t]:o.value.trim()}),d())}),o}function _(e,n,r){let a=m(k(i,e)?.value??``,n,{placeholder:r});return a.addEventListener(`input`,()=>{u(a);let t=a.value.trim(),n=k(i,e);n?E(n,{value:t}):D(i,0,{kind:e,value:t}),d()}),t(`label`,{class:`field line`},t(`span`,null,n),a)}let v=e=>e===``?n.nameMissing:x(e)?``:n.nameRefused,y=e=>e===``?n.energyMissing:b(e)===null?n.energyRefused:``;function S({heading:e,levels:t},n=t.at(-1)??e){p(()=>D(i,n?i.indexOf(n)+1:i.length,{kind:`level`,name:``,energy:``}))}function C(e,t,n,i){if(e.key!==`Enter`||e.isComposing||e.keyCode===229||r)return;e.preventDefault();let a=e.currentTarget.closest(`tr`).nextElementSibling;a?a.querySelectorAll(`input`)[i].focus():S(t,t.levels[n])}function j(e,a,o){let{heading:s,levels:c}=e,l=c.map((a,o)=>{let s=t=>n=>C(n,e,o,t),l=h(a,`name`,n.species,v,{onkeydown:s(0)}),u=h(a,`energy`,n.energy,y,{class:a.text===``?`number`:`number flagged`,inputmode:`decimal`,onkeydown:s(1)});return t(`tr`,null,t(`td`,null,l,a.reference?t(`span`,{class:`hint`},a.reference.trim()):null),t(`td`,null,u),r?null:t(`td`,null,t(`button`,{type:`button`,"aria-label":n.removeLevel(a.name||String(o+1)),onclick:()=>p(()=>(i.splice(i.indexOf(a),1),c[o+1]??c[o-1]))},`×`)))}),u=n.pathNumber(a+1);return t(`section`,null,t(`div`,{class:`path-head`},t(`i`,{class:`swatch path-${a%4}`}),s?h(s,`name`,n.pathName,null,{placeholder:u}):t(`h2`,null,u),s&&o>1&&!r?t(`button`,{type:`button`,onclick:()=>p(()=>{let e=new Set([s,...c]);i=i.filter(t=>!e.has(t))})},n.removePath):null),l.length>0?t(`table`,{class:`levels`},t(`thead`,null,t(`tr`,null,t(`th`,null,n.species),t(`th`,null,n.energy),r?null:t(`th`))),t(`tbody`,null,l)):null,r?null:t(`button`,{type:`button`,onclick:()=>S(e)},n.addLevel))}function M(e){let o=O(i),l=o.length>0?o:[{heading:null,levels:[]}];if(s.replaceChildren(t(`section`,null,_(`title`,n.title),_(`axis`,n.energyAxis,n.relativeEnergy)),...l.map((e,t)=>j(e,t,l.length)),...r?[]:[t(`section`,{class:`fields`},t(`button`,{type:`button`,onclick:()=>p(()=>D(i,i.length,{kind:`path`,name:``}))},n.addPath),c)]),c.disabled=a.length===0,!e)return;let u=l.flatMap(({heading:e,levels:t})=>[...e?[e]:[],...t]);s.querySelectorAll(`.path-head input, td:first-child input`)[u.indexOf(e)]?.focus()}return l(),M(),t(`div`,{class:`page`},t(`div`,{class:`main`},o),s)})})();</script>
+</body>
+</html>

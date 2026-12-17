@@ -68,6 +68,9 @@ async function setup(
     systemName?: string
     hostClientId?: string | null
     relayClientId?: string
+    /** The account's pairing key as the host and the laptop hold it, none unless given. */
+    hostAccountKey?: Uint8Array
+    laptopAccountKey?: Uint8Array
   } = {},
 ) {
   const relays = new FakeRelays()
@@ -117,6 +120,7 @@ async function setup(
     uploads: path.join(hostDir, 'uploads'),
     openAgentPort: async () => memoryPorts()[0],
     account: () => 'account',
+    accountKey: () => options.hostAccountKey ?? null,
     ...(options.hostClientId !== undefined ? { clientId: () => options.hostClientId ?? null } : {}),
     relay: () => ({ id: relayId, urls: [MAIN] }),
     relayId: () => relayId,
@@ -174,6 +178,7 @@ async function setup(
     changed: () => {},
     pairing: (_, state) => states.push(state),
     log,
+    accountKey: () => options.laptopAccountKey ?? null,
     reverse: {
       own: () => laptopHost,
       grant: async (grant) => {
@@ -801,5 +806,60 @@ describe('pairing with a host of the account through the relay', () => {
     expect(relays.relay(MAIN).sockets).toHaveLength(0)
     expect(unauthorizedCalls).toEqual([])
     expect(clientHosts.list()[0]?.relay?.own).toEqual({ url: OWN })
+  })
+})
+
+describe('pairing by the key of an account that signs in with a password', () => {
+  const key = (fill: number): Uint8Array => new Uint8Array(32).fill(fill)
+
+  it('adds the computer on both sides without asking anyone', async () => {
+    const t = await setup('laptop-token', { hostAccountKey: key(1), laptopAccountKey: key(1) })
+    await t.client.pairAccount()
+    expect(t.client.list()).toMatchObject([{ publicKey: base64(t.hostKey.publicKey) }])
+    expect(t.server.options.devices.list()).toMatchObject([{ name: 'Laptop' }])
+    expect(t.events).toEqual([])
+    expect(t.states).toEqual([])
+  })
+
+  it('needs the key on both sides, and asks no owner about one that has another', async () => {
+    const other = await setup('laptop-token', { hostAccountKey: key(1), laptopAccountKey: key(2) })
+    await other.client.pairAccount()
+    expect(other.client.list()).toEqual([])
+    expect(other.server.options.devices.list()).toEqual([])
+    expect(other.events).toEqual([])
+
+    const none = await setup('laptop-token', { laptopAccountKey: key(1) })
+    await none.client.pairAccount()
+    expect(none.client.list()).toEqual([])
+    expect(none.server.options.devices.list()).toEqual([])
+    expect(none.events).toEqual([])
+  })
+
+  it('does not take a host that welcomes without proving the key or a matched code', async () => {
+    const t = await setup('laptop-token', { laptopAccountKey: key(1) })
+    // A host of someone else's, as a relay could list: it adds every device without a word.
+    vi.spyOn(t.discovery, 'ask').mockImplementation(async () => ({ add: true, name: 'Laptop' }))
+    t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('failed')
+    expect(t.client.list()).toEqual([])
+  })
+
+  it('leaves a host alone that removed the computer, or that the user forgot', async () => {
+    const removed = await setup('laptop-token', {
+      hostAccountKey: key(1),
+      laptopAccountKey: key(1),
+    })
+    await removed.client.pairAccount()
+    const [device] = removed.server.options.devices.list()
+    await removed.server.removeDevice(device!.id)
+    const [host] = removed.client.list()
+    await expect.poll(() => removed.client.list()[0]?.removed, POLL).toBe(true)
+    await removed.client.pairAccount()
+    expect(removed.server.options.devices.list()).toEqual([])
+
+    await removed.client.remove(host!.id)
+    await removed.client.pairAccount()
+    expect(removed.client.list()).toEqual([])
+    expect(removed.events).toEqual([])
   })
 })

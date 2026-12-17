@@ -681,6 +681,19 @@ export function replaceInlineHtmlImages(
   }
 }
 
+/** Makes the Markdown images drawn in `root` wait for their grants, and any other its words. */
+export function replaceMarkdownImages(root: HTMLElement): void {
+  for (const img of root.querySelectorAll<HTMLImageElement>('img:not([data-local-src])')) {
+    const src = img.getAttribute('src') ?? ''
+    const { alt, title } = img
+    img.replaceWith(
+      isLocalImage(src)
+        ? createLocalHtmlImage({ src, alt, title, width: null, height: null }, new Map(), true)
+        : alt,
+    )
+  }
+}
+
 /** 读取当前文档主题（用于 `<picture><source media="(prefers-color-scheme: ...)">` 同步）。 */
 function currentHtmlTheme(): HtmlTheme {
   return typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'dark'

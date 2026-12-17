@@ -287,6 +287,8 @@ export interface HostsOptions {
   signedIn(): boolean
   /** The id of the Kettu account the daemon is signed in to now, null for none. */
   accountId?(): string | null
+  /** The account's pairing key in base64url, by which its other computers need no pairing. */
+  accountKey?(): string | null
   /** The system's name for this computer, which devices show unless the owner names it. */
   hostName: string
   /** daemon 主机的静态系统与用户元数据，供 remote-host 随 Welcome 下发。 */
@@ -681,7 +683,7 @@ export class Hosts {
         push: options.pushUrl,
         waiting: this.waiting,
         ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
-        account: this.sentAccount(),
+        ...this.sentAccount(),
         discoverable: this.initDiscoverable(),
         ...(options.daemonInfo ? { daemonInfo: options.daemonInfo } : {}),
       }),
@@ -1201,19 +1203,25 @@ export class Hosts {
   /** The account the remote host was last told of, which each start reads anew. */
   private account: string | null = null
 
-  private sentAccount(): string | null {
+  private accountKey: string | null = null
+
+  private sentAccount(): { account: string | null; accountKey: string | null } {
     this.account = this.options.accountId?.() ?? null
-    return this.account
+    this.accountKey = this.options.accountKey?.() ?? null
+    return { account: this.account, accountKey: this.accountKey }
   }
 
   /** The daemon signed in to another account, or out: the remote and agent hosts hear it. */
   accountChanged(): void {
-    const account = this.options.accountId?.() ?? null
-    if (account === this.account) return
-    this.account = account
-    this.agent.post({ type: 'host:account', accountId: account })
-    this.pushAgentSettings()
-    this.remote.post({ type: 'remote-host:account', account })
+    const before = this.account
+    const keyBefore = this.accountKey
+    const { account, accountKey } = this.sentAccount()
+    if (account === before && accountKey === keyBefore) return
+    if (account !== before) {
+      this.agent.post({ type: 'host:account', accountId: account })
+      this.pushAgentSettings()
+    }
+    this.remote.post({ type: 'remote-host:account', account, accountKey })
   }
 
   /**

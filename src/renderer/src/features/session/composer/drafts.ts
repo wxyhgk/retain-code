@@ -27,6 +27,7 @@ import {
   BOT_DRAFT_PREFIX,
   createDebouncedDraftStore,
   isNewSessionDraft,
+  isTrackableSessionDraftId,
   NEW_SESSION_DRAFT,
   NEW_SESSION_DRAFT_PREFIX,
 } from '@shared/sidebar-drafts'
@@ -337,8 +338,34 @@ function write(sessionId: string, draft: Draft): void {
   store.write(sessionId, draft)
 }
 
+type DraftTextListener = (sessionId: string, text: string) => void
+
+const textListeners = new Set<DraftTextListener>()
+
+/** Calls `listener` when this window changes the text of a session's draft; returns its end. */
+export function onDraftText(listener: DraftTextListener): () => void {
+  textListeners.add(listener)
+  return () => {
+    textListeners.delete(listener)
+  }
+}
+
+function tellText(sessionId: string, text: string): void {
+  if (!isTrackableSessionDraftId(sessionId)) return
+  for (const listener of textListeners) listener(sessionId, text)
+}
+
 export function writeDraft(sessionId: string, text: string): void {
+  const draft = read(sessionId)
+  const next = normalizeLineBreaks(text)
+  write(sessionId, { ...draft, text: next })
+  if (next !== draft.text) tellText(sessionId, next)
+}
+
+/** Puts text another client wrote in the draft, which `onDraftText` does not report. */
+export function takeDraftText(sessionId: string, text: string): void {
   write(sessionId, { ...read(sessionId), text: normalizeLineBreaks(text) })
+  store.flush(sessionId)
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {
@@ -401,7 +428,9 @@ export function draftedSessions(): string[] {
 }
 
 export function clearDraft(sessionId: string): void {
+  const had = read(sessionId).text !== ''
   store.clear(sessionId)
+  if (had) tellText(sessionId, '')
 }
 
 /**

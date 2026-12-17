@@ -52,7 +52,7 @@ export function mainRelayOrigin(relayNodes?: ClientRelayNodes | null): string | 
   const main = official?.find((node) => node.id === 'main')
   if (main) return main.url
   if (typeof __KETTU_RELAY_URL__ === 'string' && __KETTU_RELAY_URL__) {
-    return __KETTU_RELAY_URL__
+    return __KETTU_RELAY_URL__ === 'self' ? location.origin : __KETTU_RELAY_URL__
   }
   return official?.[0]?.url ?? null
 }

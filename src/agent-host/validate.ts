@@ -2,7 +2,9 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // Hand-written guards for every request on the agent host port. A validator returns a fresh
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
+import { FILE_EDITOR_ID, FILE_EDITOR_LIMITS } from '@shared/file-editors'
 import { START_MODE_CHARS } from '@shared/agents'
+import { AGENT_TIMER_ID } from '@shared/agent-timers'
 import {
   isPinnedSessionSortMode,
   isSessionPinScope,
@@ -112,6 +114,7 @@ import {
 } from '@shared/folder-name'
 import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState, type GenUiState } from '@shared/genui'
 import { DECISION_LIMITS } from '@shared/decision'
+import { SESSION_DRAFT_CHARS } from '@shared/session-drafts'
 import { AGENT_INBOX_LIMITS, validateAgentInboxAnswer } from '@shared/agent-inbox'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import {
@@ -1579,6 +1582,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const quiet = optionalFlag(o, 'quiet')
   const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
     name,
@@ -1596,6 +1600,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     scope: routineScope(o.scope),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
+    ...(quiet === undefined ? {} : { quiet }),
     timeLimitMinutes: routineTimeLimit(o.timeLimitMinutes),
     // Clients older than the setting send none.
     keptRunSessions:
@@ -1620,6 +1625,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'scope',
     'permissionMode',
     'allowSubsessions',
+    'quiet',
     'timeLimitMinutes',
     'keptRunSessions',
     'enabled',
@@ -1661,6 +1667,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   if (o.allowSubsessions !== undefined) {
     changes.allowSubsessions = flag(o, 'allowSubsessions')
   }
+  if (o.quiet !== undefined) changes.quiet = flag(o, 'quiet')
   if (o.timeLimitMinutes !== undefined)
     changes.timeLimitMinutes = routineTimeLimit(o.timeLimitMinutes)
   if (o.keptRunSessions !== undefined)
@@ -2602,6 +2609,13 @@ function pluginView(params: unknown): { pluginId: string; viewId: string } {
   const viewId = string(o, 'viewId', 64)
   if (!PLUGIN_VIEW_ID.test(viewId)) throw invalidParams('viewId is not a view')
   return { pluginId, viewId }
+}
+
+function pluginEditor(params: unknown): HostParams<'plugins.editorPage'> {
+  const { pluginId } = installedPlugin(params)
+  const editorId = string(fields(params), 'editorId', 64)
+  if (!FILE_EDITOR_ID.test(editorId)) throw invalidParams('editorId is not an id')
+  return { pluginId, editorId }
 }
 
 function pluginActionRun(params: unknown): HostParams<'plugins.actionRun'> {
@@ -4355,6 +4369,14 @@ export function createValidators(platform: Platform): Validators {
         ...(o.focused !== undefined ? { focused: o.focused } : {}),
       }
     },
+    'sessions.elsewhere': none,
+    'sessions.drafts': none,
+    'sessions.setDraft': (params) => {
+      const o = fields(params)
+      // Empty clears the draft, which `string` refuses.
+      const text = o.text === '' ? '' : string(o, 'text', SESSION_DRAFT_CHARS)
+      return { sessionId: sessionId(o), text, ageMs: nonNegInt(o, 'ageMs') }
+    },
     'sessions.prompt': (params) => {
       const o = fields(params)
       const language = optionalLanguageTag(o)
@@ -5584,6 +5606,7 @@ export function createValidators(platform: Platform): Validators {
     'plugins.rollBack': installedPlugin,
     'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
     'plugins.viewAction': pluginViewAction,
+    'plugins.editorPage': pluginEditor,
     'plugins.actionRun': pluginActionRun,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
@@ -6211,11 +6234,40 @@ export function createValidators(platform: Platform): Validators {
         ...(asText === undefined ? {} : { asText }),
       }
     },
+    'files.readBytes': (params) => {
+      const o = fields(params)
+      const offset = count(o, 'offset')
+      const length = count(o, 'length')
+      if (length > FILE_EDITOR_LIMITS.chunk || offset + length > FILE_EDITOR_LIMITS.bytes) {
+        throw invalidParams('length is past what an editor may read')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        offset,
+        length,
+      }
+    },
     'files.search': (params) => {
       const o = fields(params)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         query: string(o, 'query', TEXT_CHARS),
+        ...(optionalFlag(o, 'matchCase') && { matchCase: true }),
+      }
+    },
+    'files.replace': (params) => {
+      const o = fields(params)
+      // An empty replacement removes the text.
+      if (typeof o.replacement !== 'string' || o.replacement.length > TEXT_CHARS) {
+        throw invalidParams(`replacement must be a string of at most ${TEXT_CHARS} characters`)
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        paths: relativePaths(o, 'paths', platform),
+        query: string(o, 'query', TEXT_CHARS),
+        replacement: o.replacement,
+        ...(optionalFlag(o, 'matchCase') && { matchCase: true }),
       }
     },
     'files.agentFolder': session,
@@ -6241,6 +6293,21 @@ export function createValidators(platform: Platform): Validators {
         path,
         text: o.text,
         version: o.version === null ? null : string(o, 'version', ID_CHARS),
+      }
+    },
+    'files.versions': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+      }
+    },
+    'files.versionText': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        at: count(o, 'at'),
       }
     },
     'files.create': (params) => {
@@ -6983,6 +7050,15 @@ export function createValidators(platform: Platform): Validators {
         ...(o.leaseId === undefined ? {} : { leaseId: o.leaseId }),
         ...(o.all === undefined ? {} : { all: o.all }),
       }
+    },
+    'timers.list': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'timers.cancel': (params) => {
+      const o = fields(params)
+      const { id } = o
+      if (typeof id !== 'string' || !AGENT_TIMER_ID.test(id)) {
+        throw invalidParams("id must be a timer's id")
+      }
+      return { sessionId: sessionId(o), id }
     },
     'ssh.listForwards': (params) => {
       if (params === undefined) return undefined

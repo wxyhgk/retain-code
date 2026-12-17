@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useLinkOpener } from '@renderer/features/session/composer/link-opener'
@@ -7,6 +7,8 @@ import type { PictureControls } from '@renderer/features/session/media/picture-z
 import { MAX_ZOOM, stepZoom } from '@renderer/features/session/media/zoom'
 import type { Picture } from './file-preview'
 import { Lines } from './file-preview'
+import { PreviewFindBar, type FindSource } from './find-bar'
+import { NO_MATCHES, type FindSummary } from './find-summary'
 import { loadViewerLibrary, openPdf, pdfFailure, pdfjs, type PdfFailure } from './pdf-engine'
 import './pdf-viewer.css'
 
@@ -16,6 +18,8 @@ const FIT_MARGIN = 24
 const SNAP = 0.05
 /** A wheel or pinch of this many pixels doubles the zoom by `e`. */
 const WHEEL_ZOOM = 0.01
+/** How often the count follows a search that still reads pages. */
+const FIND_PROGRESS_MS = 150
 
 /** Where each PDF was left, so another tab and back finds the page it was on. */
 const positions = new BoundedMap<string, number>(100)
@@ -46,6 +50,9 @@ export default function PdfStage({
   const scroll = useRef<HTMLDivElement>(null)
   const pages = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
+  const [finder, setFinder] = useState<FindSource | null>(null)
+  const [found, setFound] = useState<FindSummary>(NO_MATCHES)
+  const focusPages = useCallback(() => scroll.current?.focus({ preventScroll: true }), [])
   const sessionId = useLinkSessionId()
   const links = useLinkOpener(sessionId)
   // The page's handlers outlive a render, so they follow the latest ones.
@@ -61,6 +68,8 @@ export default function PdfStage({
     let disposed = false
     let teardown = () => {}
     setReady(false)
+    setFinder(null)
+    setFound(NO_MATCHES)
 
     const start = async () => {
       const lost = (error: unknown) => {
@@ -70,11 +79,13 @@ export default function PdfStage({
       if (disposed) return opened.close()
       const eventBus = new library.EventBus()
       const linkService = new library.PDFLinkService({ eventBus })
+      const findController = new library.PDFFindController({ eventBus, linkService })
       const viewer = new library.PDFViewer({
         container,
         viewer: viewerElement,
         eventBus,
         linkService,
+        findController,
         annotationMode: pdfjs.AnnotationMode.ENABLE,
         annotationEditorMode: pdfjs.AnnotationEditorType.DISABLE,
       })
@@ -109,6 +120,48 @@ export default function PdfStage({
         toggle: () => zoomTo(viewer.currentScale > fit ? fit : 1),
       }
 
+      // PDF.js reads the pages' text one after another off this thread, so a match near the view
+      // shows before the last page is read; the count says so until then.
+      let sought = ''
+      let counted = { current: 0, total: 0 }
+      let progress: ReturnType<typeof setTimeout> | undefined
+      const sayFound = () => {
+        clearTimeout(progress)
+        progress = undefined
+        if (sought === '') return
+        let read = 0
+        while (read < total && findController.pageMatches?.[read]) read++
+        setFound({ total: counted.total, activeIndex: counted.current - 1, more: read < total })
+        if (read < total) progress = setTimeout(sayFound, FIND_PROGRESS_MS)
+      }
+      const seek = (type: '' | 'again', findPrevious = false) =>
+        eventBus.dispatch('find', {
+          source: container,
+          type,
+          query: sought,
+          caseSensitive: false,
+          entireWord: false,
+          highlightAll: true,
+          matchDiacritics: false,
+          findPrevious,
+        })
+      eventBus.on(
+        'updatefindmatchescount',
+        ({ matchesCount }: { matchesCount: typeof counted }) => {
+          counted = matchesCount
+          progress ??= setTimeout(sayFound, FIND_PROGRESS_MS)
+        },
+      )
+      eventBus.on(
+        'updatefindcontrolstate',
+        ({ state, matchesCount }: { state: number; matchesCount: typeof counted }) => {
+          // Until the search starts, the count is still the last one's.
+          if (state === library.FindState.PENDING) return
+          counted = matchesCount
+          sayFound()
+        },
+      )
+
       eventBus.on('pagesinit', () => {
         fit = widthFit()
         viewer.currentScale = fit
@@ -117,6 +170,21 @@ export default function PdfStage({
         // Fitting scrolls the first page flush to the top, past the stage's margin.
         else container.scrollTop = 0
         setReady(true)
+        setFinder({
+          find: (query) => {
+            sought = query
+            setFound((held) => ({ ...held, more: true }))
+            seek('')
+          },
+          step: (direction) => seek('again', direction < 0),
+          clear: () => {
+            sought = ''
+            clearTimeout(progress)
+            progress = undefined
+            setFound(NO_MATCHES)
+            eventBus.dispatch('findbarclose', { source: container })
+          },
+        })
         report()
       })
       eventBus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => {
@@ -163,6 +231,7 @@ export default function PdfStage({
       container.addEventListener('wheel', onWheel, { passive: false })
 
       teardown = () => {
+        clearTimeout(progress)
         resizeDefer.dispose()
         resized.disconnect()
         container.removeEventListener('click', onLink, true)
@@ -183,7 +252,7 @@ export default function PdfStage({
   }, [path, url, viewKey])
 
   return (
-    <div className="kp-pdf absolute inset-0" data-selectable="">
+    <div className="kp-pdf absolute inset-0" data-selectable="" data-file-find={viewKey}>
       <div ref={scroll} tabIndex={0} role="group" aria-label={name} className="kp-pdf__scroll">
         <div ref={pages} className="pdfViewer" />
       </div>
@@ -192,6 +261,13 @@ export default function PdfStage({
           <Lines />
         </div>
       )}
+      <PreviewFindBar
+        target={viewKey}
+        source={finder}
+        summary={found}
+        viewportRef={scroll}
+        focusBack={focusPages}
+      />
       {links.dialog}
     </div>
   )

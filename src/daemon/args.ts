@@ -83,8 +83,11 @@ export type Command =
   | { kind: 'service-uninstall' }
   /** Updates to the latest release; `force` skips active-terminal/background-process confirmation. */
   | { kind: 'update'; force: boolean; channel?: UpdateChannel }
-  /** `noQr`: omit the terminal QR code and print the URL and user code only (`--no-qr`). */
-  | { kind: 'login'; noQr: boolean }
+  /**
+   * `noQr`: omit the terminal QR code and print the URL and user code only (`--no-qr`); `server`:
+   * a self-hosted account server, which takes a password, and `create` makes the account there.
+   */
+  | { kind: 'login'; noQr: boolean; server?: string; create?: true }
   | { kind: 'logout' }
   /** `request`: the JSON the desktop app sends, or null for none. */
   | { kind: 'ssh-setup'; request: string | null }
@@ -188,6 +191,9 @@ Commands:
   update [--force|-y] [--beta|--channel <stable|beta>]
                                Update to the latest release, and restart the service with it
   login [--no-qr]              Sign in to a Kettu account, confirmed in a browser on any device
+  login --server <url> [--create]
+                               Sign in to your own account server with an email address and a
+                               password, asked for or read from standard input, one a line
   logout                       Sign out of the Kettu account
   report                       Save a problem report: the logs and settings, in a zip, and
                                submit it to Kettu when signed in, for an id to put in an issue
@@ -228,6 +234,9 @@ Options:
   --channel <stable|beta>      kettu update: release channel to check (stable or beta)
   --link                       kettu pair: omit the terminal QR code (print short code and link only)
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
+  --server <url>               kettu login: your own account server; https://www.kettu.sh goes back
+                               to Kettu's
+  --create                     kettu login: make the account on that server first
   -w, --watch                  kettu requests: stay open and approve incoming requests interactively
   --reverse                    kettu hosts pair: also let the remote host connect back here
   -p, --port <port>            kettu hosts ssh: SSH server port
@@ -308,6 +317,8 @@ const OPTIONS = {
   channel: { type: 'string' },
   link: { type: 'boolean' },
   'no-qr': { type: 'boolean' },
+  server: { type: 'string' },
+  create: { type: 'boolean' },
   watch: { type: 'boolean', short: 'w' },
   reverse: { type: 'boolean' },
   port: { type: 'string', short: 'p' },
@@ -337,6 +348,8 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   beta: 'update',
   channel: 'update',
   link: 'pair',
+  server: 'login',
+  create: 'login',
   watch: 'requests',
   reverse: 'hosts-pair',
   port: 'hosts-ssh',
@@ -461,7 +474,15 @@ export function parseCommand(argv: readonly string[]): Command {
   }
   const noQr = given.has('no-qr')
   if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link'), yes }
-  if (command.kind === 'login') return { ...command, noQr }
+  if (command.kind === 'login') {
+    const server = given.get('server')?.value
+    return {
+      ...command,
+      noQr,
+      ...(server !== undefined ? { server } : {}),
+      ...(given.has('create') ? { create: true as const } : {}),
+    }
+  }
   if (noQr) return { kind: 'usage', message: "'--no-qr' is only for kettu pair and kettu login" }
   if (command.kind === 'requests') return { ...command, watch: given.has('watch') }
   if (command.kind === 'hosts-pair') return { ...command, reverse: given.has('reverse') }

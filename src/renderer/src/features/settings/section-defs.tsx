@@ -331,6 +331,17 @@ export function useGeneralSection(): SectionDef {
         ),
       },
       {
+        id: 'auto-resume-after-restart',
+        setting: 'general.auto-resume-after-restart',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch
+            field="autoResumeAfterRestart"
+            label={t('general.autoResumeAfterRestart.name')}
+          />
+        ),
+      },
+      {
         id: 'confirm-quit',
         setting: 'general.confirm-quit',
         group: sessions,
@@ -1128,6 +1139,14 @@ export function useAgentsSection(): SectionDef {
         group: sessions,
         render: () => (
           <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
+        ),
+      },
+      {
+        id: 'block-agent-push',
+        setting: 'general.block-agent-push',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch field="blockAgentPush" label={t('general.blockAgentPush.name')} />
         ),
       },
       {

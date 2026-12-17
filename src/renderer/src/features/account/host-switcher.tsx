@@ -30,7 +30,7 @@ import { useThisComputerName } from './use-account'
 /**
  * 侧边栏顶部的主机标识与切换入口：
  * - 桌面端常驻显示（单机展示轻量本机栏，展开可看本机状态并进入添加电脑；多机提供完整切换与 Mod+1..9 快捷键）；
- * - 托管 Web 端常驻只读主机标识（当前所连主机名 + OS 图标 + 连接态）；
+ * - 托管 Web 端常驻主机标识（当前所连主机名 + OS 图标 + 连接态），账号下还有别的电脑时可点开切换；
  * - 直连 / 自托管中继 Web 端已在左下角显示主机名，顶部保持隐藏避免重复。
  */
 export function HostSwitcher() {
@@ -40,12 +40,21 @@ export function HostSwitcher() {
   return <DesktopHostSwitcher />
 }
 
-/** 托管 Web 端顶部常驻的只读主机标识：展示当前所连远端主机的系统图标、主机名与连接态。 */
+/**
+ * The computer the hosted web client shows. With others in the account it opens a menu that
+ * switches to one of them; alone it is a plain label.
+ */
 function HostedHostBadge() {
+  const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const webHost = useWebHostStore((s) => s.host)
+  const others = useWebHostStore((s) => s.others)
+  const show = useWebHostStore((s) => s.actions?.open)
   const fallbackName = useThisComputerName()
   const statusText = useClock((now) => (webHost ? connectionText(ts, webHost, now) : ''))
+  const [open, setOpen] = useState(false)
+  const close = useCallback(() => setOpen(false), [])
+  useOverlayPresence(open, { dismissible: true })
 
   const badge = resolveHostedHostBadge({
     host: webHost,
@@ -53,23 +62,65 @@ function HostedHostBadge() {
     statusText,
   })
   const note = noteTextOf(ts, badge.indicator.noteKind)
+  const tile = (
+    <HostTile
+      platform={badge.platform}
+      state={badge.indicator.dotState}
+      away={badge.indicator.away}
+    />
+  )
+  const label = (
+    <>
+      {tile}
+      <span className="ui-as-side__name">{badge.name}</span>
+      {note && <span className="kettu-host-switcher__note">{note}</span>}
+      {!note && statusText && <span className="sr-only">{statusText}</span>}
+    </>
+  )
 
+  if (!show || others.length === 0) {
+    return (
+      <span
+        className="ui-as-anchor kettu-host-switcher"
+        data-readonly=""
+        data-away={badge.indicator.away || undefined}
+      >
+        <div className="ui-as-side__workspace" title={badge.title}>
+          {label}
+        </div>
+      </span>
+    )
+  }
+
+  const items: MenuItem[] = [
+    { label: badge.name, description: statusText || undefined, logo: tile, checked: true },
+    ...others.map((other) => ({
+      label: other.name,
+      logo: <HostTile />,
+      checked: false,
+      onSelect: () => show(other.id),
+    })),
+  ]
   return (
     <span
       className="ui-as-anchor kettu-host-switcher"
-      data-readonly=""
       data-away={badge.indicator.away || undefined}
     >
-      <div className="ui-as-side__workspace" title={badge.title}>
-        <HostTile
-          platform={badge.platform}
-          state={badge.indicator.dotState}
-          away={badge.indicator.away}
-        />
-        <span className="ui-as-side__name">{badge.name}</span>
-        {note && <span className="kettu-host-switcher__note">{note}</span>}
-        {!note && statusText && <span className="sr-only">{statusText}</span>}
-      </div>
+      <button
+        type="button"
+        className="ui-as-side__workspace"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={badge.title}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {label}
+        <Icon icon={UnfoldMoreIcon} size={14} />
+      </button>
+      <Popover open={open} onClose={close} className="ui-as-menu kettu-host-menu">
+        <span className="ui-as-menu__title">{t('account.hosts')}</span>
+        <MenuList items={items} onPick={close} restOnChecked />
+      </Popover>
     </span>
   )
 }

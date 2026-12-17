@@ -252,6 +252,8 @@ export interface SettingsFile {
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
     /** Automatically resume interrupted sessions after an app update restart (on by default). */
     autoResumeAfterUpdate: boolean
+    /** The same after a crash or an ordinary restart, which Kettu does not do unasked (off by default). */
+    autoResumeAfterRestart: boolean
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
     autoSwitchAccountOnLimit: boolean
     /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档）。 */
@@ -259,6 +261,7 @@ export interface SettingsFile {
     /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
     autoArchiveFinishedBotWork: boolean
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
+    blockAgentPush: boolean // git in an agent's environment pushes nowhere; a guardrail it can get around
     strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
@@ -1067,10 +1070,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     promptSuggestions: true,
     continueAfterLimit: true,
     autoResumeAfterUpdate: true,
+    autoResumeAfterRestart: false,
     autoSwitchAccountOnLimit: false,
     autoArchiveFinishedSessions: true,
     autoArchiveFinishedBotWork: false,
     agentPasswords: false,
+    blockAgentPush: false,
     strictPermissions: false,
     documentProjectFiles: false,
     lightModel: { mode: 'small' },
@@ -1398,6 +1403,8 @@ export interface HostSettings {
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
   /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
   autoResumeAfterUpdate?: boolean
+  /** Automatically resume sessions a crash or an ordinary restart cut off; omitted/false means off. */
+  autoResumeAfterRestart?: boolean
   /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */
   autoSwitchAccountOnLimit?: boolean
   /** 允许智能体按需归档普通顶层会话；缺省或 true 表示授予归档权限，false 表示禁止。 */
@@ -1406,6 +1413,7 @@ export interface HostSettings {
   autoArchiveFinishedBotWork?: boolean
   /** Notify when a Bot's background work session (`bot_work`) finishes a turn or fails; off by default. */
   botWorkNotifications?: boolean
+  blockAgentPush?: boolean // git in an agent's environment pushes nowhere; omitted means it may push
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
   strictPermissions?: boolean

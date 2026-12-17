@@ -1,15 +1,19 @@
 // `kettu login`, `kettu logout` and the account line of `kettu status`. A daemon has no browser of
 // its own, so it signs in with a device code (RFC 8628) that the user confirms on another device.
+// On an account server of one's own it signs in with the email address and the password instead.
 // The refresh token is kept like the host's private key: in a file only the user can read.
 
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AccountAttachParams, AccountAttachResult } from '@shared/remote/host-admin'
 import type { Account } from '../main/account'
 import type { IdentityCipher } from '../main/remote-identity'
+import { MIN_PASSWORD_CHARS } from '@shared/account-key'
+import { parsePasswordSignIn, signInWithPassword } from '@shared/account-password'
 import {
   AccountNetworkError,
   AccountServiceError,
   DAEMON_CLIENT,
+  signInFailure,
   type AccountApi,
   type ClientInfo,
   type Me,
@@ -19,11 +23,13 @@ import {
   openToken,
   readAccount,
   removeAccount,
+  sealKeys,
   sealToken,
   writeAccount,
   type StoredAccount,
 } from '../main/account/store'
 import { terminalQr } from './qr'
+import type { Questions } from './questions'
 
 export interface AccountCommandDeps {
   api: AccountApi
@@ -56,6 +62,98 @@ export function accountLine(stored: StoredAccount | null): string {
 }
 
 const message = (error: unknown): string => (error as Error)?.message ?? String(error)
+
+/** Why the server took no password sign-in, in the CLI's words. */
+function refusal(error: unknown): string {
+  switch (signInFailure(error)) {
+    case 'password':
+      return 'The email address or the password is wrong.'
+    case 'attempts':
+      return 'Too many wrong passwords. Wait a few minutes, then try again.'
+    case 'email-taken':
+      return 'An account with this email address exists already; leave out --create to sign in.'
+    case 'sign-up-closed':
+      return 'This server takes no new accounts. Ask whoever runs it.'
+    case 'sign-up-code':
+      return 'The sign-up code is wrong. Ask whoever runs the server.'
+    default:
+      return `Could not sign in: ${message(error)}`
+  }
+}
+
+/**
+ * Signs in to an account server of one's own with a password, making the account first with
+ * `create`; 0 once signed in, else 1. The account's keys are kept beside the sign-in, so this
+ * computer and the account's others need no pairing.
+ */
+export async function passwordLogin(
+  deps: AccountCommandDeps & { questions: Questions; create: boolean },
+): Promise<number> {
+  const { api, write, questions } = deps
+  const existing = await readAccount(deps.file, deps.error)
+  if (existing) {
+    write(
+      `Already signed in as ${existing.profile.email}. To use another account, run kettu logout first.\n`,
+    )
+    return 0
+  }
+  let service
+  try {
+    service = await api.passwordService()
+  } catch (error) {
+    deps.error(`Could not reach ${api.base}: ${message(error)}`)
+    return 1
+  }
+  if (!service) {
+    deps.error(`${api.base} is no Kettu account server that signs in with a password.`)
+    return 1
+  }
+  const email = await questions.ask('Email: ')
+  const password = await questions.askHidden('Password: ')
+  let code: string | null = null
+  if (deps.create) {
+    if (password !== (await questions.askHidden('Password again: '))) {
+      deps.error('The passwords do not match.')
+      return 1
+    }
+    if (service.signUp === 'code') code = await questions.ask('Sign-up code: ')
+  }
+  const form = parsePasswordSignIn({
+    email,
+    password,
+    ...(deps.create ? { signUp: { code } } : {}),
+  })
+  if (!form) {
+    deps.error(
+      deps.create
+        ? `Give an email address and a password of at least ${MIN_PASSWORD_CHARS} characters.`
+        : 'Give an email address and a password.',
+    )
+    return 1
+  }
+  let tokens: TokenSet | null = null
+  try {
+    const signedIn = await signInWithPassword(api, DAEMON_CLIENT, await deps.clientInfo(), form)
+    tokens = signedIn.tokens
+    const me = await api.me(tokens.accessToken)
+    await writeAccount(deps.file, {
+      server: api.base,
+      profile: me.account,
+      subscription: me.subscription,
+      ...(await sealToken(tokens.refreshToken, deps.cipher)),
+      keys: await sealKeys(signedIn.keys, deps.cipher),
+    })
+    write(
+      `Signed in as ${me.account.email}.\n` +
+        'Every computer and browser signed in to this account connects by itself, without pairing.\n',
+    )
+    return 0
+  } catch (error) {
+    if (tokens) await api.revoke(DAEMON_CLIENT, tokens.refreshToken).catch(() => undefined)
+    deps.error(refusal(error))
+    return 1
+  }
+}
 
 /** Signs in with a device code; 0 once signed in, 1 when it ends without, 130 when stopped. */
 export async function login(deps: AccountCommandDeps): Promise<number> {
@@ -139,6 +237,7 @@ export async function login(deps: AccountCommandDeps): Promise<number> {
     try {
       me = await api.me(tokens.accessToken)
       await writeAccount(deps.file, {
+        server: api.base,
         profile: me.account,
         subscription: me.subscription,
         ...(await sealToken(tokens.refreshToken, deps.cipher)),

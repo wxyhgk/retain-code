@@ -17,6 +17,7 @@ import type { Paired, PairFailure, PairProgress } from '@shared/remote/pair'
 import { readPairingLink } from '../pairing-controller'
 import { browserPeers } from '../peers'
 import type { DiscoveryPairController, PairingNotice } from '../pairing-page'
+import { leavePage } from '@renderer/stores/back-layers'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
 import { HostedAccount } from './account'
@@ -24,13 +25,12 @@ import { accountUrl, regionListKeys, relayUrl } from './config'
 import { HOSTED_FEATURES, HostedRelay } from './relay-regions'
 import { clearBrowser } from './clear'
 import {
-  listAccountHosts,
-  pairDiscoveredHost,
   shouldShowHostedPairing,
-  type DiscoveryPairFailure,
   type DiscoveryPairProgress,
+  type DiscoveryPairSession,
   type HostedDiscoveredHost,
 } from './discovery'
+import { HostJoiner, keptHost, listHosts, pairListed, type JoinContext } from './join'
 import { handPushToOthers } from './push-hosts'
 import {
   currentHost,
@@ -41,6 +41,7 @@ import {
   RelayMiss,
   saveHosts,
   withHost,
+  withoutHost,
   type AccountHosts,
   type HostedHost,
 } from './hosts'
@@ -102,13 +103,6 @@ const PAIR_FAILURES: Record<RelayProblem, PairFailure> = {
   signed_out: 'unreachable',
 }
 
-const DISCOVERY_FAILURES: Record<RelayProblem, DiscoveryPairFailure> = {
-  host_offline: 'host_offline',
-  wrong_account: 'wrong_account',
-  unreachable: 'unreachable',
-  signed_out: 'signed_out',
-}
-
 let hostedRelay: HostedRelay | null = null
 
 /** The relay regions and tokens, once per page, for the account signed in. */
@@ -119,6 +113,20 @@ function relaysOf(account: HostedAccount): HostedRelay {
   }
   return hostedRelay
 }
+
+const joinContext = (base: HostedBase, account: HostedAccount): JoinContext => ({
+  account,
+  relays: relaysOf(account),
+  client: base.client,
+  device: { name: deviceName(base.browser), model: base.browser.browser },
+})
+
+/** How often the page looks for more of the account's computers: without any, and beside one. */
+const LOOK_MS = 10_000
+const LOOK_MORE_MS = 60_000
+
+/** The account's page, which the app's and the daemon's links open; a service of one's own has it. */
+const ACCOUNT_PATH = /^(?:\/zh-CN)?\/account(?:\/|$)/
 
 /** The host's regions a browser races and compares: the best few, as the whole path ranks them. */
 const MAX_ROUTES = 3
@@ -149,6 +157,7 @@ export async function startHosted(base: HostedBase): Promise<void> {
     return showSignIn(base, account, { ...status, reason }, payload !== null)
   }
   if (status.state !== 'signed-in') return
+  if (ACCOUNT_PATH.test(location.pathname)) return showAccount(base, account)
   // A sign-in the service ends while the page is open starts it over, at the sign-in page.
   account.onChanged((next) => {
     if (next.state !== 'signed-out') return
@@ -166,9 +175,64 @@ export async function startHosted(base: HostedBase): Promise<void> {
   ])
   const host = currentHost(hosts)
   if (shouldShowHostedPairing(location.pathname, host !== null, device !== null)) {
+    const asked = payload !== null || location.pathname === BROWSER_PAIRING_PATH
+    if (!asked && account.pairingKey) return joinFirst(base, account, device, hosts)
     return showPairing(base, account, device, hosts)
   }
   return showApp(base, account, device!, hosts, host!, null)
+}
+
+/** Adds the account's computers by its key and opens the first; without any online, says so. */
+async function joinFirst(
+  base: HostedBase,
+  account: HostedAccount,
+  device: WebDevice | null,
+  hosts: AccountHosts,
+): Promise<void> {
+  const [{ createRoot }, { JoiningPage }, { initSettings }] = await Promise.all([
+    import('react-dom/client'),
+    import('./joining-page'),
+    import('@renderer/stores/settings'),
+  ])
+  await initSettings()
+  const page = createRoot(base.root)
+  page.render(<JoiningPage />)
+  const kept: WebDevice = device ?? { key: await generateKeyPair(), host: null }
+  if (!device) await saveDevice(kept)
+  let known = hosts
+  let first: { host: HostedHost; paired: Paired } | null = null
+  const joiner = new HostJoiner(
+    joinContext(base, account),
+    kept.key,
+    () => known,
+    (host, paired) => {
+      known = { ...known, hosts: [...known.hosts, host], current: known.current ?? host.relay.id }
+      if (first) paired.opened.channel.close()
+      else first = { host, paired }
+    },
+  )
+  await joiner.look()
+  page.unmount()
+  // Assigned in the callback, which the compiler does not follow.
+  const joined = first as { host: HostedHost; paired: Paired } | null
+  if (!joined) return showPairing(base, account, kept, hosts)
+  await saveHosts(account.accountId!, known)
+  void keepStorage()
+  return showApp(base, account, kept, known, joined.host, joined.paired)
+}
+
+/** Who is signed in where, and the password: for an account of a service of one's own. */
+async function showAccount(base: HostedBase, account: HostedAccount): Promise<void> {
+  const [{ createRoot }, { AccountPage }, { initSettings }] = await Promise.all([
+    import('react-dom/client'),
+    import('./account-page'),
+    import('@renderer/stores/settings'),
+  ])
+  await initSettings()
+  account.onChanged((next) => {
+    if (next.state === 'signed-out') location.reload()
+  })
+  createRoot(base.root).render(<AccountPage account={account} email={accountEmail(account)} />)
 }
 
 async function showSignIn(
@@ -183,6 +247,7 @@ async function showSignIn(
     import('@renderer/stores/settings'),
   ])
   await initSettings()
+  const password = await account.service?.passwordService().catch(() => null)
   // Signed out, the page needs no media worker, and one a clear left behind goes now; the app
   // registers it again once signed in.
   void navigator.serviceWorker
@@ -193,15 +258,23 @@ async function showSignIn(
     <SignInPage
       status={status}
       pairing={pairing}
+      password={password ?? null}
+      onPassword={async (form) => {
+        const next = await account.signInWithPassword(form)
+        if (next.state === 'signed-in') location.reload()
+        return next
+      }}
       onSignIn={() => void account.signIn(`${location.pathname}${location.hash}`)}
     />,
   )
 }
 
-/** Signs out and goes to the website's sign-in, coming back to this page. */
+/** Signs out and goes to the sign-in, the website's or this page's, coming back to this page. */
 async function switchAccount(account: HostedAccount): Promise<void> {
   const back = `${location.pathname}${location.hash}`
+  const own = account.pairingKey !== null
   await account.signOut()
+  if (own) return location.reload()
   await account.signIn(back)
 }
 
@@ -222,6 +295,8 @@ async function showPairing(
   const name = deviceName(base.browser)
   const page = createRoot(base.root)
   let generatedKey: KeyPair | null = null
+  /** A computer is being paired here, so none is added beside it. */
+  let byHand = false
   const deviceKey = async (): Promise<KeyPair> => {
     if (device?.key) return device.key
     generatedKey ??= await generateKeyPair()
@@ -233,13 +308,7 @@ async function showPairing(
     fallbackRelay: HostRelay,
     paired: Paired,
   ): Promise<true> => {
-    const added: HostedHost = {
-      hostKey,
-      relay: paired.welcome.relay ?? fallbackRelay,
-      name: paired.welcome.host.name,
-      deviceName: paired.welcome.device.name,
-      ...(paired.welcome.account !== undefined ? { account: paired.welcome.account } : {}),
-    }
+    const added = keptHost(hostKey, fallbackRelay, paired)
     const next = withHost(hosts, added)
     const kept: WebDevice = { key, host: null }
     await saveDevice(kept)
@@ -257,6 +326,7 @@ async function showPairing(
     signal?: AbortSignal,
   ): Promise<boolean> => {
     if (signal?.aborted) return false
+    byHand = true
     if (!code.relay) {
       progress({ state: 'failed', reason: 'relay_off' })
       return false
@@ -293,63 +363,25 @@ async function showPairing(
     }
     return finishPairing(key, code.hostKey, code.relay, paired)
   }
-  const listHosts = (signal?: AbortSignal) => {
-    const relays = relaysOf(account)
-    return listAccountHosts({
-      main: relayUrl,
-      token: () => relays.token(),
-      allowed: (urls) => relays.allowed(urls),
-      paired: hosts.hosts,
-      accountId,
-      isSignedIn: () => account.status().state === 'signed-in',
-      onUnauthorized: () => void account.check(),
-      signal,
-    })
-  }
+  const context = joinContext(base, account)
   const pairHost = (
     target: HostedDiscoveredHost,
     progress: (state: DiscoveryPairProgress) => void,
   ): DiscoveryPairController => {
     let cancelled = false
-    let active: ReturnType<typeof pairDiscoveredHost> | null = null
-    const hostRelay: HostRelay = { id: target.relayId, urls: target.relays }
-    const relays = relaysOf(account)
+    byHand = true
+    let active: DiscoveryPairSession | null = null
     const done = (async (): Promise<boolean> => {
       progress({ state: 'connecting' })
       const key = await deviceKey()
       if (cancelled) return false
-      active = pairDiscoveredHost(
-        {
-          host: target,
-          dial: (signal) =>
-            relayDial(
-              hostRelay,
-              () => relays.token(),
-              () => {},
-              relays,
-              signal,
-            )(),
-          key,
-          client: base.client,
-          device: { name, model: base.browser.browser },
-          account: accountId,
-          features: HOSTED_FEATURES,
-          dialFailure: (error) => {
-            if (error instanceof RelayMiss) {
-              if (error.problem === 'wrong_account') void account.check()
-              return DISCOVERY_FAILURES[error.problem]
-            }
-            return null
-          },
-        },
-        progress,
-      )
+      active = pairListed(context, key, target, progress)
       const paired = await active.done
       if (!paired || cancelled) {
         paired?.opened.channel.close()
         return false
       }
-      return finishPairing(key, target.hostKey, hostRelay, paired)
+      return finishPairing(key, target.hostKey, { id: target.relayId, urls: target.relays }, paired)
     })()
     return {
       confirm: () => active?.confirm(),
@@ -359,6 +391,23 @@ async function showPairing(
       },
       done,
     }
+  }
+  if (account.pairingKey && device && hosts.hosts.length === 0 && !readPairingLink(location)) {
+    // The first computer to come online opens by itself, unless one is being paired by hand.
+    const joiner = new HostJoiner(
+      context,
+      device.key,
+      () => hosts,
+      (host, paired) => {
+        if (!byHand) void finishPairing(device.key, host.hostKey, host.relay, paired)
+        else paired.opened.channel.close()
+        byHand = true
+      },
+    )
+    const timer = setInterval(() => {
+      if (byHand) return clearInterval(timer)
+      if (document.visibilityState === 'visible') void joiner.look()
+    }, LOOK_MS)
   }
   const shown = device ? currentHost(hosts) : null
   page.render(
@@ -371,7 +420,7 @@ async function showPairing(
         onSwitchAccount: () => void switchAccount(account),
         onBack: shown ? () => location.replace('/') : null,
         accountBase: accountUrl,
-        discovery: { list: listHosts, pair: pairHost },
+        discovery: { list: (signal) => listHosts(context, hosts, signal), pair: pairHost },
       }}
       onPair={onPair}
     />,
@@ -394,16 +443,13 @@ async function showApp(
   const accountId = account.accountId!
   let kept = hosts
   let shown = host
-  const keep = (next: AccountHosts): void => {
+  const keep = (next: AccountHosts): Promise<void> => {
     kept = next
-    void saveHosts(accountId, next).catch((error: unknown) =>
+    return saveHosts(accountId, next).catch((error: unknown) =>
       console.error('Could not keep the hosts', error),
     )
   }
-  const without = (): AccountHosts => {
-    const rest = kept.hosts.filter((h) => h.relay.id !== shown.relay.id)
-    return { hosts: rest, current: rest[0]?.relay.id ?? null }
-  }
+  const without = (): AccountHosts => withoutHost(kept, shown.relay.id)
   const problems = showProblems({
     name: () => shown.name,
     others: () =>
@@ -412,8 +458,8 @@ async function showApp(
     switchAccount: () => void switchAccount(account),
   })
   const open = (id: string): void => {
-    keep({ ...kept, current: id })
-    location.replace('/')
+    leavePage()
+    void keep({ ...kept, current: id }).then(() => location.replace('/'))
   }
   const accountApi: KettuApi['account'] = {
     status: async () => account.status(),
@@ -519,12 +565,12 @@ async function showApp(
       storage: localStore(),
       forget: async (link) => {
         link.stop()
-        keep(without())
+        void keep(without())
         location.replace('/')
       },
       removed: () => {
         if (clearing) return
-        keep(without())
+        void keep(without())
         try {
           sessionStorage.setItem(NOTICE_KEY, 'removed')
         } catch {
@@ -539,7 +585,10 @@ async function showApp(
           shown.account = welcome.account ?? null
           delete shown.otherAccount
         }
-        keep({ ...kept, hosts: kept.hosts.map((h) => (h.relay.id === shown.relay.id ? shown : h)) })
+        void keep({
+          ...kept,
+          hosts: kept.hosts.map((h) => (h.relay.id === shown.relay.id ? shown : h)),
+        })
         useWebHostStore.setState(othersOf(kept, shown, accountId))
       },
       virtualFrames: true,
@@ -553,7 +602,7 @@ async function showApp(
           syncRelayNodes()
           if (state.kind !== 'stopped' || state.reason !== 'other_account') return
           shown = { ...shown, otherAccount: true }
-          keep({
+          void keep({
             ...kept,
             hosts: kept.hosts.map((h) => (h.relay.id === shown.relay.id ? shown : h)),
           })
@@ -574,11 +623,32 @@ async function showApp(
         }
       },
       ready: () => {
+        if (account.pairingKey) {
+          // The account's other computers, so the list of them is the same in every browser.
+          const joiner = new HostJoiner(
+            joinContext(base, account),
+            device.key,
+            () => kept,
+            (added, joined) => {
+              joined.opened.channel.close()
+              if (clearing) return
+              void keep({ ...kept, hosts: [...kept.hosts, added] })
+              useWebHostStore.setState(othersOf(kept, shown, accountId))
+            },
+          )
+          void joiner.look()
+          setInterval(() => {
+            if (document.visibilityState === 'visible') void joiner.look()
+          }, LOOK_MORE_MS)
+        }
         useWebHostStore.setState((state) => ({
           actions: state.actions && {
             ...state.actions,
             open,
-            add: () => location.assign(BROWSER_PAIRING_PATH),
+            add: () => {
+              leavePage()
+              location.assign(BROWSER_PAIRING_PATH)
+            },
           },
         }))
       },

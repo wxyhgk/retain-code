@@ -189,9 +189,15 @@
         "disabled": "这个 Kettu 账号已被停用。如需帮助，请联系 hello@kettu.sh。",
         "device-limit": "这个账号的设备已满。先登出一台，再重新登录。",
         "timeout": "登录没有完成，请重试。",
-        "local": "登录没有完成，请重试。"
+        "local": "登录没有完成，请重试。",
+        "password": "邮箱或密码不对。",
+        "attempts": "密码错误次数过多，请过几分钟再试。",
+        "email-taken": "这个邮箱已经有账号了，请直接登录。",
+        "sign-up-closed": "这台服务器不接受新账号，请联系管理它的人。",
+        "sign-up-code": "注册码不对，请联系管理服务器的人。"
       },
-      "devices": "管理设备"
+      "devices": "管理设备",
+      "introPassword": "用电脑上登录的邮箱和密码登录，你的电脑会自动连上。"
     },
     "account": "已登录 {{email}}",
     "switchAccount": "换一个账号",
@@ -201,6 +207,22 @@
       "other_account": "{{name}} 属于另一个 Kettu 账号，用那个账号登录后才能用。",
       "unreachable": "连不上 Kettu 中继。检查这台设备的网络。",
       "retry": "重试"
+    },
+    "joining": {
+      "title": "正在添加你的电脑",
+      "body": "正在查找登录了这个账号的电脑。"
+    },
+    "manage": {
+      "title": "你的账号",
+      "signedInAs": "已登录：{{email}}",
+      "open": "打开 Kettu",
+      "devices": "设备",
+      "devicesHint": "登录着这个账号的所有设备。",
+      "devicesFailed": "读取设备失败，请刷新页面重试。",
+      "current": "当前浏览器",
+      "used": "上次使用：{{date}}",
+      "end": "退出登录",
+      "endNamed": "让 {{name}} 退出登录"
     }
   }
 }

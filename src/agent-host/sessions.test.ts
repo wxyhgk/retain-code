@@ -55,6 +55,7 @@ import { folderServers, folderSettings } from './project-settings'
 import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
+import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
@@ -7906,7 +7907,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
       stop: (id, cascade) => sessions.stopFromTool(id, cascade),
       started: (callerId) => sessions.startedBy(callerId),
-      limits: () => ({ working: 20, reports: 10, unarchived: null }),
+      limits: () => ({ ...DEFAULT_STARTED_LIMITS, working: 20, reports: 10 }),
       name: (id) => sessions.toolName(id),
       agentName: (id) => sessions.agentName(id),
       agentLabel: () => 'Claude Code',
@@ -17718,7 +17719,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
       stop: (id, cascade) => sessions.stopFromTool(id, cascade),
       started: (callerId) => sessions.startedBy(callerId),
-      limits: () => ({ working: 20, reports: 10, unarchived: null }),
+      limits: () => ({ ...DEFAULT_STARTED_LIMITS, working: 20, reports: 10 }),
       name: (id) => sessions.toolName(id),
       agentName: (id) => sessions.agentName(id),
       agentLabel: () => 'Codex',
@@ -32460,7 +32461,7 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
       },
     )
     await sessions.load()
-    await sessions.autoResumeAfterUpdate(records.map((r) => r.id))
+    await sessions.autoResumeInterrupted(records.map((r) => r.id))
 
     await vi.waitFor(() => {
       expect(harness.startedAcpIds).toHaveLength(3)
@@ -32523,7 +32524,7 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
       },
     )
     await sessions.load()
-    await sessions.autoResumeAfterUpdate(['s1'])
+    await sessions.autoResumeInterrupted(['s1'])
 
     expect(harness.startedAcpIds).toEqual([])
     expect(sessions.summary('s1').interrupted?.reason).toBe('update')
@@ -32584,7 +32585,7 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
       },
     )
     await sessions.load()
-    await sessions.autoResumeAfterUpdate(records.map((r) => r.id))
+    await sessions.autoResumeInterrupted(records.map((r) => r.id))
 
     // Wave 1 skips `s-disabled` and immediately backfills so the top 2 healthy sessions run.
     await vi.waitFor(() => {
@@ -32653,7 +32654,7 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
       },
     )
     await sessions.load()
-    await sessions.autoResumeAfterUpdate(['s-first', 's-queued'])
+    await sessions.autoResumeInterrupted(['s-first', 's-queued'])
 
     await vi.waitFor(() => {
       expect(harness.startedAcpIds).toEqual(['acp-s-first'])
@@ -32661,13 +32662,71 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
 
     // User turns the setting off before `s-first` finishes.
     settingsState.autoResumeAfterUpdate = false
-    sessions.autoResumeAfterUpdateSettingChanged(false)
+    sessions.autoResumeSettingsChanged()
     harness.finishTurn('acp-s-first')
 
     // Give any microtasks a chance to settle; `s-queued` must NOT start.
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(harness.startedAcpIds).toEqual(['acp-s-first'])
     expect(sessions.summary('s-queued').interrupted?.reason).toBe('update')
+  })
+
+  it('carries on after a crash or restart only where turned on, and stops one that keeps crashing', async () => {
+    const repo = path.join(dir, 'repo-auto-resume-restart')
+    await mkdir(repo, { recursive: true })
+    const now = Date.now()
+    const hour = 60 * 60 * 1000
+    const records = [
+      makeRecord('crashed', repo, { interrupted: { at: now - hour, reason: 'crash' } }),
+      makeRecord('restarted', repo, {
+        interrupted: { at: now - hour, reason: 'restart', waitingBackground: true },
+        // Two lately and one long ago: one more is still allowed.
+        autoResumes: [now - hour, now - 60_000, now - 30_000],
+      }),
+      makeRecord('asking', repo, {
+        interrupted: { at: now - hour, reason: 'crash', waitingForUser: true },
+      }),
+      makeRecord('old', repo, { interrupted: { at: now - 25 * hour, reason: 'restart' } }),
+      makeRecord('looping', repo, {
+        interrupted: { at: now - 1_000, reason: 'crash' },
+        autoResumes: [now - 90_000, now - 60_000, now - 30_000],
+      }),
+    ]
+    const ids = records.map((record) => record.id)
+    const { threads } = await seedSessions(records)
+    const harness = makeControllableAgents({ autoFinish: true })
+    const settings: Record<string, unknown> = {}
+    const { sessions } = manager(
+      {},
+      { threads, agents: harness.agents, settings, updateAutoResumeConcurrency: 4 },
+    )
+    await sessions.load()
+
+    // Off by default, whatever the setting for updates says.
+    await sessions.autoResumeInterrupted(ids)
+    expect(harness.startedAcpIds).toEqual([])
+
+    settings.autoResumeAfterRestart = true
+    await sessions.autoResumeInterrupted(ids)
+    await vi.waitFor(() => expect(harness.startedAcpIds).toHaveLength(2))
+    expect(new Set(harness.startedAcpIds)).toEqual(new Set(['acp-crashed', 'acp-restarted']))
+    for (const id of ['asking', 'old', 'looping']) {
+      expect(sessions.summary(id).interrupted).toBeDefined()
+    }
+    const sent = (await sessions.open('crashed')).entries.find(
+      (entry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
+        entry.kind === 'user' && entry.id !== 'u:1',
+    )
+    expect(sent?.from?.event).toMatchObject({ kind: 'resumed', reason: 'crash' })
+    expect(JSON.stringify(sent?.content)).toContain('do not repeat it')
+
+    // Counted on disk, where the next launch reads it.
+    const file = JSON.parse(await readFile(path.join(dir, 'state', 'sessions.json'), 'utf8')) as {
+      sessions: SessionRecord[]
+    }
+    const stored = (id: string) => file.sessions.find((record) => record.id === id)?.autoResumes
+    expect(stored('crashed')).toHaveLength(1)
+    expect(stored('restarted')).toHaveLength(3)
   })
 })
 
@@ -34811,6 +34870,105 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       runner.killAll()
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('stops a session an agent started at its token limit, tells its starter, and lets the user go on', async () => {
+    const repo = path.join(dir, 'repo-token-limit')
+    await mkdir(repo, { recursive: true })
+    const targets = new Map<string, SessionTarget>()
+    const prompts: { id: string; text: string; end: (reason: StopReason) => void }[] = []
+    let seq = 0
+    const capabilities = {
+      resumeSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: (id: string, target: SessionTarget) => targets.set(id, target),
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-${++seq}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      cancel: async (id: string) =>
+        prompts.findLast((prompt) => prompt.id === id)?.end('cancelled'),
+      prompt: (id: string, content: unknown) =>
+        new Promise((resolve) => {
+          prompts.push({
+            id,
+            text: JSON.stringify(content),
+            end: (stopReason) => resolve({ stopReason, tokens: null, models: [] }),
+          })
+        }),
+    }
+    const runtime = { agentId: 'opencode', init: { capabilities, authMethods: [] }, connection }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'OpenCode',
+          isDisabled: () => false,
+          signedIn: () => {},
+          status: () => ({ capabilities, limits: [] }),
+          hasContext: () => false,
+          refreshLimits: async () => {},
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        settings: { startedSessions: { ...DEFAULT_STARTED_LIMITS, tokens: 50_000 } },
+      },
+    )
+    await sessions.load()
+    const spend = (acpId: string, total: number, cacheRead: number) =>
+      targets.get(acpId)!.apply({
+        patches: [
+          {
+            op: 'session.update',
+            changes: {
+              usage: {
+                used: 1_000,
+                size: 200_000,
+                cost: null,
+                tokens: { total, input: 0, output: 0, thought: null, cacheRead, cacheWrite: null },
+              },
+            },
+          },
+        ],
+        effects: [],
+      })
+
+    const starter = await sessions.create({ agentId: 'opencode', projectPath: repo })
+    const childId = await sessions.startFromTool(starter.id, {
+      prompt: 'Do the work',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    const child = prompts[0]!.id
+
+    // What is read back from the cache does not count.
+    spend(child, 900_000, 860_000)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sessions.summary(childId).status).toBe('running')
+    spend(child, 900_000, 840_000)
+    await vi.waitFor(() => expect(sessions.summary(childId).status).toBe('ready'))
+    const { entries } = await sessions.open(childId)
+    expect(entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]!.id).not.toBe(child)
+    expect(prompts[1]!.text).toContain('reached the 50000 tokens')
+
+    // The agent may not carry it on; the user may, past the limit.
+    await expect(sessions.sendFromTool(childId, 'Go on', undefined, false)).rejects.toThrow(
+      'token limit',
+    )
+    await sessions.prompt(childId, [{ type: 'text', text: 'Go on' }])
+    await vi.waitFor(() => expect(prompts).toHaveLength(3))
+    spend(child, 990_000, 840_000)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sessions.summary(childId).status).toBe('running')
+    prompts[2]!.end('end_turn')
+    prompts[1]!.end('end_turn')
+    await vi.waitFor(() => expect(sessions.summary(childId).status).toBe('ready'))
   })
 
   it('drainInterSessionSync and drainQueue do not emit transient ready+workPending=false before running (#6051)', async () => {

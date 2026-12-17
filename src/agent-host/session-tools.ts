@@ -83,6 +83,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
+import { similarTasks } from './similar-task'
 
 export const TITLE_CHARS = 120
 export const TEXT_CHARS = 100_000
@@ -581,6 +582,7 @@ export function botReach(
 }
 
 export interface StartCandidate {
+  id?: string
   status: SessionStatus
   startedBy: string | null
   archived?: boolean
@@ -2013,11 +2015,21 @@ interface ChildSlotReservation {
   ownerId: string
   kind: 'start' | 'unarchive'
   replacingIds: Set<string>
+  task?: StartedTask
+}
+
+/** What a started session was asked, and where: the same task elsewhere is another one. */
+interface StartedTask {
+  ownerId: string
+  where: string
+  prompt: string
 }
 
 export class SessionTools {
   private readonly now: () => number
   private readonly childSlotReservations = new Map<string, Set<ChildSlotReservation>>()
+  /** The tasks of sessions still running, by session, kept while repeats are refused. */
+  private readonly startedTasks = new Map<string, StartedTask>()
 
   constructor(private readonly deps: SessionToolsDeps) {
     this.now = deps.now ?? Date.now
@@ -2070,6 +2082,7 @@ export class SessionTools {
   private async reserveStartSlot(
     ownerId: string,
     replaceableLocalIds: ReadonlySet<string>,
+    task: StartedTask,
   ): Promise<ChildSlotReservation> {
     const localStarted = this.localStartedChildren(ownerId)
     const alreadyClaimed = this.claimedReplaceIds(ownerId)
@@ -2098,13 +2111,50 @@ export class SessionTools {
       }
       throw limitError(limit)
     }
+    if (this.deps.limits().refuseRepeats) this.refuseRepeat(task, candidates)
     const reservation: ChildSlotReservation = {
       ownerId,
       kind: 'start',
       replacingIds: claimedNow,
+      task,
     }
     this.addChildSlotReservation(reservation)
     return reservation
+  }
+
+  /** Refuses a task the same session already started, or is starting, that still runs. */
+  private refuseRepeat(task: StartedTask, candidates: readonly StartCandidate[]): void {
+    const running = new Set(
+      candidates.flatMap((item) => (item.id && WORKING.has(item.status) ? [item.id] : [])),
+    )
+    const same = (other: StartedTask): boolean =>
+      other.where === task.where && similarTasks(other.prompt, task.prompt)
+    for (const [id, other] of this.startedTasks) {
+      if (other.ownerId !== task.ownerId) continue
+      if (!running.has(id)) this.startedTasks.delete(id)
+      else if (same(other)) {
+        throw new SessionToolError(
+          'limit',
+          `Session ${id} is already working on a nearly identical task. Wait for it, read it with ` +
+            'get_session, or tell it what to change with send_message. If this is different work, ' +
+            'say what is different in the prompt.',
+        )
+      }
+    }
+    for (const reservation of this.childSlotReservations.get(task.ownerId) ?? []) {
+      if (reservation.task && same(reservation.task)) {
+        throw new SessionToolError(
+          'limit',
+          'A session with a nearly identical task is being started right now. If this is different ' +
+            'work, say what is different in the prompt.',
+        )
+      }
+    }
+  }
+
+  private noteStarted(sessionId: string, task: StartedTask): void {
+    if (this.deps.limits().refuseRepeats) this.startedTasks.set(sessionId, task)
+    else this.startedTasks.clear()
   }
 
   private async reserveUnarchiveSlot(
@@ -4303,7 +4353,18 @@ export class SessionTools {
         if (check.ok) replaceableLocalIds.add(check.session.id)
       }
     }
-    const startSlot = await this.reserveStartSlot(ownerId, replaceableLocalIds)
+    const task: StartedTask = {
+      ownerId,
+      where: JSON.stringify([
+        remoteHost?.hostId ?? null,
+        projectParam === undefined ? caller.project : projectParam,
+        asked ?? callerInfo?.agentId ?? null,
+        pick.model ?? null,
+        named ?? null,
+      ]),
+      prompt,
+    }
+    const startSlot = await this.reserveStartSlot(ownerId, replaceableLocalIds, task)
 
     if (remoteHost && remoteHost.hostId) {
       try {
@@ -4319,7 +4380,10 @@ export class SessionTools {
           ...(repositories ? { repositories } : {}),
           ...(replaces ? { replaces } : {}),
           report: reported,
-          onStarted: () => this.releaseChildSlot(startSlot),
+          onStarted: (sessionId) => {
+            this.noteStarted(sessionId, task)
+            this.releaseChildSlot(startSlot)
+          },
         })
       } finally {
         this.releaseChildSlot(startSlot)
@@ -4459,6 +4523,7 @@ export class SessionTools {
           options,
           report: reported,
         })
+        this.noteStarted(started, task)
       } catch (error) {
         if (
           error instanceof HostError &&
@@ -4889,7 +4954,7 @@ export class SessionTools {
       repositories?: string[]
       replaces?: string[]
       report: boolean
-      onStarted?: () => void
+      onStarted?: (sessionId: string) => void
     },
   ): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
@@ -5065,7 +5130,7 @@ export class SessionTools {
         report: params.report,
       })
       created = started.summary
-      params.onStarted?.()
+      params.onStarted?.(created.id)
     } catch (error) {
       mapHostError(error)
     }
@@ -5817,11 +5882,19 @@ export function reportText(
   sessionId: string,
   stopReason: StopReason | null,
   round?: number,
+  tokenLimit?: number,
 ): string {
   const turnLabel =
     typeof round === 'number' && Number.isSafeInteger(round) && round >= 1
       ? `the turn (round ${round})`
       : 'the turn'
+  if (tokenLimit !== undefined) {
+    return (
+      `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped: the session reached ` +
+      `the ${tokenLimit} tokens the user lets a started session use. Its work is partial. Read it with ` +
+      'get_session and go on from there; do not start the same task again as a whole.'
+    )
+  }
   if (stopReason === 'cancelled') {
     return (
       `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped (cancelled; partial/incomplete). ` +

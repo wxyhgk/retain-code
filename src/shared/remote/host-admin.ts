@@ -109,10 +109,12 @@ export const HOST_SETTING_KEYS = {
     'promptSuggestions',
     'continueAfterLimit',
     'autoResumeAfterUpdate',
+    'autoResumeAfterRestart',
     'autoSwitchAccountOnLimit',
     'autoArchiveFinishedSessions',
     'autoArchiveFinishedBotWork',
     'agentPasswords',
+    'blockAgentPush',
     'strictPermissions',
     'documentProjectFiles',
     'lightModel',
@@ -213,6 +215,10 @@ export interface HostSettingsPart {
     scratchRoot?: SettingsFile['general']['scratchRoot']
     /** Whether to auto-resume interrupted sessions after an update restart; absent from older hosts. */
     autoResumeAfterUpdate?: SettingsFile['general']['autoResumeAfterUpdate']
+    /** Whether agents' git pushes nowhere; absent from older hosts, where it pushes. */
+    blockAgentPush?: SettingsFile['general']['blockAgentPush']
+    /** Whether to auto-resume sessions a crash or restart cut off; absent from older hosts, which do not. */
+    autoResumeAfterRestart?: SettingsFile['general']['autoResumeAfterRestart']
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；旧版主机缺省时关闭。 */
     autoSwitchAccountOnLimit?: SettingsFile['general']['autoSwitchAccountOnLimit']
     /** 允许智能体在完成后自动归档普通顶层会话；旧版主机缺省时开启。 */
@@ -245,6 +251,9 @@ export interface HostSettingsPart {
   startedSessions: Pick<SettingsFile['startedSessions'], 'working' | 'reports'> & {
     /** Optional unarchived child limit; absent from older hosts, which fall back to default (null). */
     unarchived?: SettingsFile['startedSessions']['unarchived']
+    /** Token ceiling and refusal of repeated tasks; absent from older hosts, which have neither. */
+    tokens?: SettingsFile['startedSessions']['tokens']
+    refuseRepeats?: SettingsFile['startedSessions']['refuseRepeats']
   }
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
@@ -653,6 +662,9 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           : structuredClone(DEFAULT_SETTINGS.general.lightModel),
         autoResumeAfterUpdate:
           hostGeneral.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate,
+        blockAgentPush: hostGeneral.blockAgentPush ?? DEFAULT_SETTINGS.general.blockAgentPush,
+        autoResumeAfterRestart:
+          hostGeneral.autoResumeAfterRestart ?? DEFAULT_SETTINGS.general.autoResumeAfterRestart,
         autoArchiveFinishedSessions:
           hostGeneral.autoArchiveFinishedSessions ??
           DEFAULT_SETTINGS.general.autoArchiveFinishedSessions,

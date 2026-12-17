@@ -249,7 +249,7 @@ export function runStatus(run: RoutineRun): string {
     case 'queued':
       return i18n.t('routines:run.queued')
     case 'succeeded':
-      return i18n.t('routines:run.succeeded')
+      return i18n.t(run.quiet ? 'routines:run.quiet' : 'routines:run.succeeded')
     case 'failed':
       return run.error?.message || i18n.t('routines:run.failed')
     case 'timed_out':
@@ -270,6 +270,7 @@ export function runSummary(run: RoutineRun): string {
   // A failed run's partial answer says less than its error.
   if (run.status === 'failed' || run.status === 'timed_out') return runStatus(run)
   const output = run.output ? firstLine(run.output) : ''
+  if (run.quiet && output) return `${runStatus(run)} · ${output}`
   return output || runStatus(run)
 }
 
@@ -660,6 +661,7 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
     ...(routine.allowSubsessions !== undefined
       ? { allowSubsessions: routine.allowSubsessions }
       : {}),
+    ...(routine.quiet !== undefined ? { quiet: routine.quiet } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
     keptRunSessions: routine.keptRunSessions,
   }

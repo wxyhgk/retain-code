@@ -1695,6 +1695,18 @@ span[data-slot='spinner'] {
     & .katex-display > .katex {
       font-size: 1.27em;
     }
+    /* KaTeX pins a formula's own \tag to its right end, where the formula would run under it. It
+       gets room there, on both sides to keep the formula centered, and stands for the number. */
+    &:has(.katex-html > .tag) {
+      counter-increment: none;
+      grid-template-columns: 0 minmax(max-content, 1fr) 0;
+      &::after {
+        content: none;
+      }
+    }
+    & .katex-html:has(> .tag) {
+      padding-inline: 3.2em;
+    }
     &::after {
       content: '(' counter(equation) ')';
       grid-row: 1;

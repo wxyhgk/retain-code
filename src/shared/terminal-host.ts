@@ -18,6 +18,8 @@ export interface TerminalOwner {
 export interface TerminalInfo {
   id: string
   projectPath: string
+  /** Where its shell started, relative to the project; absent for the project's own folder. */
+  folder?: string
   /** The session it belongs to; null for its project's New session, which hands it on. */
   sessionId: string | null
   shell: string // the program name, such as "zsh" or "pwsh"

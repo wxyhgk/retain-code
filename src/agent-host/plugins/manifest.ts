@@ -35,6 +35,13 @@ import {
   type PluginViewDecl,
 } from '@shared/plugin-views'
 import {
+  FILE_EDITOR_EXTENSION,
+  FILE_EDITOR_ID,
+  FILE_EDITOR_LIMITS,
+  FILE_EDITORS_PERMISSION,
+  type FileEditorDecl,
+} from '@shared/file-editors'
+import {
   parseLinkPattern,
   patternHostAllowed,
   PLUGIN_REF_ID,
@@ -107,6 +114,7 @@ const KETTU_FIELDS = new Set([
   'tools',
   'views',
   'actions',
+  'editors',
   'script',
   'api',
   'permissions',
@@ -134,6 +142,16 @@ const SETTING_FIELDS = new Set([
   'default',
   'options',
   'required',
+])
+const EDITOR_FIELDS = new Set([
+  'id',
+  'title',
+  'extensions',
+  'filenames',
+  'entry',
+  'priority',
+  'content',
+  'contains',
 ])
 const VIEW_FIELDS = new Set(['id', 'kind', 'title', 'description', 'icon', 'pane', 'page'])
 const ACTION_FIELDS = new Set(['id', 'title', 'description', 'icon'])
@@ -180,6 +198,8 @@ export interface KettuEntry {
   tools: PluginTool[]
   views: PluginViewDecl[]
   actions: PluginActionDecl[]
+  /** The editors it gives files; left out unless the entry holds `files.editors`. */
+  editors: FileEditorDecl[]
   /** The mention sources of the composer's `@` menu; left out unless the entry holds `prompt.attach`. */
   mentions: PluginMentionDecl[]
   /** The kinds of link in replies that the plugin draws as references. */
@@ -578,6 +598,88 @@ export function parseActions(
       else warnings.push(t('plugins.warn.actionIcon', { action: id }))
     }
     return decl
+  })
+}
+
+/** The names of one kind an editor takes, in lower case and each once. */
+function editorPatterns(value: unknown, field: string, fits: (text: string) => boolean): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > FILE_EDITOR_LIMITS.patterns) throw badField(field)
+  const out = value.map((item: unknown, index) => {
+    const text = typeof item === 'string' ? item.toLowerCase() : ''
+    if (!fits(text)) throw badField(`${field}[${index}]`)
+    return text
+  })
+  return [...new Set(out)]
+}
+
+/** The texts an editor looks for at the start of a file, as they are written. */
+function editorTexts(value: unknown, field: string): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length === 0 || value.length > FILE_EDITOR_LIMITS.contains) {
+    throw badField(field)
+  }
+  return value.map((text: unknown, index) => {
+    const fits =
+      typeof text === 'string' &&
+      text.trim() !== '' &&
+      text.length <= FILE_EDITOR_LIMITS.containsText
+    if (!fits) throw badField(`${field}[${index}]`)
+    return text
+  })
+}
+
+/**
+ * The editors a manifest declares for the Files pane. Each names the files it opens by extension
+ * or by whole name, and the page in the package that shows them.
+ */
+export function parseEditors(value: unknown, where: string, warnings: string[]): FileEditorDecl[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > FILE_EDITOR_LIMITS.editors) throw badField(where)
+  const ids = new Set<string>()
+  return value.map((raw: unknown, index): FileEditorDecl => {
+    const at = `${where}[${index}]`
+    if (!isRecord(raw)) throw badField(at)
+    const { id, priority = 'option', content = 'text' } = raw
+    if (typeof id !== 'string' || !FILE_EDITOR_ID.test(id) || ids.has(id)) {
+      throw badField(`${at}.id`)
+    }
+    ids.add(id)
+    for (const key of Object.keys(raw)) {
+      if (!EDITOR_FIELDS.has(key)) {
+        warnings.push(t('plugins.warn.editorField', { editor: id, field: key.slice(0, 100) }))
+      }
+    }
+    const title = shortTexts(raw.title, `${at}.title`, FILE_EDITOR_LIMITS.title)
+    if (Object.values(title).every((text) => text.trim() === '')) throw badField(`${at}.title`)
+    const extensions = editorPatterns(raw.extensions, `${at}.extensions`, (text) =>
+      FILE_EDITOR_EXTENSION.test(text),
+    )
+    const filenames = editorPatterns(
+      raw.filenames,
+      `${at}.filenames`,
+      (text) =>
+        text !== '' &&
+        text.length <= FILE_EDITOR_LIMITS.fileName &&
+        !/[\\/]/.test(text) &&
+        !/\p{Cc}/u.test(text),
+    )
+    if (extensions.length + filenames.length === 0) throw badField(`${at}.extensions`)
+    const entry = packagePath(raw.entry)
+    if (entry === null || !/\.html$/i.test(entry)) throw badField(`${at}.entry`)
+    if (priority !== 'default' && priority !== 'option') throw badField(`${at}.priority`)
+    if (content !== 'text' && content !== 'bytes') throw badField(`${at}.content`)
+    const contains = editorTexts(raw.contains, `${at}.contains`)
+    return {
+      id,
+      title,
+      extensions,
+      filenames,
+      entry,
+      priority,
+      content,
+      ...(contains ? { contains } : {}),
+    }
   })
 }
 
@@ -1109,6 +1211,11 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   }
   if (toolList.length > 0 && script === null) throw badField(`${where}.script`)
   const actions = parseActions(raw.actions, `${where}.actions`, warnings)
+  let editorList = parseEditors(raw.editors, `${where}.editors`, warnings)
+  if (editorList.length > 0 && !permissions.includes(FILE_EDITORS_PERMISSION)) {
+    warnings.push(t('plugins.warn.editorsPermission'))
+    editorList = []
+  }
   let mentionList = parseMentions(raw.mentions, `${where}.mentions`, warnings)
   if (mentionList.length > 0 && !permissions.includes('prompt.attach')) {
     warnings.push(t('plugins.warn.mentionsPermission'))
@@ -1155,6 +1262,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     tools: toolList,
     views,
     actions,
+    editors: editorList,
     mentions: mentionList,
     links: linkList,
     script,

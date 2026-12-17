@@ -159,6 +159,9 @@ describe('the servers a session attaches with', () => {
       'request_decision',
       // Non-blocking inbox messages never pause the turn or execute side effects.
       'post_inbox',
+      // A timer wakes only the session that set it; the user sees it there and can cancel it.
+      'set_timer',
+      'cancel_timer',
       // File access requests wait for the user's explicit choice in Kettu.
       'request_file_access',
       // Managed SSH tools gate access and commands through Kettu's own approval cards.

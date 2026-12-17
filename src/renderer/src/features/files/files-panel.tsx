@@ -25,6 +25,7 @@ import {
   FileUploadIcon,
   Folder01Icon,
   FolderAddIcon,
+  FolderUploadIcon,
   MinusSignSquareIcon,
   MoreHorizontalIcon,
   Search01Icon,
@@ -120,7 +121,9 @@ import { MultiRootFileTree } from './multi-root-tree'
 import { openInEditor } from './open-in-editor'
 import { isLocalProject } from './operations'
 import { collectKnownFolders, folderOf, isWithin, rankPaths, type PathMatch } from './paths'
-import { uploadInto, useUploadDrop, type Incoming } from './upload'
+import { ReplaceBar } from './replace-bar'
+import { chooseFolder, uploadInto, useUploadDrop, type Incoming } from './upload'
+import { canChooseFolder } from './upload-folder'
 import { ReplacePrompt } from './upload-prompt'
 import { VirtualRows } from './virtual-rows'
 
@@ -700,8 +703,7 @@ function FilesRail({
   }
 
   const uploadRef = useRef<((incoming: Incoming[]) => void) | null>(null)
-  const uploadChosen = (files: File[]) => {
-    const incoming = files.map((file) => ({ file, folder: false }))
+  const uploadChosen = (incoming: Incoming[]) => {
     if (incoming.length === 0) return
     if (uploadRef.current) return uploadRef.current(incoming)
     stopSearching()
@@ -760,10 +762,20 @@ function FilesRail({
                 <DropdownMenuContent align="end" className="w-56">
                   {isWeb && listed && (
                     <DropdownMenuItem
-                      onClick={() => void chooseFiles().then((files) => uploadChosen(files))}
+                      onClick={() =>
+                        void chooseFiles().then((files) =>
+                          uploadChosen(files.map((file) => ({ file, folder: false }))),
+                        )
+                      }
                     >
                       <PaneIcon icon={FileUploadIcon} size={16} />
                       {t('upload.choose')}
+                    </DropdownMenuItem>
+                  )}
+                  {isWeb && listed && canChooseFolder() && (
+                    <DropdownMenuItem onClick={() => void chooseFolder().then(uploadChosen)}>
+                      <PaneIcon icon={FolderUploadIcon} size={16} />
+                      {t('upload.chooseFolder')}
                     </DropdownMenuItem>
                   )}
                   {!bare && (
@@ -1365,6 +1377,9 @@ function SearchResults({
 }) {
   const { t } = useTranslation('files')
   const [state, setState] = useState<SearchState>({ status: 'idle' })
+  const [matchCase, setMatchCase] = useState(false)
+  // Searches again once lines were replaced.
+  const [round, setRound] = useState(0)
   const multiRoot = roots.length > 1
   const rootsKey = roots.map((r) => r.path).join('\0')
 
@@ -1375,7 +1390,7 @@ function SearchResults({
       setState({ status: 'searching', query })
       if (!multiRoot) {
         const primary = roots[0]!
-        host('files.search', { projectPath, query })
+        host('files.search', { projectPath, query, matchCase })
           .then((result) => {
             if (!current) return
             setState({
@@ -1392,7 +1407,7 @@ function SearchResults({
       Promise.allSettled(
         roots.map(async (root) => ({
           root,
-          result: await host('files.search', { projectPath: root.path, query }),
+          result: await host('files.search', { projectPath: root.path, query, matchCase }),
         })),
       ).then((settled) => {
         if (!current) return
@@ -1419,7 +1434,7 @@ function SearchResults({
       clearTimeout(timer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectPath, rootsKey, query])
+  }, [projectPath, rootsKey, query, matchCase, round])
 
   const rows = useMemo(() => {
     if (state.status !== 'done') return []
@@ -1438,68 +1453,90 @@ function SearchResults({
   }, [state])
 
   if (!query) return <Message>{t('browser.searchHint')}</Message>
-  if (state.status === 'failed') return <Message tone="error">{state.error}</Message>
-  if (state.status !== 'done' || state.query !== query) {
-    return (
-      <Message>
-        <PaneSpinner />
-        {t('browser.searching')}
-      </Message>
-    )
-  }
-  if (rows.length === 0) return <Message>{t('browser.noLine', { query })}</Message>
+  const found = state.status === 'done' && state.query === query ? state : null
   return (
     <div className="kp-tree">
-      <VirtualRows count={rows.length} className="flex-1">
-        {(i) => {
-          const row = rows[i]!
-          if (row.kind === 'file') {
-            const title = multiRoot ? `${row.root.label}/${row.path}` : row.path
+      <ReplaceBar
+        projectPath={projectPath}
+        query={query}
+        matchCase={matchCase}
+        onMatchCase={setMatchCase}
+        result={found?.result ?? null}
+        onReplaced={() => setRound((n) => n + 1)}
+      />
+      {state.status === 'failed' ? (
+        <Message tone="error">{state.error}</Message>
+      ) : !found ? (
+        <Message>
+          <PaneSpinner />
+          {t('browser.searching')}
+        </Message>
+      ) : rows.length === 0 ? (
+        <Message>{t('browser.noLine', { query })}</Message>
+      ) : (
+        <VirtualRows count={rows.length} className="flex-1">
+          {(i) => {
+            const row = rows[i]!
+            if (row.kind === 'file') {
+              const title = multiRoot ? `${row.root.label}/${row.path}` : row.path
+              return (
+                <div
+                  key={`f:${row.root.path}\0${row.path}`}
+                  title={title}
+                  className="kp-node__group"
+                >
+                  <FileTypeIcon path={row.path} projectPath={row.root.path} className="size-4" />
+                  <span className="min-w-0 flex-1 truncate">{row.path}</span>
+                  {multiRoot && (
+                    <span className="shrink-0 pl-2 text-caption font-normal text-disabled">
+                      {row.root.label}
+                    </span>
+                  )}
+                </div>
+              )
+            }
             return (
-              <div key={`f:${row.root.path}\0${row.path}`} title={title} className="kp-node__group">
-                <FileTypeIcon path={row.path} projectPath={row.root.path} className="size-4" />
-                <span className="min-w-0 flex-1 truncate">{row.path}</span>
-                {multiRoot && (
-                  <span className="shrink-0 pl-2 text-caption font-normal text-disabled">
-                    {row.root.label}
-                  </span>
-                )}
-              </div>
+              <Row
+                key={`l:${row.root.path}\0${row.path}:${row.line}`}
+                title={row.text}
+                onClick={() => {
+                  openFile(projectPath, row.path, row.line, { ...PREVIEW, root: row.root.path })
+                  onOpenFile?.()
+                }}
+                onDoubleClick={() => {
+                  openFile(projectPath, row.path, row.line, { ...KEPT, root: row.root.path })
+                  onOpenFile?.()
+                }}
+              >
+                <span className="kp-node__line">{row.line}</span>
+                <span className="kp-mono truncate text-caption text-secondary">
+                  <Highlight text={row.text.trim()} query={query} matchCase={matchCase} />
+                </span>
+              </Row>
             )
-          }
-          return (
-            <Row
-              key={`l:${row.root.path}\0${row.path}:${row.line}`}
-              title={row.text}
-              onClick={() => {
-                openFile(projectPath, row.path, row.line, { ...PREVIEW, root: row.root.path })
-                onOpenFile?.()
-              }}
-              onDoubleClick={() => {
-                openFile(projectPath, row.path, row.line, { ...KEPT, root: row.root.path })
-                onOpenFile?.()
-              }}
-            >
-              <span className="kp-node__line">{row.line}</span>
-              <span className="kp-mono truncate text-caption text-secondary">
-                <Highlight text={row.text.trim()} query={query} />
-              </span>
-            </Row>
-          )
-        }}
-      </VirtualRows>
-      {state.result.truncated && (
+          }}
+        </VirtualRows>
+      )}
+      {found?.result.truncated && (
         <p className="kp-tree__more">
-          {t('browser.truncated', { count: state.result.matches.length })}
+          {t('browser.truncated', { count: found.result.matches.length })}
         </p>
       )}
-      {state.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
+      {found?.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
     </div>
   )
 }
 
-function Highlight({ text, query }: { text: string; query: string }) {
-  const at = text.toLowerCase().indexOf(query.toLowerCase())
+function Highlight({
+  text,
+  query,
+  matchCase,
+}: {
+  text: string
+  query: string
+  matchCase: boolean
+}) {
+  const at = matchCase ? text.indexOf(query) : text.toLowerCase().indexOf(query.toLowerCase())
   if (at < 0) return text
   return (
     <>

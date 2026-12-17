@@ -161,6 +161,9 @@ export function useToolCallLabels(): Partial<ToolCallLabels> {
       usingTools: t('toolCall.usingTools'),
       used: (count: number) => t('summary.tool', { count }),
       failedCount: (failed: number) => t('summary.failed', { failed }),
+      recovered: t('status.recovered'),
+      recoveredCount: (recovered: number) => t('summary.recovered', { recovered }),
+      goToFailure: t('toolCall.goToFailure'),
       announce: (name: string, status: ToolCallStatus) =>
         t(`toolCall.announce.${status}`, { name }),
       copy: (what: string) => t('toolCall.copy', { what: what.toLowerCase() }),

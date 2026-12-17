@@ -91,6 +91,7 @@ import {
   type SearchScope,
 } from './search-model'
 import { useConversationHits } from './use-conversation-hits'
+import { useOpenElsewhere } from './use-open-elsewhere'
 import {
   useArchivedSessionMatchCount,
   useConversationEntries,
@@ -281,9 +282,10 @@ function SearchPalette() {
   const others = useOtherHosts()
   const said = useConversationEntries(conversations.hits, includeArchived)
   const entries = useMemo(() => [...found, ...said], [found, said])
+  const elsewhere = useOpenElsewhere()
   const results = useMemo(
-    () => runSearch(entries, query, scope, expanded),
-    [entries, query, scope, expanded],
+    () => runSearch(entries, query, scope, expanded, elsewhere),
+    [entries, query, scope, expanded, elsewhere],
   )
   const byKey = useMemo(() => new Map(entries.map((entry) => [entry.key, entry])), [entries])
   const trimmed = query.trim()
@@ -322,7 +324,9 @@ function SearchPalette() {
     const label = group.plugin
       ? group.plugin.title
       : scope === 'all'
-        ? t(`search.group.${group.key as Exclude<SearchKind, 'pluginAction'> | 'recent'}`)
+        ? t(
+            `search.group.${group.key as Exclude<SearchKind, 'pluginAction'> | 'elsewhere' | 'recent'}`,
+          )
         : trimmed
           ? t('search.results', { count: group.total })
           : t(`search.latest.${scope}`)

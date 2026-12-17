@@ -91,6 +91,15 @@ _(On a headless NAS or Docker host, pass `-e KETTU_WEB_REMOTE_ADMIN=1` or run `k
 curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example.com
 ```
 
+**Self-hosted account server** (one email address and password for every computer and the browser, with the relay and the web client at the same address):
+
+```sh
+git clone --depth 1 https://github.com/KettuAI/Kettu && cd Kettu
+KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.yaml up -d
+```
+
+Open the address to make the account; after the first one, the server takes no more. Then sign in with the same password under **Settings › Account › Use your own server**, or with `kettu login --server https://kettu.example.com` on a machine without the app. Computers of one account find each other without pairing, the browser needs the password alone, and SSH servers, keys and other synced secrets arrive on each computer. The server gets neither your password nor the key that opens what you sync, so a forgotten password can't be reset.
+
 </details>
 
 ## Highlights
@@ -146,6 +155,10 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 - **Native mobile & web clients**: Keep every computer's sessions in your pocket on iOS, Android, HarmonyOS, or [`app.kettu.sh`](https://app.kettu.sh) — approve diffs, answer questions, or kick off tasks from anywhere.
 - **LAN, SSH, or self-hosted relay**: Pair over Wi-Fi, Tailscale, or SSH without an account, or deploy [`kettu-relay`](https://github.com/KettuAI/relay) on your own server in one command.
+- **File editors by plugin**: Open CSV files as a table, notebooks as pages and JSON as a tree, add editors for other files with [plugins](./packages/plugin-api), and pick which one opens each file type.
+- **Safe file edits**: Edits an agent makes while you type are merged line by line, earlier versions of saved files can be restored, single changes can be reverted from the diff, and search can replace across the project.
+- **Computational chemistry files**: The [chemistry plugin](./packages/plugin-chemistry) opens Gaussian and ORCA outputs, structures and cube files in 3D, edits Gaussian inputs as a form and draws reaction energy diagrams.
+- **Pick up on another device**: An unsent message follows you between your devices, and search lists the sessions open on the others.
 - **Local-first & E2EE**: Code, sessions, and credentials stay on your machines with zero conversation telemetry; remote traffic and optional workspace config sync are end-to-end encrypted. _(Download counts log version, OS, region, and IP; switch **Settings › About › Download source** to **GitHub only** to opt out.)_
 
 <a id="agents"></a>

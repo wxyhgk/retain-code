@@ -577,6 +577,8 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             onPermissionMode={(permissionMode) => save({ permissionMode })}
             allowSubsessions={routine.allowSubsessions === true}
             onAllowSubsessions={(allowSubsessions) => save({ allowSubsessions })}
+            quiet={routine.quiet === true}
+            onQuiet={(quiet) => save({ quiet })}
             botId={routine.botId ?? null}
             onBotId={(botId) => save({ botId })}
             schedule={routine.trigger.schedule}
@@ -746,6 +748,9 @@ function NewRoutine({
   const [allowSubsessions, setAllowSubsessions] = useState(
     restoredDraft ? restoredDraft.allowSubsessions : copy?.draft.allowSubsessions === true,
   )
+  const [quiet, setQuiet] = useState(
+    restoredDraft ? restoredDraft.quiet : copy?.draft.quiet === true,
+  )
   const [botId, setBotId] = useState<string | null>(
     restoredDraft ? restoredDraft.botId : (copy?.draft.botId ?? bot),
   )
@@ -777,6 +782,7 @@ function NewRoutine({
       readRoots,
       permissionMode,
       allowSubsessions,
+      quiet,
       botId,
       schedule,
     })
@@ -794,6 +800,7 @@ function NewRoutine({
     readRoots,
     permissionMode,
     allowSubsessions,
+    quiet,
     botId,
     schedule,
   ])
@@ -843,6 +850,7 @@ function NewRoutine({
           scope,
           ...(permissionMode !== null ? { permissionMode } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
+          ...(quiet ? { quiet: true } : {}),
           ...(hostId === null && botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
           keptRunSessions: kept,
@@ -977,6 +985,8 @@ function NewRoutine({
             onPermissionMode={setPermissionMode}
             allowSubsessions={allowSubsessions}
             onAllowSubsessions={setAllowSubsessions}
+            quiet={quiet}
+            onQuiet={setQuiet}
             botId={hostId === null ? botId : null}
             onBotId={setBotId}
             schedule={schedule}
@@ -1084,6 +1094,8 @@ function RoutineFields({
   onPermissionMode,
   allowSubsessions,
   onAllowSubsessions,
+  quiet,
+  onQuiet,
   botId,
   onBotId,
   schedule,
@@ -1128,6 +1140,8 @@ function RoutineFields({
   onPermissionMode: (mode: WorkflowPermissionMode | null) => void
   allowSubsessions: boolean
   onAllowSubsessions: (allow: boolean) => void
+  quiet: boolean
+  onQuiet: (quiet: boolean) => void
   botId: string | null
   onBotId: (botId: string | null) => void
   schedule: Schedule
@@ -1259,6 +1273,9 @@ function RoutineFields({
             options={keptOptions}
             onChange={(value) => onKept(Number(value) as KeptRunSessions)}
           />
+        </Row>
+        <Row title={t('routine.quiet')} note={t('routine.quietDescription')}>
+          <Toggle on={quiet} label={t('routine.quiet')} onChange={onQuiet} />
         </Row>
       </div>
     </div>

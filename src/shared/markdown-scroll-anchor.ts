@@ -78,6 +78,24 @@ export function blockLineRanges(
 }
 
 /**
+ * The first and last blocks that hold any of the lines `line` to `endLine`, by index; for lines
+ * between two blocks the one after them, and past the end the last one. Null without blocks.
+ */
+export function blocksOfLines(
+  ranges: readonly (readonly [number, number])[],
+  line: number,
+  endLine: number | null = null,
+): readonly [number, number] | null {
+  if (ranges.length === 0) return null
+  const last = Math.max(line, endLine ?? line)
+  const from = ranges.findIndex(([, end]) => end >= line)
+  if (from < 0) return [ranges.length - 1, ranges.length - 1]
+  let to = from
+  while (to + 1 < ranges.length && ranges[to + 1]![0] <= last) to++
+  return [from, to]
+}
+
+/**
  * Computes the 1-based source line anchored at the top of the Markdown preview viewport.
  * Interpolates smoothly inside tall blocks (e.g. long code fences or lists) and falls back to
  * `fallbackRatio` when no block metrics are available.

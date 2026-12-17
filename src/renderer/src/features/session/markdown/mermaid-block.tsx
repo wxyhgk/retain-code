@@ -16,6 +16,7 @@ import {
   BlockSpacer,
   PreviewSourceSwitch,
 } from './block-frame'
+import { useBlockSource } from './block-source'
 import type { BlockProps } from './code-frame'
 import { downloadText } from './download'
 import {
@@ -43,6 +44,7 @@ export default function MermaidBlock(props: BlockProps) {
   const fonts = useSettingsStore((s) => s.settings.appearance.fonts)
   const uid = useId()
   const frameRef = useRef<HTMLDivElement>(null)
+  useBlockSource(frameRef, code, 'mermaid')
   const [source, setSource] = useState(false)
   const [peekSource, setPeekSource] = useState(false)
   const [settled, setSettled] = useState<{ key: string; result: MermaidRenderResult } | null>(null)
@@ -135,6 +137,7 @@ export default function MermaidBlock(props: BlockProps) {
     const key = `diagram:${uid}`
     return (
       <BlockPicture
+        source={{ code, language: 'mermaid' }}
         src={drawn.url}
         width={drawn.width}
         naturalWidth={drawn.width}
@@ -165,7 +168,7 @@ export default function MermaidBlock(props: BlockProps) {
   }
   if (failed && !peekSource) {
     return (
-      <div data-block-frame="" className="block-diagram-error">
+      <div ref={frameRef} data-block-frame="" className="block-diagram-error">
         <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.9} aria-hidden />
         <span className="block-diagram-error-text" title={drawn.error || undefined}>
           {t('block.diagramFailed')}

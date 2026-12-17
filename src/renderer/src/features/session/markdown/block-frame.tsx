@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
+import { useBlockSource, type BlockSource } from './block-source'
 
 /**
  * Minimum inline scale floor relative to natural SVG width. Wide diagrams stop shrinking at 80%
@@ -131,6 +132,7 @@ export function BlockFrame({
  * clicking the picture or clicking the expand icon opens the frameless canvas viewer.
  */
 export function BlockPicture({
+  source,
   actions,
   open,
   paper,
@@ -142,12 +144,16 @@ export function BlockPicture({
   draggable,
   ...props
 }: ComponentProps<'img'> & {
+  /** The code the picture was drawn from, which a selection over it copies. */
+  source: BlockSource
   actions: ReactNode
   open?: { label: string; onOpen: (picture: HTMLImageElement) => void }
   paper?: boolean
   /** Intrinsic CSS pixel width of the diagram or SVG, used to enforce the readable scale floor. */
   naturalWidth?: number
 }) {
+  const frame = useRef<HTMLDivElement>(null)
+  useBlockSource(frame, source.code, source.language)
   const picture = useRef<HTMLImageElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const scrolledRef = useRef(false)
@@ -293,6 +299,7 @@ export function BlockPicture({
 
   return (
     <div
+      ref={frame}
       data-block-frame=""
       data-paper={paper || undefined}
       data-scrollable={scrollable || undefined}

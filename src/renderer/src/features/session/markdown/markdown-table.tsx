@@ -658,6 +658,7 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
           data-streamdown="table"
           data-weighted={layout.cols.length > 0 ? '' : undefined}
           data-subrow-table={useSubrow ? '' : undefined}
+          data-subrow-columns={useSubrow ? subrow.mainIndices.join(',') : undefined}
           className={className}
           style={tableStyle}
         >
@@ -697,7 +698,7 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
                         <td colSpan={subrow.mainIndices.length} data-subrow-cell="">
                           <div data-subrow-stack="">
                             {detailItems.map((item) => (
-                              <div key={item.colIdx} data-subrow-note="">
+                              <div key={item.colIdx} data-subrow-note="" data-column={item.colIdx}>
                                 {item.label !== '' && (
                                   <span data-subrow-label="">{item.label}</span>
                                 )}

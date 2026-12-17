@@ -2,6 +2,7 @@
 // MessagePort adapted to the host's channels. The only file of the host that uses Electron.
 
 import { startHostInspector } from '@shared/log/debug-inspector'
+import { watchLoopStalls } from '@shared/log/loop-stalls'
 import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
 import type { MainToPluginHost, PluginHostToAgent } from '@shared/plugin-host'
@@ -9,6 +10,7 @@ import type { PortChannel } from '@shared/port-channel'
 import { startPluginHost } from './start'
 
 startHostLog('plugin-host')
+watchLoopStalls()
 startHostInspector()
 
 const parentPort = process.parentPort

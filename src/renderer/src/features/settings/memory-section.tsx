@@ -45,6 +45,8 @@ import {
   ProjectPicker,
   ShowMoreRow,
 } from './memory-rows'
+import { useMemorySuggestions } from './memory-suggestions'
+import { MemorySuggestionRow } from './memory-upkeep'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { GroupNote } from './rows'
 
@@ -118,6 +120,15 @@ export function useMemorySection(): SectionDef {
   const list = useMemoryEntries(!projectIsExternal && projectIsReady ? projectScope : null)
   const allList = useAllProjectMemories(
     active && !projectIsExternal && projectIsReady && allSelected ? nonEmptyProjects : null,
+  )
+  const ownProjectItems = useMemo<ProjectMemoryItem[] | null>(() => {
+    if (projectIsExternal) return null
+    if (allSelected) return allList.value
+    return project && list.value ? list.value.map((entry) => ({ project, entry })) : null
+  }, [projectIsExternal, allSelected, allList.value, project, list.value])
+  const suggestions = useMemorySuggestions(
+    globalIsExternal ? null : (read?.global ?? null),
+    ownProjectItems,
   )
   const globalQuery = useMemoryQuery(GLOBAL, query, {
     enabled: active && read !== null && globalIsExternal && globalIsReady,
@@ -329,6 +340,23 @@ export function useMemorySection(): SectionDef {
     layout: 'custom',
     render: () => <MemorySearch value={query} onChange={setQuery} semantic={hasSemanticSearch} />,
   })
+
+  if (read.enabled && needle === '' && suggestions.count > 0) {
+    const upkeepGroup = group('upkeep', t('memory.upkeep.group'), {
+      count: suggestions.count,
+      note: <GroupNote>{t('memory.upkeep.note')}</GroupNote>,
+    })
+    rows.push(
+      ...suggestions.shown.map((suggestion): RowDef => ({
+        id: `upkeep:${suggestion.id}`,
+        setting: 'memory.entries',
+        unsearched: true,
+        group: upkeepGroup,
+        layout: 'custom',
+        render: () => <MemorySuggestionRow suggestion={suggestion} onOpen={preserveAllProjects} />,
+      })),
+    )
+  }
 
   const builtinOption = t('memory.providers.builtinOption')
 

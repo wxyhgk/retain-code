@@ -12,6 +12,7 @@ import {
   shell,
   type WebContents,
 } from 'electron'
+import { FILE_EDITOR_FRAME_BYTES } from '@shared/file-editors'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -101,6 +102,7 @@ import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
 import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
+import type { AccountServers } from './account/servers'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
@@ -206,6 +208,7 @@ const actionLog = createLogger('action')
 export interface IpcDeps {
   settings: SettingsStore
   account: Account
+  accountServers: AccountServers
   accountBase: string
   accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
@@ -873,6 +876,7 @@ export async function openSshConfigFile(
 export function registerIpcHandlers({
   settings,
   account,
+  accountServers,
   accountBase,
   accountFetch,
   agentFolders,
@@ -1331,6 +1335,10 @@ export function registerIpcHandlers({
   handle('artifact:open', 1, ({ event }, id) => artifacts.open(event.sender, id))
   handle('artifact:close', 1, ({ event }, url) => artifacts.close(event.sender, url))
   handle('genui:open-frame', 1, ({ event }, html) => genUiFrames.open(event.sender, html))
+  // A plugin's file editor runs in the same isolated frame; its page may hold a library or two.
+  handle('genui:open-editor-frame', 1, ({ event }, html) =>
+    genUiFrames.open(event.sender, html, FILE_EDITOR_FRAME_BYTES),
+  )
   handle('genui:close-frame', 1, ({ event }, url) => genUiFrames.close(event.sender, url))
   handle('artifact:thumbnail', 3, (_, id, version, layout) =>
     artifacts.thumbnail(id, version, layout),
@@ -1363,6 +1371,14 @@ export function registerIpcHandlers({
     return account.status()
   })
   handle('account:sign-out', 0, () => account.signOut())
+  // Each argument is checked where it is used: the address and the form before any request.
+  handle('account:server', 0, () => accountServers.status())
+  handle('account:check-server', 1, (_, address) => accountServers.check(address))
+  handle('account:password-sign-in', 3, (_, address, form, letIn) =>
+    accountServers.signIn(address, form, letIn),
+  )
+  handle('account:use-official', 0, () => accountServers.useOfficial())
+  handle('account:restart', 0, () => accountServers.restart())
 
   handle('sharing:status', 0, () => sharing.status())
   handle('sharing:refresh', 0, () => sharing.refresh())

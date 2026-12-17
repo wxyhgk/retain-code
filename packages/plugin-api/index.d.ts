@@ -1703,3 +1703,30 @@ declare global {
   ): number
   function clearTimeout(id: number): void
 }
+
+/** A file as a file editor's page gets it. */
+export interface KettuEditorFile {
+  name: string
+  /** Its path in the project. */
+  path: string
+  /** True for a file that may not be changed; `change` then does nothing. */
+  readOnly: boolean
+  /** The interface language, such as `en` or `zh-CN`. */
+  locale: string
+  /** The file's text with its unsaved edits, for an editor with `content: "text"`. */
+  text?: string
+  /** The file's bytes, at most 32 MB, for an editor with `content: "bytes"`. */
+  bytes?: ArrayBuffer
+}
+
+/** `window.kettuEditor` in the page of a file editor; a script has no such global. */
+export interface KettuFileEditor {
+  /** Called with the file, and again when it changed outside the page. */
+  onOpen(listener: (file: KettuEditorFile) => void): void
+  onTheme(listener: (theme: 'light' | 'dark') => void): void
+  theme(): 'light' | 'dark'
+  /** Makes `text` the file's unsaved edits. */
+  change(text: string): void
+  /** Saves the file, as Mod+S does. */
+  save(): void
+}

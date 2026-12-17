@@ -3,6 +3,7 @@
 // nothing; an item that does not read is left out with a warning, and only the manifest, Kettu's
 // entry in it or an unsafe path refuses the package.
 
+import { FILE_EDITOR_LIMITS } from '@shared/file-editors'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactTypeName, type ArtifactTypeName } from '@shared/artifact-types'
@@ -273,6 +274,18 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
   if (kettu?.script && !files.some((file) => file.path === kettu.script)) {
     throw refusal(t('plugins.noScript', { path: kettu.script }))
   }
+  for (const editor of kettu?.editors ?? []) {
+    const page = files.find((file) => file.path === editor.entry)
+    if (!page) throw refusal(t('plugins.noEditorPage', { editor: editor.id, path: editor.entry }))
+    if (page.data.length > FILE_EDITOR_LIMITS.html) {
+      throw refusal(
+        t('plugins.editorTooLarge', {
+          editor: editor.id,
+          mb: FILE_EDITOR_LIMITS.html / (1024 * 1024),
+        }),
+      )
+    }
+  }
   const skills = readSkills(files, warnings)
   const mcp = files.find((file) => file.path === 'mcp.json')
   const servers = mcp ? parseServers(text(mcp, MANIFEST_BYTES), manifest.spec, files, warnings) : []
@@ -289,8 +302,13 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
   const scriptTop = kettu?.script?.startsWith(`${PLUGIN_NAMESPACE}/`)
     ? kettu.script.split('/')[1]
     : undefined
+  const editorTops = new Set(
+    (kettu?.editors ?? [])
+      .filter((editor) => editor.entry.startsWith(`${PLUGIN_NAMESPACE}/`))
+      .map((editor) => editor.entry.split('/')[1]!),
+  )
   for (const name of unknown) {
-    if (name === scriptTop || name === 'native.json') continue
+    if (name === scriptTop || name === 'native.json' || editorTops.has(name)) continue
     warnings.push(
       t('plugins.warn.item', {
         path: `${PLUGIN_NAMESPACE}/${name}`,
@@ -365,6 +383,7 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     tools: kettu?.tools ?? [],
     views: kettu?.views ?? [],
     actions: kettu?.actions ?? [],
+    editors: kettu?.editors ?? [],
     mentions: kettu?.mentions ?? [],
     links: kettu?.links ?? [],
     channels: kettu?.channels ?? [],

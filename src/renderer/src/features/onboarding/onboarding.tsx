@@ -49,7 +49,7 @@ import { Language } from '@renderer/features/settings/sections'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { errorMessage } from '@renderer/lib/host'
 import { hasBand } from '@renderer/lib/platform'
-import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
+import { cancelSignIn, openServerDialog, signIn, useAccountStore } from '@renderer/stores/account'
 import { OnboardingStar } from '@renderer/features/github-star/star-prompts'
 import { menuAgents, useAgentsStore } from '@renderer/stores/agents'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -466,7 +466,9 @@ function SignIn({
             </div>
           )}
           <div className="kob-account__row">
-            <span className="grow">{t('signIn.manage')}</span>
+            <span className="grow">
+              {t('signIn.manage', { server: new URL(manageUrl).host.replace(/^www\./, '') })}
+            </span>
             <a
               className="kob-link app-region-no-drag"
               href={manageUrl}
@@ -544,6 +546,11 @@ function SignIn({
             <Button variant="ghost" size="lg" onClick={onNext}>
               {t('signIn.later')}
             </Button>
+            {window.kettu.account.server && (
+              <Button variant="ghost" size="lg" onClick={openServerDialog}>
+                {ts('account.server.useOwn')}
+              </Button>
+            )}
           </div>
           <p className="kob-fine">
             <Icon icon={InformationCircleIcon} size={13} />

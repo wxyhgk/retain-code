@@ -77,7 +77,10 @@ const relayPagePolicy = (): Plugin => ({
 })
 
 export default defineConfig(({ mode }) => {
-  const hosted = mode === 'hosted'
+  // The account service of one's own serves this one, and is found at the page's own address.
+  const own = mode === 'account'
+  const hosted = mode === 'hosted' || own
+  const service = (name: string): string => (own ? 'self' : hosted ? (process.env[name] ?? '') : '')
   const relay = mode === 'relay'
   return {
     root: source('src/renderer/web'),
@@ -85,8 +88,8 @@ export default defineConfig(({ mode }) => {
       __KETTU_VERSION__: JSON.stringify(version),
       __KETTU_HOSTED__: JSON.stringify(hosted),
       __KETTU_RELAY_BUILD__: JSON.stringify(relay),
-      __KETTU_ACCOUNT_URL__: JSON.stringify(hosted ? (process.env.KETTU_ACCOUNT_URL ?? '') : ''),
-      __KETTU_RELAY_URL__: JSON.stringify(hosted ? (process.env.KETTU_RELAY_URL ?? '') : ''),
+      __KETTU_ACCOUNT_URL__: JSON.stringify(service('KETTU_ACCOUNT_URL')),
+      __KETTU_RELAY_URL__: JSON.stringify(service('KETTU_RELAY_URL')),
       __KETTU_REGION_KEYS__: JSON.stringify(hosted ? (process.env.KETTU_REGION_KEYS ?? '') : ''),
     },
     resolve: {
@@ -140,7 +143,15 @@ export default defineConfig(({ mode }) => {
           : undefined,
     },
     build: {
-      outDir: source(hosted ? 'out/web-hosted' : relay ? 'out/web-relay' : 'out/web'),
+      outDir: source(
+        own
+          ? 'out/account-server/web'
+          : hosted
+            ? 'out/web-hosted'
+            : relay
+              ? 'out/web-relay'
+              : 'out/web',
+      ),
       emptyOutDir: true,
       minify: true,
     },

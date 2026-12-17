@@ -1,0 +1,3 @@
+{$KETTU_DOMAIN} {
+	reverse_proxy account:8799
+}

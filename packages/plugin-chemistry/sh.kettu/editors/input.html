@@ -1,0 +1,613 @@
+<!doctype html>
+<!-- Built by tools/build/plugin-chemistry.mjs from packages/plugin-chemistry/src; do not edit.
+     Licenses: packages/plugin-chemistry/THIRD-PARTY-NOTICES.md -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+#app,
+.page {
+  height: 100%;
+}
+[hidden] {
+  display: none !important;
+}
+.page {
+  display: flex;
+}
+.main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.side {
+  flex: none;
+  width: 380px;
+  overflow: auto;
+  border-left: 1px solid var(--border-subtle);
+}
+.stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.picture {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.picture canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  touch-action: none;
+}
+.picture canvas:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+.reading {
+  position: absolute;
+  left: 12px;
+  bottom: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  pointer-events: none;
+}
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  color: var(--text-tertiary);
+  text-align: center;
+  background: var(--bg-surface);
+}
+.player {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.player input {
+  flex: 1;
+  min-width: 60px;
+}
+.count {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+button,
+select,
+textarea,
+input[type='text'],
+input[type='number'] {
+  min-height: 26px;
+  padding: 2px 8px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+}
+button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+}
+button:hover,
+select:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+button[aria-pressed='true'] {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+button:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+pre:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+input[type='number'] {
+  width: 72px;
+}
+input[type='number']:invalid,
+input[type='text']:user-invalid,
+input.flagged:invalid,
+textarea:user-invalid {
+  border-color: var(--danger);
+}
+button:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+input[type='range'],
+input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--focus);
+}
+.segmented {
+  display: flex;
+}
+.segmented button {
+  border-radius: 0;
+}
+.segmented button + button {
+  margin-left: -1px;
+}
+.segmented button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.segmented button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+.icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+section {
+  padding: 12px 16px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+h2 {
+  margin: 0 0 8px;
+  font-weight: 600;
+  font-size: 13px;
+}
+p {
+  margin: 6px 0;
+}
+.hint {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.error {
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  font-size: 12px;
+  background: var(--danger-tint);
+  border-radius: 6px;
+}
+dl {
+  display: grid;
+  grid-template-columns: minmax(96px, auto) 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+dt {
+  color: var(--text-tertiary);
+}
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+dd.strong {
+  font-weight: 600;
+}
+.good {
+  color: var(--success);
+}
+.warn {
+  color: var(--warning);
+}
+.bad {
+  color: var(--danger);
+}
+.field,
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  margin: 6px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.fields .field {
+  margin: 0;
+}
+.field input[type='range'] {
+  flex: 1;
+  min-width: 90px;
+}
+.check {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.scroll {
+  max-height: 260px;
+  overflow: auto;
+}
+table {
+  width: 100%;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-collapse: collapse;
+}
+th {
+  position: sticky;
+  top: 0;
+  color: var(--text-tertiary);
+  font-weight: 400;
+  background: var(--bg-surface);
+}
+th,
+td {
+  padding: 3px 6px;
+  text-align: right;
+  border-bottom: 1px solid var(--border-subtle);
+}
+th:first-child,
+td:first-child {
+  text-align: left;
+}
+tr.on td {
+  background: var(--bg-hover);
+}
+td button {
+  min-width: 34px;
+  min-height: 22px;
+  padding: 0 6px;
+}
+
+.chart {
+  min-height: 190px;
+}
+.chart svg {
+  display: block;
+}
+.chart text {
+  fill: var(--text-tertiary);
+  font-size: 11px;
+}
+.chart .grid {
+  stroke: var(--border-subtle);
+}
+.chart .line {
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.chart .soft {
+  stroke: var(--text-tertiary);
+}
+.chart .dot {
+  fill: var(--text-secondary);
+}
+.chart line.mark {
+  stroke: var(--focus);
+  stroke-dasharray: 3 3;
+}
+.chart circle.mark {
+  fill: var(--bg-surface);
+  stroke: var(--focus);
+  stroke-width: 2;
+}
+.chart .stick {
+  stroke: var(--text-primary);
+  stroke-width: 1.5;
+}
+.chart .stick.on {
+  stroke: var(--focus);
+  stroke-width: 3;
+}
+.chart .hit {
+  fill: transparent;
+  cursor: pointer;
+}
+.chart .none {
+  display: none;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+.message code {
+  max-width: 60ch;
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.waiting {
+  width: 60%;
+  height: 12px;
+  background: var(--bg-hover);
+  border-radius: 6px;
+}
+
+/* The energy diagram and its table. */
+.plot {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+}
+.plot figure {
+  flex: 1;
+  min-width: 0;
+  margin: auto;
+  text-align: center;
+}
+.plot .message {
+  flex: 1;
+}
+.plot svg {
+  display: block;
+  width: 100%;
+  margin: 0 auto;
+}
+.plot text {
+  fill: var(--text-secondary);
+  font-size: 12px;
+  text-anchor: middle;
+  /* A label stays legible where a line passes under it. */
+  stroke: var(--bg-surface);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.plot .value {
+  fill: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.plot .legend {
+  text-anchor: start;
+}
+.plot .axis {
+  stroke: var(--text-tertiary);
+}
+.plot .arrow {
+  fill: var(--text-tertiary);
+}
+.plot .level {
+  stroke: var(--path);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.plot .link {
+  stroke: var(--path);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 4;
+}
+.plot figcaption {
+  margin-top: 8px;
+  font-weight: 600;
+}
+.path-0 {
+  --path: var(--text-primary);
+}
+.path-1 {
+  --path: var(--focus);
+}
+.path-2 {
+  --path: var(--warning);
+}
+.path-3 {
+  --path: var(--merged);
+}
+.path-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.path-head .swatch {
+  flex: none;
+  background: var(--path);
+}
+.path-head h2 {
+  margin: 0;
+}
+.path-head input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.field.line span {
+  width: 72px;
+}
+.field.line input {
+  flex: 1;
+  min-width: 0;
+}
+.levels {
+  margin-bottom: 8px;
+}
+.levels td,
+.levels th {
+  padding: 3px 4px 3px 0;
+  text-align: left;
+  border: 0;
+}
+.levels td + td {
+  width: 1%;
+}
+.levels td button {
+  min-height: 26px;
+}
+.levels input {
+  width: 100%;
+}
+.levels input.number {
+  width: 92px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.levels .hint {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+/* The form of a Gaussian input. */
+.form {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: auto;
+}
+.form > section {
+  flex: none;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+.form > section:last-child {
+  border-bottom: 0;
+}
+.form textarea,
+.form pre {
+  font-size: 12px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  line-height: 1.5;
+}
+.part {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.part label {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.part textarea {
+  width: 100%;
+  resize: vertical;
+}
+.part textarea,
+.part input {
+  padding: 5px 8px;
+  color: var(--text-primary);
+}
+.refused {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+.refused:empty {
+  display: none;
+}
+.pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.pair .part {
+  min-width: 140px;
+}
+.form pre {
+  max-height: 360px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  background: var(--bg-code-block);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+.notice {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.notice p {
+  flex: 1;
+  margin: 0;
+}
+.form .whole {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 12px;
+  color: var(--text-primary);
+  border: 0;
+  border-radius: 0;
+  outline-offset: -2px;
+  resize: none;
+}
+
+@media (width < 760px) {
+  .toolbar select {
+    max-width: 116px;
+  }
+  .page {
+    flex-direction: column;
+  }
+  .main {
+    flex: none;
+    height: 52%;
+  }
+  .side {
+    flex: 1;
+    width: auto;
+    min-height: 0;
+    border-top: 1px solid var(--border-subtle);
+    border-left: 0;
+  }
+}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>(function(){function e(e,t){for(let[n,r]of Object.entries(t??{}))r!=null&&r!==!1&&(n.startsWith(`on`)?e.addEventListener(n.slice(2),r):n===`value`?e.value=r:e.setAttribute(n,r===!0?``:String(r)))}function t(t,n,...r){let i=document.createElement(t);return i.append(...r.flat().filter(e=>e!=null)),e(i,n),i}var n={reading:`Reading the file`,failed:`This file cannot be shown`,empty:`The file is empty`,noStructure:`No structure in this file`,noStructureYet:`The output has no geometry yet.`,noAtoms:`The file has no atoms that can be read.`,zMatrix:`Only Cartesian coordinates can be shown, not a Z-matrix.`,noCharge:`The line with the charge and multiplicity is missing.`,notOutput:`This is no Gaussian or ORCA output.`,tooManyAtoms:(e,t)=>`It has ${e} atoms; the viewer shows up to ${t}.`,canvas:`Structure. Arrow keys turn it, plus and minus zoom, Home resets the view.`,style:`Style`,ballStick:`Ball and stick`,stick:`Sticks`,spacefill:`Space filling`,labels:`Labels`,labelNone:`No labels`,labelElement:`Elements`,labelNumber:`Numbers`,labelBoth:`Elements and numbers`,hydrogens:`Hydrogens`,measure:`Measure`,measureHint:`Click 2 atoms for a distance, 3 for an angle, 4 for a torsion.`,distance:`Distance`,angle:`Angle`,torsion:`Torsion`,resetView:`Reset view`,play:`Play`,pause:`Pause`,previous:`Previous`,next:`Next`,frame:`Frame`,record:`Record`,of:(e,t)=>`${e} / ${t}`,structure:`Structure`,formula:`Formula`,atoms:`Atoms`,frames:`Frames`,records:`Records`,title:`Title`,route:`Route`,chargeMultiplicity:`Charge, multiplicity`,cutOff:`The last frame is incomplete and left out.`,energy:`Energy`,energyOfFrames:`Energy of the frames`,scfEnergy:`SCF energy`,relative:`Relative energy (kcal/mol)`,step:`Step`,isosurface:`Isosurface`,orbital:`Orbital`,level:`Level`,opacity:`Opacity`,positive:`Positive`,negative:`Negative`,grid:`Grid`,range:`Range`,compare:`Compare frames`,compareWith:`Compare with frame`,rmsd:`RMSD`,sameFrame:`Move to another frame to compare it with this one.`,noBondChange:`No bond differs by more than 0.1 Å.`,bond:`Bond`,before:`Before`,after:`Now`,summary:`Summary`,program:`Program`,method:`Method`,jobs:`Jobs`,status:`Status`,done:`Normal termination`,ended:`Ended with an error`,unfinished:`Not finished`,zpe:`Zero-point correction`,enthalpy:`Enthalpy H`,freeEnergy:`Free energy G`,temperature:`Temperature`,homo:`HOMO`,lumo:`LUMO`,gap:`HOMO-LUMO gap`,dipole:`Dipole`,wallTime:`Wall time`,imaginary:`Imaginary frequencies`,convergence:`Geometry convergence`,converged:e=>`Converged in ${e} steps`,notConverged:e=>`Not converged after ${e} steps`,item:`Item`,value:`Value`,threshold:`Threshold`,met:`met`,notMet:`not met`,pathOpt:`Optimization`,pathScan:`Scan`,pathIrc:`Reaction path (IRC)`,reactionCoordinate:`Reaction coordinate`,vibrations:`IR spectrum`,vibrationHint:`Pick a band to see the mode move.`,noIntensities:`The output gives no IR intensities.`,stopMode:`Stop the mode`,mode:`Mode`,frequency:`Frequency (cm⁻¹)`,intensity:`Intensity (km/mol)`,halfWidth:`Half width`,scale:`Scale`,excited:`UV-Vis spectrum`,excitedState:`State`,strength:`Oscillator strength`,wavelength:`Wavelength (nm)`,symmetry:`Symmetry`,minutes:(e,t)=>`${e} min ${t} s`,hours:(e,t)=>`${e} h ${t} min`,seconds:e=>`${e} s`,scfOnly:`Energies are SCF energies; correlated totals such as MP2 or CCSD(T) are not read.`,undo:`Undo`,energyDiagram:`Reaction energy diagram`,relativeEnergy:`Relative energy`,energyAxis:`Energy axis`,species:`Species`,pathName:`Name of the path`,pathNumber:e=>`Path ${e}`,addLevel:`Add species`,removeLevel:e=>`Delete ${e}`,addPath:`Add path`,removePath:`Delete path`,noLevels:`No levels to draw yet`,noLevelsHint:`Add a species and its energy.`,nameMissing:`Give the species a name.`,nameRefused:`A name cannot start with #, title: or y:.`,energyMissing:`This species has no energy yet, so it is not drawn.`,energyRefused:`Not a number, so it is not written to the file.`,charge:`Charge`,multiplicity:`Multiplicity`,job:`Job`,beforeRoute:`Before the route`,geometry:`Geometry and what follows`,keptHint:`Kept exactly as written.`,moreLines:e=>`${e} more lines are not shown here.`,fromCheckpoint:`The route takes the title, charge and geometry from the checkpoint file.`,routeRefused:`Not written to the file: the route starts with #.`,otherInput:`Not written to the file: the other parts would then read differently. Open the file as text for this change.`,titleRefused:`Not written to the file: the title needs at least one line.`,chargeRefused:`Not written to the file: the charge is a whole number.`,multiplicityRefused:`Not written to the file: the multiplicity is a whole number from 1.`,inputText:`Gaussian input`,asText:`This input does not fit the form, so it is shown as text.`,readable:`The form can read this input now.`,openForm:`Show the form`,noRoute:`No route line starting with # was found where it belongs.`,noTitle:`The title after the route is missing.`},r={reading:`正在读取文件`,failed:`无法显示此文件`,empty:`文件为空`,noStructure:`文件中没有结构`,noStructureYet:`输出中还没有几何结构。`,noAtoms:`文件中没有可读取的原子。`,zMatrix:`仅支持笛卡尔坐标，不支持 Z 矩阵。`,noCharge:`缺少电荷与多重度一行。`,notOutput:`这不是 Gaussian 或 ORCA 的输出文件。`,tooManyAtoms:(e,t)=>`共有 ${e} 个原子，最多可显示 ${t} 个。`,canvas:`分子结构。方向键旋转，加减号缩放，Home 重置视角。`,style:`样式`,ballStick:`球棍`,stick:`棍状`,spacefill:`空间填充`,labels:`标签`,labelNone:`无标签`,labelElement:`元素`,labelNumber:`编号`,labelBoth:`元素和编号`,hydrogens:`氢原子`,measure:`测量`,measureHint:`点选 2 个原子测距离，3 个测键角，4 个测二面角。`,distance:`距离`,angle:`键角`,torsion:`二面角`,resetView:`重置视角`,play:`播放`,pause:`暂停`,previous:`上一个`,next:`下一个`,frame:`帧`,record:`记录`,of:(e,t)=>`${e} / ${t}`,structure:`结构`,formula:`分子式`,atoms:`原子数`,frames:`帧数`,records:`记录数`,title:`标题`,route:`计算设置`,chargeMultiplicity:`电荷、多重度`,cutOff:`最后一帧不完整，已略去。`,energy:`能量`,energyOfFrames:`各帧能量`,scfEnergy:`SCF 能量`,relative:`相对能量 (kcal/mol)`,step:`步数`,isosurface:`等值面`,orbital:`轨道`,level:`等值`,opacity:`不透明度`,positive:`正相`,negative:`负相`,grid:`格点`,range:`范围`,compare:`比较两帧`,compareWith:`对比帧`,rmsd:`RMSD`,sameFrame:`切换到其他帧即可与此帧比较。`,noBondChange:`没有变化超过 0.1 Å 的键。`,bond:`键`,before:`对比帧`,after:`当前帧`,summary:`概要`,program:`程序`,method:`方法`,jobs:`任务`,status:`状态`,done:`正常结束`,ended:`出错终止`,unfinished:`未完成`,zpe:`零点能校正`,enthalpy:`焓 H`,freeEnergy:`自由能 G`,temperature:`温度`,homo:`HOMO`,lumo:`LUMO`,gap:`HOMO-LUMO 能隙`,dipole:`偶极矩`,wallTime:`用时`,imaginary:`虚频数`,convergence:`几何收敛`,converged:e=>`经 ${e} 步收敛`,notConverged:e=>`${e} 步后仍未收敛`,item:`项目`,value:`数值`,threshold:`阈值`,met:`已达到`,notMet:`未达到`,pathOpt:`优化过程`,pathScan:`扫描`,pathIrc:`反应路径 (IRC)`,reactionCoordinate:`反应坐标`,vibrations:`红外光谱`,vibrationHint:`点选谱带可查看对应的振动。`,noIntensities:`输出中没有红外强度。`,stopMode:`停止振动`,mode:`模式`,frequency:`频率 (cm⁻¹)`,intensity:`强度 (km/mol)`,halfWidth:`半宽`,scale:`校正系数`,excited:`紫外可见光谱`,excitedState:`激发态`,strength:`振子强度`,wavelength:`波长 (nm)`,symmetry:`对称性`,minutes:(e,t)=>`${e} 分 ${t} 秒`,hours:(e,t)=>`${e} 小时 ${t} 分`,seconds:e=>`${e} 秒`,scfOnly:`能量均为 SCF 能量，不读取 MP2、CCSD(T) 等相关能总值。`,undo:`撤销`,energyDiagram:`反应能量图`,relativeEnergy:`相对能量`,energyAxis:`能量轴`,species:`物种`,pathName:`路径名称`,pathNumber:e=>`路径 ${e}`,addLevel:`添加物种`,removeLevel:e=>`删除 ${e}`,addPath:`添加路径`,removePath:`删除路径`,noLevels:`还没有可绘制的能级`,noLevelsHint:`添加一个物种及其能量即可。`,nameMissing:`请填写物种名称。`,nameRefused:`名称不能以 #、title: 或 y: 开头。`,energyMissing:`此物种还没有能量，因此未绘制。`,energyRefused:`不是数字，因此未写入文件。`,charge:`电荷`,multiplicity:`多重度`,job:`任务`,beforeRoute:`计算设置之前的内容`,geometry:`几何结构及其后内容`,keptHint:`原样保留，不作改动。`,moreLines:e=>`另有 ${e} 行未在此显示。`,fromCheckpoint:`按计算设置，标题、电荷和几何结构均取自检查点文件。`,routeRefused:`未写入文件：计算设置须以 # 开头。`,otherInput:`未写入文件：这样会改变其余内容的含义。如需此改动，请以文本打开文件。`,titleRefused:`未写入文件：标题至少需要一行。`,chargeRefused:`未写入文件：电荷须为整数。`,multiplicityRefused:`未写入文件：多重度须为不小于 1 的整数。`,inputText:`Gaussian 输入`,asText:`此输入不适用表单，因此以文本显示。`,readable:`现在可以用表单打开此输入。`,openForm:`显示表单`,noRoute:`未在应有的位置找到以 # 开头的计算设置行。`,noTitle:`计算设置之后缺少标题。`},i=e=>/^zh/i.test(e)?r:n;function a(e){let n=document.getElementById(`app`);n.replaceChildren(t(`div`,{class:`message`},t(`div`,{class:`waiting`}))),window.kettuEditor.onOpen(t=>{document.documentElement.lang=t.locale,n.replaceChildren(e(t,i(t.locale)))})}var o=/^\s*--link1--\s*$/i,s=/^(\s*)([+-]?\d+)([\s,]+)(\d+)(?=[\s,!]|$)(?:[\s,]+[+-]?\d+)*\s*(?:!.*)?$/,c=/\ballch(?:ec)?k/i,l=e=>e.text.trim()===``,u=e=>e.text.trimStart().startsWith(`!`);function d(e){let t=[];for(let{0:n,index:r}of e.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g)){if(n===``)break;let e=n.replace(/[\r\n]+$/,``);t.push({text:e,from:r,to:r+e.length,next:r+n.length})}return t}var f=(e,t)=>({from:e.from,to:t.to});function p(e,t,n){let r=t;for(;r<n&&(l(e[r])||u(e[r])||/^\s*%/.test(e[r].text));)r+=1;if(r===n||!e[r].text.trimStart().startsWith(`#`))return{problem:`noRoute`};let i={from:e[t].from,to:e[r].from},a=()=>{let t=r;for(;r<n&&!l(e[r]);)r+=1;return r>t?f(e[t],e[r-1]):null},o={before:i,route:a(),title:null,charge:null,multiplicity:null},d=e.filter(({from:e})=>e>=o.route.from&&e<o.route.to),p=t=>({from:e[t]?.from??e[n-1].next,to:e[n-1].next});if(d.some(({text:e})=>c.test(e)))return{...o,rest:p(r)};if(r+=1,o.title=a(),!o.title)return{problem:`noTitle`};for(r+=1;r<n&&u(e[r]);)r+=1;let m=r<n?s.exec(e[r].text):null;if(!m)return{problem:`noCharge`};let h=e[r].from+m[1].length,g=h+m[2].length+m[3].length;return{...o,charge:{from:h,to:h+m[2].length},multiplicity:{from:g,to:g+m[4].length},rest:p(r+1)}}function m(e){let t=d(e),n=[],r=0;for(let e=0;e<=t.length;e+=1){if(e<t.length&&!o.test(t[e].text))continue;let i=t.slice(r,e).every(l);if(!i||n.length===0){let a=i?{problem:`noRoute`}:p(t,r,e);if(a.problem)return a;n.push(a)}else if(e<t.length)return{problem:`noRoute`};r=e+1}return{jobs:n}}var h=(e,t)=>e.slice(t.from,t.to);function g(e,t,n,r){let{jobs:i}=m(e),a=i[t][n],o=e.slice(0,a.from)+r+e.slice(a.to),s=m(o).jobs;return s?.length===i.length&&i.every((i,a)=>Object.keys(i).every(c=>{let l=s[a][c];return!i[c]||!l?i[c]===l:h(o,l)===(a===t&&c===n?r:h(e,i[c]))}))?o:null}var _=400,v=0;function y(e,t){let n=e.split(`
+`).filter(e=>e.trim()!==``);return n.length>0?n.join(t):null}a((e,n)=>{let{readOnly:r}=e,i=/\r\n|\r|\n/.exec(e.text)?.[0]??`
+`,a=t(`div`,{class:`form`}),o=e.text,s=0,c=m(o);return c.problem?l(c.problem):f(),a;function l(e){let s=t(`p`,{class:`hint`,role:`status`}),c=t(`button`,{type:`button`,onclick:f},n.openForm),l=e=>{s.textContent=e?`${n.asText} ${n[e]}`:n.readable,c.hidden=e!==void 0},u=t(`textarea`,{class:`whole`,value:o.replaceAll(/\r\n|\r/g,`
+`),readonly:r,spellcheck:`false`,wrap:`off`,"aria-label":n.inputText,oninput:()=>{o=u.value.replaceAll(`
+`,i),window.kettuEditor.change(o),l(m(o).problem)}});l(e),a.replaceChildren(t(`div`,{class:`notice`},s,c),u)}function u(e,i,a,c,l){let u=`field-${v+=1}`,d=t(`p`,{class:`refused`,id:`${u}-problem`,role:`alert`});return c.id=u,c.readOnly=r,c.addEventListener(`input`,()=>{let t=l(c.value),r=t===null?null:g(o,s,e,t),i=t===null?a:r===null?n.otherInput:``;c.setCustomValidity(i),d.textContent=i,r===null?(c.setAttribute(`aria-describedby`,d.id),c.setAttribute(`aria-invalid`,`true`)):(c.removeAttribute(`aria-describedby`),c.removeAttribute(`aria-invalid`),o=r,window.kettuEditor.change(o))}),t(`div`,{class:`part`},t(`label`,{for:u},i),c,d)}function d(e,r){let i=h(o,r).replace(/^(?:[^\S\r\n]*(?:\r\n|\r|\n))+/,``).trimEnd().split(/\r\n|\r|\n/);if(i.length===1&&i[0]===``)return null;let a=i.length-_;return t(`section`,null,t(`h2`,null,e),t(`p`,{class:`hint`},n.keptHint),t(`pre`,{tabindex:0,"aria-label":e},i.slice(0,_).join(`
+`)),a>0?t(`p`,{class:`hint`},n.moreLines(a)):null)}function f(){let{jobs:e}=m(o);s=Math.min(s,e.length-1);let r=e[s],c=(e,n)=>t(`textarea`,{value:h(o,r[e]).replaceAll(/\r\n|\r/g,`
+`),rows:n,spellcheck:`false`}),l=e=>t(`input`,{type:`text`,inputmode:`numeric`,value:h(o,r[e])});a.replaceChildren(...[e.length>1?t(`section`,null,t(`label`,{class:`field`},n.job,t(`select`,{value:String(s),onchange:e=>{s=Number(e.target.value),f()}},e.map((r,i)=>t(`option`,{value:String(i)},n.of(i+1,e.length)))))):null,t(`section`,null,u(`route`,n.route,n.routeRefused,c(`route`,3),e=>{let t=y(e,i);return t?.trimStart().startsWith(`#`)?t:null}),r.title?u(`title`,n.title,n.titleRefused,c(`title`,2),e=>y(e,i)):t(`p`,{class:`hint`},n.fromCheckpoint),r.charge?t(`div`,{class:`pair`},u(`charge`,n.charge,n.chargeRefused,l(`charge`),e=>/^\s*[+-]?\d+\s*$/.test(e)?e.trim():null),u(`multiplicity`,n.multiplicity,n.multiplicityRefused,l(`multiplicity`),e=>/^\s*0*[1-9]\d*\s*$/.test(e)?e.trim():null)):null),d(n.beforeRoute,r.before),d(n.geometry,r.rest)].filter(Boolean))}})})();</script>
+</body>
+</html>

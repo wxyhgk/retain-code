@@ -16,8 +16,18 @@ export type SignedOutReason =
   /** The service no longer knows the sign-in, as after the account was deleted. */
   | 'invalid'
 
-/** Why a sign-in through the browser did not finish. */
+/** Why a sign-in did not finish, through the browser or with a password. */
 export type SignInFailure =
+  /** The email address or the password is wrong. */
+  | 'password'
+  /** Too many wrong passwords; the service takes none for a while. */
+  | 'attempts'
+  /** An account with this email address exists already. */
+  | 'email-taken'
+  /** The service takes no new accounts. */
+  | 'sign-up-closed'
+  /** The sign-up code is not the one the service takes. */
+  | 'sign-up-code'
   /** Nobody finished it in the browser within the time the sign-in waits. */
   | 'timeout'
   /** The account service could not be reached. */

@@ -1,6 +1,7 @@
 // What Kettu tells agents about using its tools, topic by topic: each text is written once here
 // and serves both the skill file Kettu hands an agent and the read_kettu_guide tool.
 
+import { AGENT_TIMER_LIMITS } from '@shared/agent-timers'
 import { ARTIFACT_ENTRY, ARTIFACT_RESERVED, VERSION_FILES } from '@shared/artifact-files'
 import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
 import { CANVAS_FILE } from '@shared/canvas-doc'
@@ -243,6 +244,15 @@ Use \`post_inbox\` to surface a structured, non-blocking item in the review queu
   - \`report\`: an explicit request for the user to review or accept a major deliverable (with \`facts\` and \`artifacts\`), never an automatic or routine progress notification.
   - \`failed\`: a non-blocking failure recovery item from unattended work, with optional recovery \`options\` (\`pros\` / \`cons\`).
 - \`post_inbox\` always returns \`{ id, status: "open" }\` right away. Kettu only wakes this session if the user sends a reply, switches away from the recommended default, picks a recovery option, or approves a follow-up action.
+
+## Waking yourself later (\`set_timer\`)
+
+Use \`set_timer\` to come back to this session later, such as to check a build again in 20 minutes, instead of sleeping or polling through a turn:
+- Give \`in_minutes\`, or \`at\` in this computer's local time, and a \`note\` to yourself with all you need then. Then end your turn.
+- The wake-up arrives as a message from Kettu that holds your note. It comes from you, not from the user, and grants nothing they have not.
+- It waits while a turn runs and outlives a restart of Kettu, which your own harness's timers may not. One that comes due while Kettu is closed goes off at the next start, or is dropped after a day.
+- A session holds at most ${AGENT_TIMER_LIMITS.perSession} timers, each from a minute to ${AGENT_TIMER_LIMITS.maxAheadMs / 86_400_000} days ahead, and they wake it at most ${AGENT_TIMER_LIMITS.wakesInRow} times in a row until the user writes again.
+- The user sees each timer above the composer and can cancel it; \`cancel_timer\` cancels your own.
 
 ## Tidying up
 
@@ -603,6 +613,8 @@ A Routine is a prompt Kettu sends to an agent on a schedule, each run a new sess
 
 Each takes the Routine's id from list_routines as \`routine\`.
 
+Whether a run that found nothing sends no notification is the user's to choose, under Limits on the Routine's page; list_routines gives it as \`quiet\`. When it is on, Kettu tells each run how to say so: leave that out of the prompt.
+
 - \`update_routine\` with only what changes; \`enabled\` turns it on or off. A schedule replaces the whole schedule.
 - \`delete_routine\` deletes the Routine and the sessions of its runs; the card says how many.
 - \`run_routine\` starts a run now, as Run now does; it fails while the Routine already has a run going. At most ${WORKING_RUNS} runs work at once, so one may wait for a free slot.
@@ -613,7 +625,7 @@ Every create, change, delete and run waits for the user's answer in a card in th
 
 ## What a Routine is not
 
-A Routine is not a wake-up of this session: its runs start fresh, without this conversation. To come back to this same session later, use your own scheduling if you have one. A Routine's own run can call these tools too; its card makes the run wait for the user like any request beyond its permissions.
+A Routine is not a wake-up of this session: its runs start fresh, without this conversation. To come back to this same session later, use \`set_timer\`. A Routine's own run can call these tools too; its card makes the run wait for the user like any request beyond its permissions.
 
 On a desktop host, Routines can use Kettu's built-in \`browser_*\` tools even while no desktop window is open (through a hidden host window); on a headless daemon without a connected desktop client, \`browser_*\` returns \`unavailable\`, so use \`web\` scope or command-line tools there.`
 

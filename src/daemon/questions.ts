@@ -1,10 +1,13 @@
 // The questions a CLI command asks on the terminal, such as kettu pair's whether to add a device.
 
 import { createInterface, type Interface } from 'node:readline'
+import { Writable } from 'node:stream'
 
 export interface Questions {
   /** Asks with `initial` typed for the owner to edit; null once input ends. */
   ask(question: string, initial?: string): Promise<string | null>
+  /** Asks for a secret, which the terminal does not show; null once input ends. */
+  askHidden(question: string): Promise<string | null>
   /** Lets go of the input, so the command can exit. */
   close(): void
 }
@@ -15,12 +18,22 @@ export interface Questions {
  */
 export function terminalQuestions(
   input: NodeJS.ReadableStream & { isTTY?: boolean },
-  output: NodeJS.WritableStream,
+  output: NodeJS.WritableStream & { isTTY?: boolean; columns?: number },
 ): Questions {
   let lines: Interface | null = null
   let ended = false
   const ahead: string[] = []
   let pending: ((answer: string | null) => void) | null = null
+  // What readline writes, its echo of the typing included, which a secret's question holds back.
+  let hidden = false
+  const shown = new Writable({
+    decodeStrings: false,
+    write(chunk: string | Uint8Array, _encoding, done) {
+      if (!hidden) output.write(chunk)
+      done()
+    },
+  })
+  Object.defineProperty(shown, 'columns', { get: () => output.columns })
 
   const answer = (value: string | null): void => {
     const resolve = pending
@@ -30,7 +43,11 @@ export function terminalQuestions(
 
   const open = (): Interface => {
     if (lines) return lines
-    const opened = createInterface({ input, output })
+    const opened = createInterface({
+      input,
+      output: shown,
+      terminal: input.isTTY === true && output.isTTY === true,
+    })
     // Lines that come while no question waits answer the next ones.
     opened.on('line', (line) => ahead.push(line))
     opened.on('close', () => {
@@ -47,7 +64,18 @@ export function terminalQuestions(
     return opened
   }
 
-  return {
+  const questions: Questions = {
+    async askHidden(question) {
+      open()
+      output.write(question)
+      hidden = true
+      try {
+        return await questions.ask('')
+      } finally {
+        hidden = false
+        output.write('\n')
+      }
+    },
     ask(question, initial) {
       if (ended) return Promise.resolve(ahead.shift() ?? null)
       const opened = open()
@@ -69,4 +97,5 @@ export function terminalQuestions(
       lines?.close()
     },
   }
+  return questions
 }
