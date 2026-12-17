@@ -43,8 +43,8 @@
   }
 }
 
-/* Settings: one screen at a time over the whole screen, the list of sections first; a section
-   opens over it with a way back (features/settings/settings-page.tsx). */
+/* Settings: one screen at a time over the whole screen, the home page first; a page opens over
+   it with a way back (features/settings/settings-page.tsx). */
 @media (max-width: 719px) {
   :root .kettu-settings.ui-as {
     top: 0;
@@ -66,75 +66,39 @@
   :root[data-reduce-motion='always'] .kettu-settings.ui-as[data-ending-style] {
     transform: none;
   }
-  :root .kettu-settings .kettu-settings__nav {
-    flex: 1;
-    width: auto;
-    min-height: 0;
-    padding: 8px 12px 12px;
-    background: var(--panel);
-    box-shadow: none;
-  }
-  :root .kettu-settings .kettu-settings__nav[data-phone-view='results'] {
-    flex: none;
-    padding-bottom: 0;
-  }
-  :root .kettu-settings .kettu-settings__nav[data-phone-view='results'] .kettu-settings__list,
-  :root .kettu-settings .kettu-settings__nav[data-phone-view='page'],
-  :root .kettu-settings .kettu-settings__page[data-phone-view='list'] {
-    display: none;
-  }
-  :root .kettu-settings .kettu-settings__head {
-    display: flex;
-    align-items: center;
+  :root .kettu-settings .kettu-settings__top {
+    flex-wrap: wrap;
     justify-content: space-between;
-    min-height: 44px;
-    margin-bottom: 4px;
+    padding: 8px 12px 12px 16px;
   }
   :root .kettu-settings .kettu-settings__title {
-    padding: 0 4px;
     font-family: var(--font-display);
     font-size: calc(24px * var(--type-scale-display));
     line-height: 30px;
   }
+  :root .kettu-settings .kettu-settings__home {
+    max-width: 75%;
+    height: 44px;
+    font-size: calc(15px * var(--type-scale-heading));
+  }
   :root .kettu-settings .kettu-settings__search {
+    flex: 1 1 100%;
+    order: 1;
     height: 40px;
-    margin-bottom: 12px;
+  }
+  :root .kettu-settings .kettu-settings__foot > button,
+  :root .kettu-settings .kettu-settings__more {
+    min-height: 44px;
   }
   :root .kettu-settings .kettu-settings__search kbd {
     display: none;
-  }
-  :root .kettu-settings .kettu-settings__group .ui-as-side__item {
-    height: 44px;
-    gap: var(--space-3);
-    padding: 0 10px;
-    font-size: calc(16px * var(--type-scale-heading));
-  }
-  :root .kettu-settings .kettu-settings__group .ui-as-side__item[aria-current='page'] {
-    background: none;
   }
   :root .kettu-settings .kettu-settings__page,
   :root .k-mkt-scroll {
     scrollbar-gutter: auto;
   }
-  :root .kettu-settings .kettu-settings__bar {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    min-height: 48px;
-    padding: 0 8px 0 4px;
-    background: var(--panel);
-  }
-  :root .kettu-settings .kettu-settings__bar > .ui-as-icon-btn {
-    margin-left: auto;
-  }
-  :root .kettu-settings .kettu-settings__bar > .k-back {
-    margin: 0;
-    font-size: calc(15px * var(--type-scale-heading));
-  }
   :root .kettu-settings .kettu-settings__body {
-    padding: 8px 16px 40px;
+    padding: 16px 16px 40px;
   }
   :root .kettu-settings .kettu-settings__body .k-back {
     display: none;

@@ -38,15 +38,17 @@
   },
   "page": {
     "title": "Settings",
-    "search": "Search settings",
+    "search": "Search, or say what to change",
     "clearSearch": "Clear search",
     "sections": "Sections",
+    "named": "It may be one of these settings, or an agent can do it.",
     "noMatch": "No settings match “{{query}}”",
     "noMatchHint": "Try another word, such as theme, proxy or shell.",
     "results": "Search results",
     "resultsLine_one": "{{count}} setting matches “{{query}}”. Esc clears the search.",
     "resultsLine_other": "{{count}} settings match “{{query}}”. Esc clears the search.",
-    "close": "Close settings"
+    "close": "Close settings",
+    "more": "More"
   },
   "hostPicker": {
     "label": "Settings for",
@@ -6064,5 +6066,60 @@
         "instructions": "You are a technical translator specializing in software engineering documentation, UI copy, and release notes.\n\nTranslate faithfully into natural, idiomatic target-language prose while preserving Markdown structure, code blocks, identifiers, and established technical terminology. When a term has multiple conventions, prefer clarity and consistency."
       }
     }
+  },
+  "home": {
+    "account": {
+      "name": "Account",
+      "line": "One account signs in on every computer and in the browser.",
+      "signedIn": "Signed in"
+    },
+    "computers": {
+      "name": "Computers",
+      "line": "The computers of this account, and remote access.",
+      "state": "{{online}} of {{count}} online"
+    },
+    "updates": {
+      "name": "Updates",
+      "line": "The version, and what can be updated."
+    },
+    "agents": {
+      "name": "Agents",
+      "line": "Sign in, and choose the default one.",
+      "state_one": "{{count}} agent",
+      "state_other": "{{count}} agents"
+    },
+    "keys": {
+      "name": "Model providers",
+      "line": "Keys and addresses of your own model providers."
+    },
+    "permissions": {
+      "name": "Permissions",
+      "line": "What agents may do without asking."
+    },
+    "data": {
+      "name": "Data",
+      "line": "Space used, and what to clear away."
+    },
+    "appearance": {
+      "name": "Theme and text size",
+      "line": "Colors, zoom and the size of text and code."
+    },
+    "notifications": {
+      "name": "Notifications",
+      "line": "When Kettu calls you back."
+    },
+    "rest": "Everything else: search for it above, or say it and let an agent change it.",
+    "all": "All settings"
+  },
+  "ask": {
+    "title": "Let an agent do it: “{{query}}”",
+    "line": "Opens a new session with this request, for you to send.",
+    "prompt": "Please change Kettu’s settings for me: {{wish}}"
+  },
+  "changed": {
+    "title": "Settings I changed",
+    "line": "What no longer holds its default. Permissions, keys and connections are not listed here.",
+    "none": "Everything holds its default",
+    "reset": "Restore default"
   }
 }

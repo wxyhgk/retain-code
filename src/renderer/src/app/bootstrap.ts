@@ -13,6 +13,7 @@ import {
 } from '@renderer/app/actions'
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent } from '@renderer/app/events'
+import { answerPageSettings } from '@renderer/app/page-settings'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, readLayout } from '@renderer/features/split/layout'
@@ -459,6 +460,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   // Only this window's own host is asked to star, as the prompts show its record.
   if (event.type === 'star.changed') {
     if (hostId === null) receiveGitHubStar(event.state)
+    return
+  }
+  if (event.type === 'settings.page') {
+    void answerPageSettings(hostId, event.callId, event.patch)
     return
   }
   if (event.type === 'settings.open') {

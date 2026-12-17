@@ -9,12 +9,14 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
-import type { SettingsPatch } from '@shared/settings'
+import type { SettingsFile, SettingsPatch } from '@shared/settings'
 import {
   asksAlways,
   CATALOG,
   changeable,
+  changedRows,
   coerce,
+  defaultValue,
   keywordKeys,
   literalWords,
   lockedNow,
@@ -64,7 +66,8 @@ export const SETTINGS_TOOLS: Tool[] = [
       'search matches them, with each row’s place, name in the user’s language and in English, ' +
       'current value, the values it takes and whether you may change it. Without words it lists ' +
       'every section and its rows. These are the settings of the computer this session runs on. ' +
-      'Secrets read only as set or not set; lists give only their count.',
+      'Secrets read only as set or not set; lists give only their count. With changed, it lists ' +
+      'only what the user moved away from its default, with the default to set it back to.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -72,6 +75,10 @@ export const SETTINGS_TOOLS: Tool[] = [
           type: 'string',
           maxLength: QUERY_CHARS,
           description: 'Words to find, such as "dark mode" or "深色"; empty lists every row.',
+        },
+        changed: {
+          type: 'boolean',
+          description: 'true lists only the rows that no longer hold their default.',
         },
       },
       additionalProperties: false,
@@ -185,6 +192,11 @@ export interface SettingsToolsDeps {
   read(): Promise<SettingsSnapshot>
   /** Applies a patch with the Settings page's checks; throws the owner's reason when refused. */
   apply(patch: SettingsPatch): Promise<SettingsSnapshot>
+  /**
+   * What the browser of a web page showing the session keeps, after `patch` when given; null when
+   * no page shows it. Throws why the page did not take the patch.
+   */
+  page?(sessionId: string, patch: SettingsPatch | null): Promise<SettingsPatch | null>
   /** Sets a setting a plugin declares, kept in the plugin's own record; throws why it cannot. */
   setPluginSetting(pluginId: string, key: string, value: SettingScalar): Promise<void>
   /** Updates a MemoryService routing setting (`memory.defaultBackend` / `memory.layerOverrides.*`). */
@@ -235,6 +247,16 @@ export interface SettingRow {
   chars?: number
   /** It opens something up, so every change of it asks. */
   always: boolean
+}
+
+/** The owner's settings, and those of the web page showing the session, when one does. */
+interface Snapshot extends SettingsSnapshot {
+  page: SettingsFile | null
+}
+
+/** The file that holds a row: a web page keeps its window's own rows itself. */
+function fileOf(entry: CatalogEntry, snapshot: Snapshot): SettingsFile {
+  return entry.part === 'desktop' && snapshot.page ? snapshot.page : snapshot.file
 }
 
 interface Row {
@@ -330,7 +352,7 @@ export class SettingsTools {
     try {
       switch (name) {
         case FIND_SETTINGS:
-          return await this.find(input)
+          return await this.find(caller, input)
         case OPEN_SETTINGS:
           return await this.openRow(caller, input)
         case CHANGE_SETTINGS:
@@ -345,12 +367,12 @@ export class SettingsTools {
   }
 
   /** Sets a change's rows back, unless one of them changed again since. */
-  async undo(items: readonly SettingChangeItem[]): Promise<void> {
-    const snapshot = await this.deps.read()
+  async undo(sessionId: string, items: readonly SettingChangeItem[]): Promise<void> {
+    const snapshot = await this.read(sessionId)
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
-    const patches: SettingsPatch[] = []
+    const patches: { row: Row; patch: SettingsPatch }[] = []
     const plugins: { row: Row; to: SettingScalar }[] = []
     const memoryItems: { row: Row; to: SettingScalar }[] = []
     for (const item of items) {
@@ -367,14 +389,17 @@ export class SettingsTools {
       }
       if (row.entry.store === 'plugin') plugins.push({ row, to: item.from.value })
       else if (row.entry.store === 'memory') memoryItems.push({ row, to: item.from.value })
-      else patches.push(row.entry.patch!(item.from.value, snapshot.file, row.item))
+      else {
+        const file = fileOf(row.entry, snapshot)
+        patches.push({ row, patch: row.entry.patch!(item.from.value, file, row.item) })
+      }
     }
-    await this.applyAll(patches, plugins, memoryItems)
+    await this.applyAll(sessionId, snapshot, patches, plugins, memoryItems)
   }
 
   /** The named rows this host has and agents may change, with their values, for the control tree. */
   async rows(ids: readonly SettingId[]): Promise<SettingRow[]> {
-    const snapshot = await this.deps.read()
+    const snapshot = await this.read(null)
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
@@ -410,7 +435,7 @@ export class SettingsTools {
 
   /** Sets one row with the same checks as `change_settings`; whoever calls it has asked the user. */
   async set(id: SettingId, value: unknown): Promise<void> {
-    const snapshot = await this.deps.read()
+    const snapshot = await this.read(null)
     const ctx = this.context(snapshot, await this.deps.local())
     const row = this.rowOf(id, ctx)
     if (!row || !changeable(row.entry) || lockedNow(id, snapshot.file, null)) {
@@ -418,29 +443,46 @@ export class SettingsTools {
     }
     const coerced = coerce(row.entry, ctx, null, value)
     if ('error' in coerced) throw new Refusal(`${id} ${coerced.error}.`)
-    await this.applyItems([{ row, to: coerced.value }], snapshot)
+    const taken = row.entry.taken?.(coerced.value, snapshot.file, ctx)
+    if (taken) throw new Refusal(`${id}: ${taken}.`)
+    await this.applyItems(null, [{ row, to: coerced.value }], snapshot)
   }
 
   /** Applies what the rows are to hold, to the settings file, plugin records, and memory routing. */
   private applyItems(
+    sessionId: string | null,
     items: { row: Row; to: SettingScalar }[],
-    snapshot: SettingsSnapshot,
+    snapshot: Snapshot,
   ): Promise<void> {
     const plugins = items.filter(({ row }) => row.entry.store === 'plugin')
     const memoryItems = items.filter(({ row }) => row.entry.store === 'memory')
     const patches = items
       .filter(({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory')
-      .map(({ row, to }) => row.entry.patch!(to, snapshot.file, row.item))
-    return this.applyAll(patches, plugins, memoryItems)
+      .map(({ row, to }) => ({
+        row,
+        patch: row.entry.patch!(to, fileOf(row.entry, snapshot), row.item),
+      }))
+    return this.applyAll(sessionId, snapshot, patches, plugins, memoryItems)
   }
 
   /** Applies the file's patches, plugin settings, and memory backend routing settings. */
   private async applyAll(
-    patches: SettingsPatch[],
+    sessionId: string | null,
+    snapshot: Snapshot,
+    patches: { row: Row; patch: SettingsPatch }[],
     plugins: { row: Row; to: SettingScalar }[],
     memoryItems: { row: Row; to: SettingScalar }[] = [],
   ): Promise<void> {
-    if (patches.length > 0) await this.deps.apply(mergePatches(patches))
+    const own: SettingsPatch[] = []
+    const page: SettingsPatch[] = []
+    for (const { row, patch } of patches) {
+      ;(row.entry.part === 'desktop' && snapshot.page ? page : own).push(patch)
+    }
+    if (own.length > 0) await this.deps.apply(mergePatches(own))
+    if (page.length > 0 && sessionId !== null) {
+      const taken = await this.deps.page?.(sessionId, mergePatches(page))
+      if (!taken) throw new Error('No Kettu page shows this session any more.')
+    }
     for (const { row, to } of plugins) {
       const at = row.item!.indexOf(':')
       await this.deps.setPluginSetting(row.item!.slice(0, at), row.item!.slice(at + 1), to)
@@ -453,11 +495,25 @@ export class SettingsTools {
     }
   }
 
+  private async read(sessionId: string | null): Promise<Snapshot> {
+    const snapshot = await this.deps.read()
+    // The desktop app keeps its window's own rows in the file it just gave.
+    const kept =
+      snapshot.desktop || sessionId === null ? null : await this.deps.page?.(sessionId, null)
+    if (!kept) return { ...snapshot, page: null }
+    const page = { ...snapshot.file } as unknown as Record<string, object>
+    for (const [section, values] of Object.entries(kept)) {
+      page[section] = { ...page[section], ...values }
+    }
+    return { ...snapshot, page: page as unknown as SettingsFile }
+  }
+
   /** The catalog's context on this host, from the owner's snapshot and what the host knows. */
-  private context(snapshot: SettingsSnapshot, local: LocalFacts): CatalogContext {
+  private context(snapshot: Snapshot, local: LocalFacts): CatalogContext {
     return {
       platform: this.deps.platform,
       desktop: snapshot.desktop,
+      page: snapshot.page !== null,
       cloud: snapshot.file.cloud.enabled,
       agents: local.agents,
       harnesses: local.harnesses,
@@ -475,27 +531,43 @@ export class SettingsTools {
     return { id: parsed.id, item: parsed.item, entry }
   }
 
-  private async find(input: unknown): Promise<CallToolResult> {
-    const o = fields(input, ['query'])
+  private async find(caller: Caller, input: unknown): Promise<CallToolResult> {
+    const o = fields(input, ['query', 'changed'])
     const query = o.query === undefined || o.query === null ? '' : o.query
     if (typeof query !== 'string' || query.length > QUERY_CHARS) {
       throw new Refusal(`query must be a text of at most ${QUERY_CHARS} characters.`)
     }
-    const snapshot = await this.deps.read()
+    if (o.changed !== undefined && typeof o.changed !== 'boolean') {
+      throw new Refusal('changed must be true or false.')
+    }
+    const snapshot = await this.read(caller.sessionId)
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
     const words = query.trim()
+    // A row's value is in the page's file or the host's, so each counts for its own rows.
+    const changed =
+      o.changed === true
+        ? new Set(
+            presentRows(ctx).flatMap(({ id }) =>
+              changedRows(fileOf(CATALOG[id], snapshot)).includes(id) ? [id] : [],
+            ),
+          )
+        : null
     const rows = presentRows(ctx)
+      .filter(({ id }) => !changed || changed.has(id))
       .map(({ id, item }) => ({ id, item, entry: CATALOG[id] }))
       .filter((row) => !words || matchesWords(this.searchText(row, ctx), words))
+    if (rows.length === 0 && changed && !words) {
+      return reply('Every setting that may go back to its default holds it.', { rows: [] })
+    }
     if (rows.length === 0) {
       return reply(
         `No setting matches "${words}". Try other words, or call find_settings without a query to list every row.`,
         { rows: [] },
       )
     }
-    const full = words !== '' && rows.length <= MAX_FOUND
+    const full = (words !== '' || changed !== null) && rows.length <= MAX_FOUND
     const listed = rows.map((row) => this.describe(row, ctx, snapshot, facts, full))
     const lines: string[] = []
     let section: string | null = null
@@ -506,9 +578,11 @@ export class SettingsTools {
       }
       lines.push(row.line)
     }
-    const head = words
-      ? `${rows.length} row${rows.length === 1 ? '' : 's'} match "${words}".`
-      : `Every row of Kettu's Settings on this computer, by section.`
+    const head = changed
+      ? `${rows.length} row${rows.length === 1 ? ' no longer holds its' : 's no longer hold their'} default.`
+      : words
+        ? `${rows.length} row${rows.length === 1 ? '' : 's'} match "${words}".`
+        : `Every row of Kettu's Settings on this computer, by section.`
     return {
       content: [{ type: 'text', text: [head, ...lines].join('\n') }],
       structuredContent: { message: head, rows: listed.map((row) => row.found) },
@@ -579,12 +653,8 @@ export class SettingsTools {
   }
 
   /** The value the row holds now; undefined when the host could not read it. */
-  private valueOf(
-    row: Row,
-    snapshot: SettingsSnapshot,
-    facts: SettingFacts,
-  ): SettingScalar | undefined {
-    if (row.entry.get) return row.entry.get(snapshot.file, row.item)
+  private valueOf(row: Row, snapshot: Snapshot, facts: SettingFacts): SettingScalar | undefined {
+    if (row.entry.get) return row.entry.get(fileOf(row.entry, snapshot), row.item)
     const fact = facts[toolId(row.id, row.item)]
     return fact === undefined ? undefined : fact
   }
@@ -684,7 +754,7 @@ export class SettingsTools {
   private describe(
     row: Row,
     ctx: CatalogContext,
-    snapshot: SettingsSnapshot,
+    snapshot: Snapshot,
     facts: SettingFacts,
     full: boolean,
   ) {
@@ -698,6 +768,7 @@ export class SettingsTools {
     const value = this.valueOf(row, snapshot, facts)
     const text = this.valueText(row, value, ctx, t)
     const access = this.access(row, snapshot.file)
+    const initial = defaultValue(row.id)
     const takes =
       access.may === 'no'
         ? undefined
@@ -730,6 +801,9 @@ export class SettingsTools {
           : entry.kind === 'text' && access.may !== 'no'
             ? `takes a text of at most ${entry.chars} characters, "" to clear it`
             : null,
+      initial !== undefined && !sameValue(initial, value ?? null)
+        ? `default: ${JSON.stringify(initial)} (${this.valueText(row, initial, ctx, t)})`
+        : null,
       access.how,
     ].filter((bit): bit is string => bit !== null)
     const englishPart = english !== name ? ` (${english})` : ''
@@ -750,6 +824,7 @@ export class SettingsTools {
         ...(shown !== undefined ? { value: shown } : {}),
         ...(text ? { valueText: text } : {}),
         ...(takes ? { values: takes } : {}),
+        ...(initial !== undefined ? { default: initial } : {}),
         change: access.may,
         access: access.how,
       },
@@ -761,7 +836,7 @@ export class SettingsTools {
     if (typeof o.id !== 'string' || o.id.length === 0 || o.id.length > ID_CHARS) {
       throw new Refusal('id must be a row id from find_settings.')
     }
-    const snapshot = await this.deps.read()
+    const snapshot = await this.read(caller.sessionId)
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const row = this.rowOf(o.id, ctx)
@@ -775,13 +850,13 @@ export class SettingsTools {
       section: row.entry.section,
       item: target.item,
       row: target.row,
-      desktop: row.entry.part === 'desktop',
+      desktop: row.entry.part === 'desktop' && !snapshot.page,
     })
     // A plugin's settings are on its page in the Marketplace, not in Settings.
     const where = row.entry.section === 'marketplace' ? place : `Settings › ${place}`
     const text = opened
       ? `Opened ${where} in the window that shows this session.`
-      : `No Kettu desktop window shows this session now, so nothing opened. Tell the user it is in ${where}.`
+      : `No Kettu window shows this session now, so nothing opened. Tell the user it is in ${where}.`
     return reply(text, { opened, place })
   }
 
@@ -812,7 +887,7 @@ export class SettingsTools {
     const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
     if (waiting) return this.follow(caller.sessionId, waiting, deadline)
 
-    const snapshot = await this.deps.read()
+    const snapshot = await this.read(caller.sessionId)
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
@@ -844,6 +919,11 @@ export class SettingsTools {
       const coerced = coerce(row.entry, ctx, row.item, change.value)
       if ('error' in coerced) {
         problems.push(`${id} (${place} › ${name}) ${coerced.error}.`)
+        continue
+      }
+      const taken = row.entry.taken?.(coerced.value, fileOf(row.entry, snapshot), ctx)
+      if (taken) {
+        problems.push(`${id} (${place} › ${name}): ${taken}.`)
         continue
       }
       const from = this.valueOf(row, snapshot, facts) ?? null
@@ -887,7 +967,7 @@ export class SettingsTools {
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
     if (this.deps.directAccess(caller.sessionId) && !askAlways) {
       try {
-        await this.applyItems(items, snapshot)
+        await this.applyItems(caller.sessionId, items, snapshot)
       } catch (error) {
         throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
       }
@@ -931,7 +1011,7 @@ export class SettingsTools {
       return reply(text, { changed: false })
     }
     try {
-      await this.applyItems(items, await this.deps.read())
+      await this.applyItems(sessionId, items, await this.read(sessionId))
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })

@@ -41,6 +41,20 @@ export function RowGroup({ children, label }: { children: ReactNode; label?: str
   )
 }
 
+/** A row as its layout says, with its control. */
+export function LaidRow({ row }: { row: RowDef }) {
+  if (row.layout !== 'custom' && row.layout !== 'bare') return <Row row={row} />
+  return (
+    <RowShell id={row.id}>
+      {row.render(
+        row.layout === 'bare' ? (
+          <RowText name={rowText(row).name} description={row.rich ?? rowText(row).description} />
+        ) : null,
+      )}
+    </RowShell>
+  )
+}
+
 /** A section's rows, each run of rows that share a group under its heading. */
 export function SectionBody({ section }: { section: SectionDef }) {
   const groups: { group: GroupDef | undefined; rows: RowDef[] }[] = []
@@ -67,22 +81,9 @@ export function SectionBody({ section }: { section: SectionDef }) {
             </div>
           ) : (
             <RowGroup>
-              {rows.map((row) =>
-                row.layout === 'custom' || row.layout === 'bare' ? (
-                  <RowShell key={row.id} id={row.id}>
-                    {row.render(
-                      row.layout === 'bare' ? (
-                        <RowText
-                          name={rowText(row).name}
-                          description={row.rich ?? rowText(row).description}
-                        />
-                      ) : null,
-                    )}
-                  </RowShell>
-                ) : (
-                  <Row key={row.id} row={row} />
-                ),
-              )}
+              {rows.map((row) => (
+                <LaidRow key={row.id} row={row} />
+              ))}
             </RowGroup>
           )}
           {group && (!group.noteFor || rows.some((row) => row.id === group.noteFor)) && group.note}

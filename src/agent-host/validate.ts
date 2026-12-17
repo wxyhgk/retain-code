@@ -14,6 +14,7 @@ import {
   type ControlJson,
   type ControlRoot,
 } from '@shared/control-tree'
+import { browserSettings } from '@shared/remote/host-admin'
 import { CONTROL_VALUE_CHARS } from './control-tree/registry'
 import {
   isPinnedSessionSortMode,
@@ -3477,6 +3478,15 @@ export function createValidators(platform: Platform): Validators {
     'settings.undoChange': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'settings.pageAnswer': (params) => {
+      const o = fields(params)
+      const error = optionalString(o, 'error', PATH_CHARS)
+      return {
+        callId: string(o, 'callId', ID_CHARS),
+        settings: o.settings === null ? null : browserSettings(o.settings),
+        ...(error !== undefined ? { error } : {}),
+      }
     },
     'genui.saveState': (params) => {
       const o = fields(params)

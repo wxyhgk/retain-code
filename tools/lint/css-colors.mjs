@@ -36,6 +36,8 @@ const BRAND_FILES = [
   // Custom file-type icons keep their language brand colors (loaded via <img> URLs).
   'src/renderer/src/features/files/icons/ets.svg',
   'src/renderer/src/features/files/icons/ets-def.svg',
+  // The web start screen draws before any style sheet, and so the tokens, are there.
+  'src/renderer/web/index.html',
 ]
 
 /**

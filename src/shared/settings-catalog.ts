@@ -24,6 +24,7 @@ import {
   cjkFontKey,
   CODE_SIZES,
   CONVERSATION_WIDTHS,
+  DEFAULT_SETTINGS,
   DEFAULT_TRAY_ICON_COLOR,
   EFFORT_STYLES,
   isFontFamilyName,
@@ -51,7 +52,12 @@ import {
 } from './settings'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
+  findShortcutConflict,
+  isValidCustomShortcut,
+  MAX_SHORTCUT_LENGTH,
+  normalizeShortcut,
   resolveShortcut,
+  withShortcutOverride,
   type CustomizableShortcutId,
 } from './shortcuts'
 import { STARTED_LIMIT_RANGES, type StartedLimitKey } from './started-sessions'
@@ -209,6 +215,8 @@ export interface CatalogContext {
   platform: Platform
   /** The settings' owner is the desktop app, so its window's and computer's rows apply. */
   desktop: boolean
+  /** A web page shows the session, so the rows its browser keeps apply. */
+  page?: boolean
   /** Kettu's cloud services are on. */
   cloud: boolean
   /** The agents of the host, for the rows of each agent's page and the default agent's choice. */
@@ -267,6 +275,8 @@ export interface CatalogEntry {
   /** 对文本类设置值在校验前执行规范化（如去空白、别名归一化），确保与 `get` 读回值一致。 */
   normalize?(value: string): string
   check?(value: string): boolean
+  /** Why the value cannot be had beside the file's other settings, such as keys in use; else null. */
+  taken?(value: SettingScalar, file: SettingsFile, ctx: CatalogContext): string | null
   /** 可选：将文本或特殊值映射为本地化文案键（如内置浏览器代理的 `follow` / `direct`）。 */
   valueLabel?(value: SettingScalar): TextKey | null
   /** The value in the settings file; absent for what the host reads elsewhere, as a fact. */
@@ -428,9 +438,34 @@ function customShortcut(id: CustomizableShortcutId): CatalogEntry {
     description: `shortcuts.items.${id}.description`,
     keywords: 'shortcuts.keywords',
     part: 'desktop',
-    kind: 'info',
+    access: 'change',
+    kind: 'text',
+    chars: MAX_SHORTCUT_LENGTH,
+    normalize: (value) => normalizeShortcut(value) ?? value,
+    // Empty goes back to the keys it came with.
+    check: (value) => value === '' || isValidCustomShortcut(value),
+    taken: (value, file, ctx) => {
+      if (value === '' || value === null) return null
+      const hit = findShortcutConflict(id, String(value), file.shortcuts.overrides, ctx.platform, {
+        desktop: ctx.desktop,
+        stopShortcut: file.computerUse.stopShortcut,
+        toggleWindowShortcut: file.shortcuts.toggleWindow,
+      })
+      if (!hit) return null
+      if (hit.kind === 'custom') return `shortcuts.${hit.actionId} uses these keys already`
+      return 'these keys already do something else that cannot be moved here'
+    },
     ...(def.desktopOnly ? { on: (ctx) => ctx.desktop } : {}),
     get: (file) => resolveShortcut(id, file.shortcuts?.overrides),
+    patch: (value, file) => ({
+      shortcuts: {
+        overrides: withShortcutOverride(
+          file.shortcuts.overrides,
+          id,
+          value === '' || value === null ? null : String(value),
+        ),
+      },
+    }),
   }
 }
 
@@ -3970,6 +4005,35 @@ export function asksAlways(entry: CatalogEntry, from: SettingScalar, to: Setting
   return typeof to === 'number' && (typeof from !== 'number' || to > from)
 }
 
+/** Rows Kettu fills in by itself, so holding no default says nothing of what the user chose. */
+const SELF_SET: ReadonlySet<SettingId> = new Set<SettingId>([
+  'general.default-agent',
+  'remote.host-name',
+  'remote.direct-port',
+])
+
+/**
+ * The value a row starts with, for the rows that may go back to it without asking: the settings
+ * file's own that open nothing up. Undefined for the rest, so a reset never turns off the remote
+ * access a web page is using, nor forgets a proxy.
+ */
+export function defaultValue(id: SettingId): SettingScalar | undefined {
+  const entry = CATALOG[id]
+  if (entry.access !== 'change' || entry.item !== undefined || entry.store !== undefined) {
+    return undefined
+  }
+  if (SELF_SET.has(id)) return undefined
+  return changeable(entry) ? entry.get?.(DEFAULT_SETTINGS, null) : undefined
+}
+
+/** The rows `defaultValue` covers that hold something else now. */
+export function changedRows(file: SettingsFile): SettingId[] {
+  return (Object.keys(ENTRIES) as SettingId[]).filter((id) => {
+    const initial = defaultValue(id)
+    return initial !== undefined && !sameValue(CATALOG[id].get!(file, null), initial)
+  })
+}
+
 /** A row's search words, as one key or several. */
 export function keywordKeys(entry: CatalogEntry): readonly TextKey[] {
   return entry.keywords === undefined
@@ -4041,9 +4105,43 @@ export function parseToolId(value: string): { id: SettingId; item: string | null
   return { id, item }
 }
 
+/** The window's own rows that a browser cannot do, by section: only the desktop app has them. */
+const APP_ONLY: Partial<Record<CatalogSection, readonly string[]>> = {
+  account: ['cloud'],
+  general: ['confirm-quit', 'background', 'open-at-login', 'cloud'],
+  appearance: [
+    'app-icon',
+    'tray-icon',
+    'tray-icon-style',
+    'tray-icon-color',
+    'zoom',
+    'always-on-top',
+    'toolbar-pin',
+  ],
+}
+
+const PAGE_SECTIONS: ReadonlySet<CatalogSection> = new Set<CatalogSection>([
+  'general',
+  'appearance',
+  'conversation',
+  'notifications',
+  'usage',
+  'terminal',
+  'shortcuts',
+])
+
+/** Whether a web page has one of the window's own rows, its value kept in the browser. */
+function onPage(entry: CatalogEntry): boolean {
+  return (
+    changeable(entry) &&
+    ((PAGE_SECTIONS.has(entry.section) && !APP_ONLY[entry.section]?.includes(entry.row)) ||
+      entry.row === 'confirm-links')
+  )
+}
+
 /** Whether the host has the row: its part applies there, and it is on for its system and item. */
 export function present(entry: CatalogEntry, ctx: CatalogContext, item: string | null): boolean {
-  if (entry.part === 'desktop' && !ctx.desktop) return false
+  if (entry.part === 'desktop' && !ctx.desktop && !(ctx.page && onPage(entry))) return false
   return entry.on?.(ctx, item) ?? true
 }
 

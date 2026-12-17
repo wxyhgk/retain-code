@@ -601,7 +601,7 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 
 ## Finding a row
 
-\`find_settings\` with a few words, in the user's language or in English, matches rows as the page's own search does. It lists each row's id, where it is (section › group › name), its name in the user's language and in English, its value, the values it takes and whether you may change it. Without words it lists every section and its rows. Tell the user where a row is in the page's own words, such as Settings › Appearance › Color mode.
+\`find_settings\` with a few words, in the user's language or in English, matches rows as the page's own search does. It lists each row's id, where it is (section › group › name), its name in the user's language and in English, its value, the values it takes and whether you may change it. Without words it lists every section and its rows. Tell the user where a row is in the page's own words, such as Settings › Appearance › Color mode. With \`changed: true\` it lists only the rows the user moved away from their default, with that default: use it for "what did I change" and to set them back.
 
 ## Taking the user there
 

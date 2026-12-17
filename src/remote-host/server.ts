@@ -78,6 +78,7 @@ import {
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
+  PAGE_SETTINGS_FEATURE,
   IMAGE_REFS_FEATURE,
   isClientId,
   LOAD_FEATURE,
@@ -1214,6 +1215,7 @@ class DeviceConnection {
       ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
         ? { structuredDiff: true as const }
         : {}),
+      ...(hello.features?.includes(PAGE_SETTINGS_FEATURE) ? { pageSettings: true as const } : {}),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')

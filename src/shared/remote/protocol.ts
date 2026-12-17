@@ -103,6 +103,9 @@ export const ARCHIVED_SESSIONS_LAZY_FEATURE = 'archived-sessions-lazy'
  */
 export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch'
 
+/** The device is a web page that lets its host's agents see and set what its browser keeps. */
+export const PAGE_SETTINGS_FEATURE = 'page-settings'
+
 /**
  * The welcome's feature of a host whose `sessions.create` enforces `scope` and records `bot`
  * ownership metadata for cross-host Bot work dispatches.

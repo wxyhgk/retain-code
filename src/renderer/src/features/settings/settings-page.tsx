@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import {
+  AiMagicIcon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
@@ -24,7 +25,7 @@ import { css as prefsCss } from '@renderer/components/affect/settings-preference
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
-import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
+import { formatShortcut, isHosted, isMod, isWeb } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import {
   hostScope,
@@ -33,9 +34,10 @@ import {
   useSettingsHostStore,
   type HostScope,
 } from '@renderer/stores/host-scope'
-import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { isAway, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
+import { CATALOG } from '@shared/settings-catalog'
 import { queryWords } from '@shared/word-match'
 import {
   closeSettings,
@@ -45,7 +47,9 @@ import {
   useViewStore,
   type SettingsPart,
 } from '@renderer/stores/view'
+import { askAgent } from './ask-ai'
 import { Skel } from './controls'
+import { AllSettings, ChangedSettings, SettingsHome } from './home'
 import { HostPicker } from './host-picker'
 import { HOST_SECTIONS } from './host-sections'
 import {
@@ -57,17 +61,18 @@ import {
   type RowDef,
   type SectionDef,
 } from './model'
-import { GroupLabel, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
+import { ALL_SETTINGS, CHANGED_SETTINGS, HOME_NAMES } from './settings-lists'
+import { splitRows } from './shown-rows'
+import { GroupLabel, PageHeader, LaidRow, RowFrame, RowGroup, RowText, SectionBody } from './rows'
 import { SettingsDialogFrame } from './settings-dialog'
-import { useSettingsNavGlide } from './settings-glide'
 import { webClusters } from './web-sections'
 import { useClientParts, useSettingsSections, type ClientParts } from './pages'
 
 const FLASH_MS = 1200
 
 /**
- * Settings open as a modal over the app, which stays in view under the scrim: the list of
- * sections and search on the left, the selected section on the right. The view store opens and
+ * Settings open as a modal over the app, which stays in view under the scrim: the
+ * search on top, under it the home page or the page chosen from it. The view store opens and
  * closes it; Esc steps back from an item's page first.
  */
 export default function SettingsPage() {
@@ -95,7 +100,7 @@ function SettingsStyles() {
 }
 
 /**
- * The modal's content, for whatever holds it: the section list and the shown section. It reads
+ * The modal's content, for whatever holds it: the search and the shown page. It reads
  * and changes the view store itself, and its close button closes Settings. The element holding it
  * carries `ui-as kettu-settings`, which give it the box and the shell's variables.
  */
@@ -154,35 +159,32 @@ function SettingsLayout({
   titleId?: string
 }) {
   const { t } = useTranslation('settings')
-  // The list and the page come from the same sections, so the web client lists only its own.
-  // Another host's sections leave out what is this computer's own.
+  // The home page, the list and the pages come from the same sections, so the web client shows
+  // only its own. Another host's sections leave out what is this computer's own.
   const { sections, groups } = useMemo(() => {
     const listed = isWeb ? webClusters(all) : all
-    const clusters =
-      scope.hostId === null
-        ? listed
-        : listed.map((cluster) =>
-            cluster.map((section) =>
-              HOST_SECTIONS.has(section.id)
-                ? { ...section, rows: section.rows.filter((row) => !row.here) }
-                : section,
-            ),
-          )
-    const flat = clusters.flat()
-    // Drawn as three groups, as the settings list has them: this client's, the host's, About.
-    const grouped =
-      clusters.length > 2
-        ? [clusters[0]!, clusters.slice(1, -1).flat(), clusters.at(-1)!]
-        : clusters
-    return { sections: flat, groups: grouped }
-  }, [all, scope.hostId])
-  const picker = !isWeb
+    const clusters = listed.map((cluster) =>
+      cluster.map((section) => {
+        const name = HOME_NAMES[section.id]
+        return {
+          ...section,
+          ...(name ? { title: t(`home.${name}.name`), description: t(`home.${name}.line`) } : {}),
+          ...(scope.hostId !== null && HOST_SECTIONS.has(section.id)
+            ? { rows: section.rows.filter((row) => !row.here) }
+            : {}),
+        }
+      }),
+    )
+    return { sections: clusters.flat(), groups: clusters }
+  }, [all, scope.hostId, t])
+  const others = useOtherHosts().length > 0
+  const picker = !isWeb || (isHosted && others)
   const [query, setQuery] = useState('')
   const needle = query.trim()
   const searching = needle.length > 0
   // Outside search, the sections' rows are not filtered at all.
-  const { hits, hitCount } = useMemo(() => {
-    if (!searching) return { hits: [] as SectionDef[], hitCount: 0 }
+  const { hits, hitCount, spoken } = useMemo(() => {
+    if (!searching) return { hits: [] as SectionDef[], hitCount: 0, spoken: false }
     const tokens = queryWords(needle)
     let count = 0
     const filtered = sections.map((s) => {
@@ -190,24 +192,37 @@ function SettingsLayout({
       count += matched.length
       return { ...s, rows: matched }
     })
-    return { hits: filtered, hitCount: count }
+    if (count > 0) return { hits: filtered, hitCount: count, spoken: false }
+    // A wish in a sentence matches no row as words, but may name one, as "code size a bit bigger".
+    const said = needle.toLowerCase()
+    const nameOf = (row: RowDef) => rowText(row).name.toLowerCase()
+    const names = sections
+      .flatMap((s) => s.rows.filter((r) => !r.unsearched).map(nameOf))
+      .filter((name) => name.length > 1 && said.includes(name))
+    // "Size" is not meant where the sentence says "Code size".
+    const named = new Set(
+      names.filter((name) => !names.some((other) => other !== name && other.includes(name))),
+    )
+    const meant = sections.map((s) => ({
+      ...s,
+      rows: s.rows.filter((r) => !r.unsearched && named.has(nameOf(r))),
+    }))
+    const found = meant.reduce((sum, s) => sum + s.rows.length, 0)
+    return { hits: meant, hitCount: found, spoken: true }
   }, [searching, needle, sections])
-  const shown = useViewStore((s) => s.settings.section)
-  const active = shown ?? 'general'
+  const active = useViewStore((s) => s.settings.section)
   const phone = usePhoneWindow()
-  // A phone shows one screen at a time: the list, the search over it with its results, or a page.
-  const phoneView = searching ? 'results' : shown ? 'page' : 'list'
-  const page = sections.find((s) => s.id === active) ?? sections[0]!
-  const hostPage = HOST_SECTIONS.has(page.id)
+  const page = active === null ? null : (sections.find((s) => s.id === active) ?? null)
+  const hostPage = page !== null && HOST_SECTIONS.has(page.id)
   // Another host's values show once it sent them, never the defaults in their place.
   const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
-  const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
+  const item = useViewStore((s) => s.settings.item)
   const scroller = useRef<HTMLDivElement>(null)
-  const navList = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
-  useSettingsNavGlide(navList, !phone)
   const [jump, setJump] = useState<string | null>(null)
   const [flash, setFlash] = useState<string | null>(null)
+  // The row something led to on the page: More opens for it, and it shows even when quiet.
+  const [led, setLed] = useState<{ page: string; row: string } | null>(null)
   const lastItem = useRef(item)
   // What the page showed when it last moved, so a flashed row's jump ending keeps its place.
   const lastShown = useRef({ active, item, searching })
@@ -222,6 +237,7 @@ function SettingsLayout({
   const choose = (id: SettingsPart) => {
     setQuery('')
     setJump(null)
+    setLed(null)
     openSettings(id)
   }
 
@@ -230,6 +246,7 @@ function SettingsLayout({
     if (row.open) row.open()
     else openSettings(section.id)
     setJump(row.id)
+    setLed({ page: section.id, row: row.id })
   }
 
   // An agent's open_settings, or View in Settings on its card: the row flashes as a result's does.
@@ -240,6 +257,7 @@ function SettingsLayout({
     if (asked !== null) {
       setQuery('')
       setJump(asked)
+      if (active) setLed({ page: active, row: asked })
     }
   }
   useEffect(() => {
@@ -294,12 +312,6 @@ function SettingsLayout({
   }, [flash])
 
   useEffect(() => {
-    if (searching) return
-    const activeNav = navList.current?.querySelector<HTMLElement>('[aria-current="page"]')
-    activeNav?.scrollIntoView({ block: 'nearest' })
-  }, [page.id, searching])
-
-  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isShortcutRecordingActive()) return
       if (isMod(event) && !event.shiftKey && event.key.toLowerCase() === 'f') {
@@ -314,124 +326,138 @@ function SettingsLayout({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  const home = page === null && item !== ALL_SETTINGS && item !== CHANGED_SETTINGS
+  const hostPicker = picker ? <HostPicker hostId={scope.hostId} /> : null
+  const body = searching ? (
+    <SearchResults
+      query={needle}
+      hits={hits}
+      count={hitCount}
+      spoken={spoken}
+      scope={scope}
+      onGo={go}
+      onAsk={() => askAgent(needle, scope.hostId)}
+    />
+  ) : page === null ? (
+    item === ALL_SETTINGS ? (
+      <AllSettings groups={groups} onChoose={choose} />
+    ) : item === CHANGED_SETTINGS ? (
+      <ChangedSettings sections={sections} scope={scope} />
+    ) : (
+      <SettingsHome sections={sections} scope={scope} picker={hostPicker} onChoose={choose} />
+    )
+  ) : item && page.itemPage ? (
+    waiting ? (
+      <SettingsSkeleton />
+    ) : (
+      page.itemPage(item)
+    )
+  ) : (
+    <section aria-labelledby={`settings-${page.id}`}>
+      {page.hero ?? (
+        <PageHeader id={`settings-${page.id}`} title={page.title}>
+          {page.description}
+        </PageHeader>
+      )}
+      {hostPage && hostPicker}
+      {waiting ? (
+        <SettingsSkeleton />
+      ) : (
+        <SectionRows section={page} led={led?.page === page.id ? led.row : null} />
+      )}
+      {!waiting && page.footer}
+    </section>
+  )
+
   return (
     <>
-      <nav
-        aria-label={t('page.sections')}
-        data-kettu-region="settings-nav"
-        data-phone-view={phoneView}
-        className="kettu-settings__nav"
-      >
-        <div className="kettu-settings__head">
+      <header data-kettu-region="settings-nav" className="kettu-settings__top">
+        {home && !searching ? (
           <h2 id={titleId} className="kettu-settings__title">
             {t('page.title')}
           </h2>
-          {phone && (
-            <button
-              type="button"
-              className="ui-as-icon-btn"
-              aria-label={t('page.close')}
-              onClick={closeSettings}
-            >
-              <Icon icon={Cancel01Icon} size={18} />
-            </button>
-          )}
-        </div>
-        <SettingsSearch value={query} onChange={setQuery} inputRef={search} />
-        <div ref={navList} className="kettu-settings__list">
-          <div className="kettu-settings__groups">
-            {groups.map((group, i) => (
-              <div key={i} className="kettu-settings__group">
-                {picker && i === 1 && <HostPicker hostId={scope.hostId} />}
-                {group.map((section) => {
-                  const count = hits.find((h) => h.id === section.id)?.rows.length ?? 0
-                  return (
-                    <NavRow
-                      key={section.id}
-                      section={section}
-                      selected={!searching && section.id === page.id}
-                      dim={searching && count === 0}
-                      count={searching && count > 0 ? count : null}
-                      onChoose={() => choose(section.id)}
-                    />
-                  )
-                })}
-              </div>
-            ))}
-          </div>
-        </div>
-      </nav>
-      <div
-        ref={scroller}
-        data-kettu-region="settings-body"
-        data-phone-view={phoneView}
-        className="kettu-settings__page"
-      >
-        {phone && phoneView === 'page' ? (
-          <div className="kettu-settings__bar">
-            {/* Back to the list of sections, or from an item's page to its section, whose own way
-                back above its title the bar takes the place of. */}
-            <button type="button" onClick={settingsBack} className="k-back">
-              <Icon icon={ArrowLeft01Icon} size={16} />
-              {item ? page.title : t('page.title')}
-            </button>
-            <button
-              type="button"
-              className="ui-as-icon-btn"
-              aria-label={t('page.close')}
-              onClick={closeSettings}
-            >
-              <Icon icon={Cancel01Icon} size={18} />
-            </button>
-          </div>
         ) : (
-          !phone && (
-            <button
-              type="button"
-              className="ui-as-icon-btn kettu-settings__close"
-              aria-label={t('page.close')}
-              onClick={closeSettings}
-            >
-              <Icon icon={Cancel01Icon} size={16} />
-            </button>
-          )
+          <button
+            type="button"
+            id={titleId}
+            className="kettu-settings__home"
+            // On a phone the pages' own ways back are hidden, so this one takes one step.
+            onClick={() => {
+              if (searching) setQuery('')
+              else if (phone) settingsBack()
+              else openSettings()
+            }}
+          >
+            <Icon icon={ArrowLeft01Icon} size={16} />
+            {phone && item && page ? page.title : t('page.title')}
+          </button>
         )}
+        <SettingsSearch
+          value={query}
+          onChange={setQuery}
+          inputRef={search}
+          onEnter={() => {
+            if (searching && (hitCount === 0 || spoken)) askAgent(needle, scope.hostId)
+          }}
+        />
+        <button
+          type="button"
+          className="ui-as-icon-btn"
+          aria-label={t('page.close')}
+          onClick={closeSettings}
+        >
+          <Icon icon={Cancel01Icon} size={16} />
+        </button>
+      </header>
+      <div ref={scroller} data-kettu-region="settings-body" className="kettu-settings__page">
         <FlashContext.Provider value={flash}>
           {/* A client's section shows this computer's own, whichever host the picker chose. */}
           <HostScopeContext.Provider value={hostPage ? scope : LOCAL_SCOPE}>
             <AgentMarkHost.Provider value={hostPage ? scope.hostId : null}>
               <div
                 key={
-                  (searching ? 'results' : item ? `${page.id}/${item}` : page.id) +
+                  (searching ? 'results' : `${page?.id ?? ''}/${item ?? ''}`) +
                   (hostPage ? `@${scope.hostId ?? ''}` : '')
                 }
                 className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body"
-                data-section={!searching && !item ? page.id : undefined}
+                data-section={!searching && !item && page ? page.id : undefined}
               >
-                {searching ? (
-                  <SearchResults query={needle} hits={hits} count={hitCount} onGo={go} />
-                ) : item && page.itemPage ? (
-                  waiting ? (
-                    <SettingsSkeleton />
-                  ) : (
-                    page.itemPage(item)
-                  )
-                ) : (
-                  <section aria-labelledby={`settings-${page.id}`}>
-                    {page.hero ?? (
-                      <PageHeader id={`settings-${page.id}`} title={page.title}>
-                        {page.description}
-                      </PageHeader>
-                    )}
-                    {waiting ? <SettingsSkeleton /> : <SectionBody section={page} />}
-                    {!waiting && page.footer}
-                  </section>
-                )}
+                {body}
               </div>
             </AgentMarkHost.Provider>
           </HostScopeContext.Provider>
         </FlashContext.Provider>
       </div>
+    </>
+  )
+}
+
+/** A page's first rows, and the rest under More, open once something led to one of them. */
+function SectionRows({ section, led }: { section: SectionDef; led: string | null }) {
+  const { t } = useTranslation('settings')
+  const { first, more } = splitRows(section, led)
+  const inMore = led !== null && more.some((row) => row.id === led)
+  const [open, setOpen] = useState(inMore)
+  const shown = open || inMore
+  return (
+    <>
+      <SectionBody section={{ ...section, rows: first }} />
+      {more.length > 0 && (
+        <>
+          <button
+            type="button"
+            className="kettu-settings__more"
+            aria-expanded={shown}
+            disabled={inMore}
+            onClick={() => setOpen(!open)}
+          >
+            <Icon icon={ArrowRight01Icon} size={14} />
+            {t('page.more')}
+            <span className="k-num">{more.length}</span>
+          </button>
+          {shown && <SectionBody section={{ ...section, rows: more }} />}
+        </>
+      )}
     </>
   )
 }
@@ -465,10 +491,12 @@ function SettingsSearch({
   value,
   onChange,
   inputRef,
+  onEnter,
 }: {
   value: string
   onChange: (value: string) => void
   inputRef: RefObject<HTMLInputElement | null>
+  onEnter: () => void
 }) {
   const { t } = useTranslation('settings')
   return (
@@ -481,11 +509,13 @@ function SettingsSearch({
         aria-label={t('page.search')}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(event) => {
-          // Esc clears the search, then leaves the field; it does not close Settings.
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === 'Enter') return onEnter()
+          // Esc clears the search, then steps back as it does on the page.
+          if (event.key !== 'Escape') return
           event.stopPropagation()
           if (value) onChange('')
-          else event.currentTarget.blur()
+          else settingsBack()
         }}
       />
       {value ? (
@@ -507,95 +537,66 @@ function SettingsSearch({
   )
 }
 
-function NavRow({
-  section,
-  selected,
-  dim,
-  count,
-  onChoose,
-}: {
-  section: SectionDef
-  selected: boolean
-  /** While searching, a section without matches; it stays a way to its page. */
-  dim: boolean
-  count: number | null
-  onChoose: () => void
-}) {
-  return (
-    <button
-      type="button"
-      aria-current={selected ? 'page' : undefined}
-      data-dim={dim || undefined}
-      onClick={onChoose}
-      className="ui-as-side__item"
-    >
-      <Icon icon={section.icon} size={15} />
-      <span className="ui-as-side__text">{section.title}</span>
-      {count === null && section.badge && section.badge > 0 ? (
-        <span
-          className="kettu-settings__badge"
-          data-tone={section.badgeTone ?? 'info'}
-          aria-label={section.mark ?? String(section.badge)}
-          title={section.mark}
-        >
-          {section.badge}
-        </span>
-      ) : (
-        section.mark &&
-        count === null && (
-          <span
-            role="img"
-            aria-label={section.mark}
-            title={section.mark}
-            className="kettu-settings__dot"
-          />
-        )
-      )}
-      {count !== null && (
-        <span key={count} className="ui-as-side__count">
-          {count}
-        </span>
-      )}
-    </button>
-  )
+/** The kinds of row a result changes right there; the others lead to their page. */
+const LIVE = new Set(['switch', 'choice', 'number'])
+
+function isLive(row: RowDef): boolean {
+  return !row.open && !row.searchOnly && LIVE.has(CATALOG[row.setting].kind)
 }
 
 function SearchResults({
   query,
   hits,
   count,
+  spoken,
+  scope,
   onGo,
+  onAsk,
 }: {
   query: string
   hits: SectionDef[]
   count: number
+  /** The rows are those a sentence names, so the agent comes first. */
+  spoken: boolean
+  scope: HostScope
   onGo: (section: SectionDef, row: RowDef) => void
+  onAsk: () => void
 }) {
   const { t } = useTranslation('settings')
+  const ask = (
+    <div className="ui-sg-card kettu-settings__ask">
+      <button type="button" className="ui-sg-row k-item k-result" onClick={onAsk}>
+        <Icon icon={AiMagicIcon} size={18} />
+        <RowText name={t('ask.title', { query })} description={t('ask.line')} />
+        <span className="k-chevron">
+          <Icon icon={ArrowRight01Icon} size={14} />
+        </span>
+      </button>
+    </div>
+  )
   return (
     <>
       <PageHeader id="settings-results" title={t('page.results')}>
-        {count > 0 && t('page.resultsLine', { query, count })}
+        {spoken
+          ? t(count > 0 ? 'page.named' : 'page.noMatch', { query })
+          : t('page.resultsLine', { query, count })}
       </PageHeader>
-      {count === 0 ? (
-        <div className="ui-as-empty">
-          <span className="ui-as-empty__icon">
-            <Icon icon={Search01Icon} size={18} />
-          </span>
-          <b className="ui-as-empty__title">{t('page.noMatch', { query })}</b>
-          <p className="ui-as-empty__text">{t('page.noMatchHint')}</p>
-        </div>
-      ) : (
-        <div className="k-groups">
-          {hits.map(
-            (section) =>
-              section.rows.length > 0 && (
-                <section key={section.id} aria-label={section.title} className="k-group">
-                  <GroupLabel
-                    group={{ id: section.id, label: section.title, count: section.rows.length }}
-                  />
-                  <div className="ui-sg-card">
-                    {section.rows.map((row) => (
+      {(count === 0 || spoken) && ask}
+      <div className="k-groups">
+        {hits.map((section) => {
+          if (section.rows.length === 0) return null
+          const onHost = HOST_SECTIONS.has(section.id)
+          return (
+            <HostScopeContext.Provider key={section.id} value={onHost ? scope : LOCAL_SCOPE}>
+              <section aria-label={section.title} className="k-group">
+                <GroupLabel
+                  group={{ id: section.id, label: section.title, count: section.rows.length }}
+                />
+                <div className="ui-sg-card">
+                  {section.rows.map((row) =>
+                    isLive(row) ? (
+                      <LaidRow key={row.id} row={row} />
+                    ) : (
                       <div key={row.id} className="k-row">
                         <button
                           type="button"
@@ -608,13 +609,15 @@ function SearchResults({
                           </span>
                         </button>
                       </div>
-                    ))}
-                  </div>
-                </section>
-              ),
-          )}
-        </div>
-      )}
+                    ),
+                  )}
+                </div>
+              </section>
+            </HostScopeContext.Provider>
+          )
+        })}
+      </div>
+      {count > 0 && !spoken && ask}
     </>
   )
 }

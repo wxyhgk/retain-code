@@ -263,3 +263,41 @@ it('reaches another computer, which lets it read and change only what its user a
     path: '/settings/general/session-titles',
   })
 }, 60_000)
+
+it('reads and changes what the web page showing the session keeps in its browser', async () => {
+  const host = await startTestHost({ userDataPath: await tempFolder('kettu-page-settings-') })
+  hosts.push(host)
+  const page = host.connect({ id: 'page', name: 'Browser', pageSettings: true })
+  const other = host.connect({ id: 'other', name: 'Browser', pageSettings: true })
+  const id = await newSession(host, page)
+  let codeSize = 'default'
+  let seen = 0
+  const answering = setInterval(() => {
+    for (const event of page.events.slice(seen)) {
+      if (event.type !== 'settings.page') continue
+      codeSize = event.patch?.appearance?.codeSize ?? codeSize
+      const settings = { appearance: { codeSize }, proxy: { mode: 'off' } } as never
+      void page.request('settings.pageAnswer', { callId: event.callId, settings })
+    }
+    seen = page.events.length
+  }, 5)
+  try {
+    const found = await call(host, id, 'find_settings', { query: 'code size' })
+    expect(found.text).toContain('appearance.code-size')
+    const changes = [{ id: 'appearance.code-size', value: 'large' }]
+    expect(await call(host, id, 'change_settings', { changes })).toMatchObject({ isError: false })
+    expect(codeSize).toBe('large')
+    expect(other.events.some((event) => event.type === 'settings.page')).toBe(false)
+    await page.untilEntry(id, (entry) => entry.kind === 'settings_change')
+    const entryId = page.entries(id).find((entry) => entry.kind === 'settings_change')!.id
+    await page.request('settings.undoChange', { sessionId: id, entryId })
+    expect(codeSize).toBe('default')
+  } finally {
+    clearInterval(answering)
+  }
+  // Without a page the rows are no one's to change.
+  page.disconnect()
+  expect((await call(host, id, 'find_settings', { query: 'code size' })).text).not.toContain(
+    'appearance.code-size',
+  )
+})

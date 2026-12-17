@@ -775,6 +775,49 @@ export function splitSettingsPatch(
   }
 }
 
+/** The sections of the settings file a web page keeps some of in its browser. */
+const BROWSER_SECTIONS = [
+  'general',
+  'appearance',
+  'thread',
+  'notifications',
+  'usage',
+  'terminal',
+  'browser',
+  'shortcuts',
+] as const satisfies readonly (keyof SettingsFile)[]
+
+/**
+ * The part of a settings file or patch that a web page keeps in its browser, the only part its
+ * host's agents see or set through the page. Each value is kept only with its default's type.
+ */
+export function browserSettings(value: unknown): SettingsPatch {
+  const given = (typeof value === 'object' && value !== null ? value : {}) as Record<
+    string,
+    unknown
+  >
+  const kept: Record<string, Record<string, unknown>> = {}
+  for (const section of BROWSER_SECTIONS) {
+    const values = given[section]
+    if (typeof values !== 'object' || values === null) continue
+    const host = (HOST_SETTING_KEYS as Partial<Record<string, 'all' | readonly string[]>>)[section]
+    if (host === 'all') continue
+    const defaults = DEFAULT_SETTINGS[section] as Record<string, unknown>
+    for (const [key, fallback] of Object.entries(defaults)) {
+      if (host?.includes(key) || !Object.hasOwn(values, key)) continue
+      const held = (values as Record<string, unknown>)[key]
+      const same =
+        fallback === null
+          ? held === null || typeof held === 'string'
+          : held !== null &&
+            typeof held === typeof fallback &&
+            Array.isArray(held) === Array.isArray(fallback)
+      if (same) (kept[section] ??= {})[key] = held
+    }
+  }
+  return kept as SettingsPatch
+}
+
 /** A finished recording's time span in Unix milliseconds, matching a `span` report range. */
 export interface RecordedSpan {
   from: number

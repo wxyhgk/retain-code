@@ -310,7 +310,7 @@ import type {
   RunPage,
   RoutinesProblem,
 } from './routines'
-import type { AgentColor } from './settings'
+import type { AgentColor, SettingsPatch } from './settings'
 import type { CatalogSection } from './settings-catalog'
 import type { SwarmBadgeSummary } from './swarm'
 export type { SwarmBadgeSummary } from './swarm'
@@ -2194,6 +2194,11 @@ export interface HostContract extends AppRequests, AppPageRequests {
   // Undo on a settings line: the rows go back to what they were, refused with `conflict` once one
   // of them changed again since, which takes the undo away.
   'settings.undoChange': { params: { sessionId: string; entryId: string }; result: void }
+  // A web page's answer to `settings.page`: what its browser keeps now, or why it could not change.
+  'settings.pageAnswer': {
+    params: { callId: string; settings: SettingsPatch | null; error?: string }
+    result: void
+  }
   // What was put off or refused, newest first, kept on the host to publish later.
   'market.publishDrafts': { params: void; result: { drafts: PublishDraft[] } }
   'market.discardPublishDraft': { params: { id: string }; result: void }
@@ -4555,6 +4560,7 @@ export const HOST_METHODS = [
   'market.answerPublish',
   'settings.answerChange',
   'settings.undoChange',
+  'settings.pageAnswer',
   'market.publishDrafts',
   'market.discardPublishDraft',
   'market.community',
@@ -5192,6 +5198,9 @@ export type HostEvent =
   | { type: 'market.publishedChanged' }
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
+  // To one web page showing a session: its agent reads what the browser keeps of the settings, or
+  // changes it with `patch`. The page answers with `settings.pageAnswer`.
+  | { type: 'settings.page'; callId: string; patch: SettingsPatch | null }
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.

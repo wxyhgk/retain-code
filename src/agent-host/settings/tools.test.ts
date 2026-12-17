@@ -1,3 +1,4 @@
+import { resolveShortcut } from '@shared/shortcuts'
 import { describe, expect, it, vi } from 'vitest'
 import type { SettingsSnapshot } from '@shared/host-control'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
@@ -65,6 +66,7 @@ function makeTools(initial: Partial<SettingsFile> = {}) {
       file = {
         ...file,
         ...(patch.general ? { general: { ...file.general, ...patch.general } } : {}),
+        ...(patch.shortcuts ? { shortcuts: { ...file.shortcuts, ...patch.shortcuts } } : {}),
         ...(patch.startedSessions
           ? { startedSessions: { ...file.startedSessions, ...patch.startedSessions } }
           : {}),
@@ -424,5 +426,44 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
     expect(h.applySpy).not.toHaveBeenCalled()
     const first = res.content[0]
     expect(first && 'text' in first ? first.text : '').toMatch(/main conversation/i)
+  })
+})
+
+describe('SettingsTools find_settings changed', () => {
+  const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
+
+  it('lists only the rows that left their default, with the default to go back to', async () => {
+    const { tools, readFile } = makeTools({
+      // Asks every time it changes, so a reset is never offered.
+      general: { ...DEFAULT_SETTINGS.general, sendKey: 'mod-enter', strictPermissions: true },
+    })
+    const found = await tools.call(caller, FIND_SETTINGS, { changed: true })
+    const { rows } = found.structuredContent as { rows: { id: string; default: unknown }[] }
+    expect(rows.map(({ id }) => id)).toEqual(['general.send-key'])
+    expect(rows[0]!.default).toBe('enter')
+    await tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: rows[0]!.id, value: rows[0]!.default }],
+    })
+    expect(readFile().general.sendKey).toBe('enter')
+    const after = await tools.call(caller, FIND_SETTINGS, { changed: true })
+    expect(after.structuredContent).toMatchObject({ rows: [] })
+  })
+})
+
+describe('SettingsTools shortcuts', () => {
+  const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
+  const change = (tools: SettingsTools, value: string) =>
+    tools.call(caller, CHANGE_SETTINGS, { changes: [{ id: 'shortcuts.newSession', value }] })
+
+  it('sets keys, refuses those in use and goes back to the default', async () => {
+    const { tools, readFile } = makeTools()
+    await change(tools, 'Mod+Alt+U')
+    expect(readFile().shortcuts.overrides).toEqual({ newSession: 'Mod+Alt+U' })
+    const taken = await change(tools, resolveShortcut('searchSessions'))
+    expect(taken.isError).toBe(true)
+    expect(readFile().shortcuts.overrides).toEqual({ newSession: 'Mod+Alt+U' })
+    expect((await change(tools, 'U')).isError).toBe(true)
+    await change(tools, '')
+    expect(readFile().shortcuts.overrides).toEqual({})
   })
 })

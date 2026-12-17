@@ -15,6 +15,7 @@ import { RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
+import { isPhoneWindow } from '@renderer/features/shell/narrow'
 import { closeSettings, settingsBack } from '@renderer/stores/view'
 
 function isEditable(target: EventTarget | null): boolean {
@@ -64,16 +65,13 @@ export function SettingsDialogFrame({
           className="kettu-settings-scrim app-region-no-drag"
         />
         <DialogPrimitive.Popup
-          // The section in the list takes the focus, so Tab starts from it, without scrolling the
-          // list down to a section near its end, which would hide the search above it.
-          initialFocus={() => {
-            const current = document.querySelector<HTMLElement>(
-              '[data-settings-dialog] nav [aria-current=page]',
-            )
-            if (!current) return true
-            current.focus({ preventScroll: true })
-            return false
-          }}
+          // The search takes the focus, so a wish can be typed at once; a phone would raise its
+          // keyboard over the page.
+          initialFocus={() =>
+            isPhoneWindow()
+              ? false
+              : (document.querySelector<HTMLElement>('[data-settings-dialog] input') ?? true)
+          }
           aria-labelledby={titleId}
           data-kettu-region="settings"
           data-overlay-layer=""

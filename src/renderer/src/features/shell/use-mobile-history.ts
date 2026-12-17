@@ -51,7 +51,8 @@ function readMobileLayers(): MobileLayer[] {
     sidebarDrawer: view.sidebarDrawer,
     closeSidebarDrawer: () => useViewStore.setState({ sidebarDrawer: false }),
     settings: view.settings,
-    dismissSettingsItem: () => openSettingsItem(view.settings.section ?? 'agents', null),
+    dismissSettingsItem: () =>
+      view.settings.section ? openSettingsItem(view.settings.section, null) : openSettings(),
     dismissSettingsSection: () => openSettings(),
     closeSettings,
     mediaViewerOpen: viewer.request !== null && !viewer.closing,

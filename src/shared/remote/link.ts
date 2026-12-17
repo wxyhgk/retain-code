@@ -47,6 +47,7 @@ import {
 import { bytesOf, isBinary } from './places'
 import {
   DEVICE_LIST_WATCH_FEATURE,
+  PAGE_SETTINGS_FEATURE,
   IMAGE_REFS_FEATURE,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -326,6 +327,7 @@ export function hello(
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,
       DEVICE_LIST_WATCH_FEATURE,
+      PAGE_SETTINGS_FEATURE,
     ],
     ...(account ? { account } : {}),
   }

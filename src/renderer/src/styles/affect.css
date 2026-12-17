@@ -6320,7 +6320,7 @@ li[data-row-exit='dust'] > * {
 }
 
 /* settings: the Settings modal over the app, drawn as the hi-fi draws it: the shared modal scrim,
-   a box with the section list on the left in the sidebar's rows, and the section on the right in
+   a box with the search on top and the home page, or a page opened from it, under it in
    affectUI's settings cards of rows. The box carries .ui-as, so the shell's variables hold inside
    it wherever it is mounted. Rules sit under .kettu-settings to outrank the vendored sheets,
    whose order among the hoisted styles is not fixed. */
@@ -6343,7 +6343,8 @@ li[data-row-exit='dust'] > * {
   left: 50%;
   z-index: 50;
   display: flex;
-  width: min(1060px, calc(100% - 64px));
+  flex-direction: column;
+  width: min(760px, calc(100% - 64px));
   height: calc(100% - 112px);
   translate: -50% 0;
   overflow: hidden;
@@ -6363,31 +6364,47 @@ li[data-row-exit='dust'] > * {
   transform: translateY(-6px) scale(0.98);
 }
 
-/* The section list */
-.kettu-settings .kettu-settings__nav {
+/* The bar: the title or the way back, the search, and Close. */
+.kettu-settings .kettu-settings__top {
   display: flex;
   flex: none;
-  flex-direction: column;
-  width: 236px;
-  padding: 16px 10px 12px 12px;
-  background: var(--frame);
-  box-shadow: inset -0.5px 0 0 var(--line);
+  align-items: center;
+  gap: var(--space-3);
+  padding: 12px 12px 12px 20px;
+  box-shadow: inset 0 -0.5px 0 var(--line);
 }
 .kettu-settings .kettu-settings__title {
+  flex: none;
   margin: 0;
-  padding: 2px 6px 12px;
   font-size: 14px;
   line-height: 20px;
   font-weight: var(--weight-semibold);
   color: var(--ink);
 }
-.kettu-settings .kettu-settings__search {
-  display: flex;
+.kettu-settings .kettu-settings__home {
+  display: inline-flex;
   flex: none;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
+  max-width: 40%;
   height: 32px;
-  margin-bottom: 8px;
+  margin-left: -8px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  color: var(--muted);
+}
+.kettu-settings .kettu-settings__home:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-settings .kettu-settings__search {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  height: 36px;
   padding: 0 8px 0 10px;
   border-radius: calc(var(--radius) * 1.5);
   background: var(--card);
@@ -6437,69 +6454,6 @@ li[data-row-exit='dust'] > * {
 .kettu-settings .kettu-settings__clear:hover {
   color: var(--ink);
 }
-.kettu-settings .kettu-settings__list {
-  position: relative;
-  isolation: isolate;
-  flex: 1;
-  min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  margin: 0 -4px;
-  padding: 0 4px;
-}
-.kettu-settings .kettu-settings__group {
-  display: flex;
-  flex-direction: column;
-  gap: calc(1px * var(--spacing-scale));
-}
-.kettu-settings .kettu-settings__group + .kettu-settings__group {
-  margin-top: 6px;
-  padding-top: 6px;
-  box-shadow: inset 0 0.5px 0 var(--line);
-}
-.kettu-settings .kettu-settings__group .ui-as-side__item {
-  flex: none;
-  transition:
-    background-color var(--duration-sm) ease,
-    color var(--duration-sm) ease,
-    opacity var(--duration-sm) ease;
-}
-.kettu-settings .kettu-settings__group .ui-as-side__item[data-dim] {
-  opacity: 0.42;
-}
-.kettu-settings .kettu-settings__dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin: 0 4px 0 auto;
-  border-radius: 50%;
-  background: var(--attention-dot);
-}
-.kettu-settings .kettu-settings__badge {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  margin: 0 2px 0 auto;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.kettu-settings .kettu-settings__badge[data-tone='attention'] {
-  background: color-mix(in srgb, var(--attention-dot) 16%, transparent);
-  color: var(--attention);
-}
-.kettu-settings .kettu-settings__group .ui-as-side__count {
-  margin-right: 4px;
-  animation: ui-as-cmd-fade var(--duration-frame-rise) ease both;
-}
 .kettu-settings .kettu-settings__scope {
   display: flex;
   flex-direction: column;
@@ -6523,22 +6477,15 @@ li[data-row-exit='dust'] > * {
 .kettu-settings .kettu-settings__page {
   position: relative;
   flex: 1;
-  min-width: 0;
+  min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
   container: ui-as-main / inline-size;
 }
-.kettu-settings .kettu-settings__close {
-  position: sticky;
-  top: 12px;
-  z-index: 2;
-  float: right;
-  margin: 12px 12px 0 0;
-}
 .kettu-settings .kettu-settings__body {
   max-width: 640px;
   margin: 0 auto;
-  padding: 40px 32px 48px;
+  padding: 24px 32px 40px;
   animation: kettu-settings-body-in var(--duration-slow) var(--ease) both;
 }
 /* Pure vertical translation + fade so entrance direction and travel stay identical regardless of
@@ -6555,33 +6502,105 @@ li[data-row-exit='dust'] > * {
 }
 @container ui-as-main (max-width: 600px) {
   .kettu-settings .kettu-settings__body {
-    padding: 36px 16px 40px;
+    padding: 24px 16px 40px;
   }
 }
-/* Narrow desktop windows (640-759 px): tighten outer margins and nav width so Settings stays
-   unclipped beside its section list without disturbing the web phone sheet. */
+/* Narrow desktop windows (640-759 px): tighten the outer margins, without
+   disturbing the web phone sheet. */
 @media (max-width: 759px) {
   :root[data-client='desktop'] .kettu-settings.ui-as {
     top: 24px;
-    width: min(1060px, calc(100% - 24px));
+    width: min(760px, calc(100% - 24px));
     height: calc(100% - 48px);
   }
   :root[data-client='desktop']:not([data-platform='darwin']) .kettu-settings.ui-as {
     top: calc(var(--title-bar) + 12px);
     height: calc(100% - var(--title-bar) - 24px);
   }
-  :root[data-client='desktop'] .kettu-settings .kettu-settings__nav {
-    width: 184px;
-    padding: 12px 8px 10px 10px;
-  }
 }
 
-/* Every page starts at the same left edge; the wider Harnesses page grows to the right only. */
-.kettu-settings .kettu-settings__body[data-section='harnesses'] {
-  max-width: 800px;
-  margin-left: max(0px, calc((100% - 640px) / 2));
-  margin-right: 0;
+/* The home page: one-line rows, all in view at once. */
+.kettu-settings .kettu-settings__rows .ui-sg-row {
+  min-height: 46px;
+  padding-block: 6px;
 }
+.kettu-settings .kettu-settings__rows > * + * {
+  margin-top: 16px;
+}
+.kettu-settings .kettu-settings__rows > .k-group > .ui-sg-card:first-child {
+  margin-top: 0;
+}
+/* What the home page's rows say at their end. */
+.kettu-settings .kettu-settings__state {
+  overflow: hidden;
+  max-width: 220px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+.kettu-settings .kettu-settings__state[data-tone='attention'] {
+  color: var(--attention);
+}
+.kettu-settings .kettu-settings__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: 0 4px;
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+.kettu-settings .kettu-settings__foot > p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.kettu-settings :is(.kettu-settings__foot > button, .kettu-settings__more) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  color: var(--muted);
+}
+.kettu-settings :is(.kettu-settings__foot > button, .kettu-settings__more):hover {
+  color: var(--ink);
+}
+.kettu-settings .kettu-settings__more {
+  margin: 20px 0 12px;
+  padding: 0 4px;
+  font-size: var(--ui-size);
+}
+.kettu-settings .kettu-settings__more[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+.kettu-settings .kettu-settings__ask {
+  margin-top: 20px;
+}
+.kettu-settings .kettu-settings__all {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  padding: var(--space-1);
+}
+.kettu-settings .kettu-settings__all > button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  text-align: start;
+  color: var(--ink);
+}
+.kettu-settings .kettu-settings__all > button:hover {
+  background: var(--hover);
+}
+.kettu-settings .kettu-settings__all > button > span {
+  flex: 1;
+}
+.kettu-settings .kettu-settings__all > button > svg {
+  color: var(--muted);
+}
+
 .kettu-settings [data-section='harnesses'] .ui-sg-card {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
@@ -6595,7 +6614,9 @@ li[data-row-exit='dust'] > * {
   background: var(--card);
   box-shadow: var(--card-shadow);
 }
-.kettu-settings [data-section='harnesses'] .k-item {
+/* A row that only opens a page stays one line on a phone, its arrow at the end. */
+.kettu-settings .ui-sg-row.k-item,
+.kettu-settings .kettu-settings__rows .ui-sg-row {
   flex-direction: row;
   align-items: center;
   gap: var(--space-3);
@@ -10568,7 +10589,6 @@ li[data-row-exit='dust'] > * {
     transform: none;
   }
   .kettu-settings .kettu-settings__body,
-  .kettu-settings .kettu-settings__group .ui-as-side__count,
   :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
   :is(.kettu-settings, .kettu-sd) .k-row[data-pulse-focus],
   :is(.kettu-settings, .kettu-sd) :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm) {
@@ -10604,7 +10624,6 @@ li[data-row-exit='dust'] > * {
   transform: none;
 }
 :root[data-reduce-motion='always'] .kettu-settings .kettu-settings__body,
-:root[data-reduce-motion='always'] .kettu-settings .kettu-settings__group .ui-as-side__count,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-row[data-pulse-focus],
 :root[data-reduce-motion='always']

@@ -48,7 +48,8 @@ useViewStore.subscribe((state, previous) => {
 export function openHostSettings(hostId: string | null): void {
   if (!useViewStore.getState().settings.open) picked = true
   useSettingsHostStore.setState({ hostId })
-  const { section } = useViewStore.getState().settings
+  const { open, section } = useViewStore.getState().settings
+  if (open && section === null) return
   openSettings(section && HOST_SECTIONS.has(section) ? section : 'agents')
 }
 

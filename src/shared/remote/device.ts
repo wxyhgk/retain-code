@@ -109,6 +109,8 @@ export interface PortDevice {
   structuredDiff?: true
   /** The device opts into explicit `devices.watchList` / `devices.unwatchList` polling (`DEVICE_LIST_WATCH_FEATURE`). */
   deviceListWatch?: true
+  /** The device is a web page that answers `settings.page` (`PAGE_SETTINGS_FEATURE`). */
+  pageSettings?: true
 }
 
 export async function deviceId(publicKey: Uint8Array): Promise<string> {
@@ -158,6 +160,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     toolOutputAppend,
     structuredDiff,
     deviceListWatch,
+    pageSettings,
   } = value as Record<string, unknown>
   if (typeof id !== 'string' || !DEVICE_ID.test(id) || !isDeviceName(name)) return null
   return {
@@ -169,6 +172,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),
     ...(deviceListWatch === true ? { deviceListWatch } : {}),
+    ...(pageSettings === true ? { pageSettings } : {}),
   }
 }
 

@@ -140,7 +140,12 @@ import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { MemoryBackendId, MemorySource } from '@shared/memory'
-import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
+import {
+  DEFAULT_SETTINGS,
+  piPermissionModesEnabled,
+  type HostSettings,
+  type SettingsPatch,
+} from '@shared/settings'
 import {
   runOf,
   serverFor,
@@ -614,6 +619,8 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
 const FAILURE_CHECK_MS = 60_000
+/** How long a web page has to say what its browser keeps of the settings. */
+const PAGE_SETTINGS_MS = 4_000
 /** Timeout for remote bridge discovery/context calls (`list_targets`, `account_context`). */
 const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
 /** Timeout for remote bridge RPC calls forwarded to another host. */
@@ -1099,6 +1106,11 @@ export class AgentHost {
   /** Settings calls awaiting main's or the daemon's answer. */
   private readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
   private nextSettingsCall = 1
+  /** Calls to web pages about what their browser keeps, each answered only by the page asked. */
+  private readonly pageCalls = new Map<
+    string,
+    { portId: string; settle: (answer: HostParams<'settings.pageAnswer'>) => void }
+  >()
   /** Theme calls awaiting main's or the daemon's answer. */
   private readonly themeCalls = new Map<number, (answer: ThemeCallAnswer) => void>()
   private nextThemeCall = 1
@@ -1573,6 +1585,7 @@ export class AgentHost {
       platform,
       read: () => this.settingsCall({ kind: 'read' }),
       apply: (patch) => this.settingsCall({ kind: 'change', patch }),
+      page: (sessionId, patch) => this.pageSettings(sessionId, patch),
       setPluginSetting: async (pluginId, key, value) => {
         await this.plugins.setSetting(pluginId, key, value)
       },
@@ -6340,7 +6353,8 @@ export class AgentHost {
   private openSettings(sessionId: string, target: SettingsTarget): boolean {
     const ports = this.sessions.showing(sessionId).filter((portId) => {
       const device = this.hub.deviceOf(portId)
-      return device === null || (!target.desktop && device.browser === true)
+      if (device === null) return true
+      return !target.desktop && (device.browser === true || device.pageSettings === true)
     })
     if (ports.length === 0) return false
     this.hub.send(ports, {
@@ -6352,11 +6366,41 @@ export class AgentHost {
     return true
   }
 
+  /**
+   * Asks the web page that shows the session for what its browser keeps of the settings, with
+   * `patch` applied first; null when none shows it or, for a read, it does not answer in time.
+   */
+  private async pageSettings(
+    sessionId: string,
+    patch: SettingsPatch | null,
+  ): Promise<SettingsPatch | null> {
+    const portId = this.sessions
+      .showing(sessionId)
+      .findLast((id) => this.hub.deviceOf(id)?.pageSettings === true)
+    if (portId === undefined) return null
+    const callId = mcpId()
+    const answer = await new Promise<HostParams<'settings.pageAnswer'> | null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), PAGE_SETTINGS_MS)
+      this.pageCalls.set(callId, {
+        portId,
+        settle: (given) => {
+          clearTimeout(timer)
+          resolve(given)
+        },
+      })
+      this.hub.send([portId], { type: 'settings.page', callId, patch })
+    })
+    this.pageCalls.delete(callId)
+    if (answer?.error) throw new Error(answer.error)
+    if (patch && !answer) throw new Error('The Kettu page did not answer.')
+    return answer?.settings ?? null
+  }
+
   /** Undo on a settings line: the rows go back, unless one changed again since. */
   private async undoSettings(sessionId: string, entryId: string): Promise<void> {
     const items = this.sessions.settingsChange(sessionId, entryId)
     try {
-      await this.settingsTools.undo(items)
+      await this.settingsTools.undo(sessionId, items)
     } catch (error) {
       if (error instanceof StaleUndo) {
         this.sessions.settingsSettled(sessionId, entryId, { kind: 'changed', stale: true })
@@ -9599,6 +9643,10 @@ export class AgentHost {
       'settings.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerSettings(sessionId, entryId, decision, fromDevice(device)),
       'settings.undoChange': ({ sessionId, entryId }) => this.undoSettings(sessionId, entryId),
+      'settings.pageAnswer': (params, { portId }) => {
+        const call = this.pageCalls.get(params.callId)
+        if (call?.portId === portId) call.settle(params)
+      },
       'genui.saveState': ({ sessionId, entryId, state }) =>
         this.sessions.saveGenUiState(sessionId, entryId, state),
       'genui.submit': (params, { portId, device }) =>

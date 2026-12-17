@@ -3031,20 +3031,12 @@ export function chooseNewSessionHost(hostId: string | null, projectPath: string 
 }
 
 /**
- * Without a section, shows the one shown last; with one, switches to it even when already open. A
- * part gathered into another section opens there, at its own page when it has one.
+ * Without a section, shows Settings' home page; with one, switches to it even when already open.
+ * A part gathered into another section opens there, at its own page when it has one.
  */
 export function openSettings(section: SettingsPart | null = null): void {
-  // A phone shows one screen at a time, so Settings opens at its list of sections there.
-  const list = isPhoneWindow()
-  const place = section ? settingsPlace(section, null) : null
-  useViewStore.setState((s) => ({
-    settings: place
-      ? { open: true, ...place }
-      : list
-        ? { open: true, section: null, item: null }
-        : { ...s.settings, open: true },
-  }))
+  const place = section ? settingsPlace(section, null) : { section: null, item: null }
+  useViewStore.setState({ settings: { open: true, ...place } })
 }
 
 /** Opens a section at one of its items' own pages, or at the list with null. */
@@ -3072,11 +3064,11 @@ export function openProviderSettings(providerId: string | null): void {
   openSettingsItem('providers', providerId)
 }
 
-/** What Esc does in Settings: from an item's page to its list, else out of Settings. */
+/** What Esc does in Settings: an item's page to its section, that to the home page, then out. */
 export function settingsBack(): void {
   const { settings } = useViewStore.getState()
-  if (settings.item) openSettingsItem(settings.section ?? 'agents', null)
-  else if (settings.section && isPhoneWindow()) openSettings()
+  if (settings.item && settings.section) openSettingsItem(settings.section, null)
+  else if (settings.item || settings.section) openSettings()
   else closeSettings()
 }
 

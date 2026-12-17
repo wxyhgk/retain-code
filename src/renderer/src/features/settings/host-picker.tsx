@@ -9,6 +9,7 @@ import {
   useOtherHosts,
   type OtherHost,
 } from '@renderer/stores/hosts'
+import { isWeb } from '@renderer/lib/platform'
 import { AddHostDialog } from './host-add'
 import { openHostSettings } from './host-sections'
 import { connectionText, routeName } from './host-text'
@@ -53,13 +54,18 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
             disabled: isAway(host.connection),
             onSelect: () => openHostSettings(host.id),
           })),
-          {
-            label: t('hosts.add.button'),
-            icon: Add01Icon,
-            divider: true,
-            disabled: keyFailed,
-            onSelect: () => setAdding(true),
-          },
+          // A browser's computers are those of its account.
+          ...(isWeb
+            ? []
+            : [
+                {
+                  label: t('hosts.add.button'),
+                  icon: Add01Icon,
+                  divider: true,
+                  disabled: keyFailed,
+                  onSelect: () => setAdding(true),
+                },
+              ]),
         ]}
         trigger={({ open, toggle }) => (
           <button
