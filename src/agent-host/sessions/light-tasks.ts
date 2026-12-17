@@ -122,7 +122,7 @@ export class SessionLightTasks {
   }
 
   /** A short title for a workflow's step, or null when none could be written. */
-  titleStep(params: Parameters<SessionTitles<Live>['titleStep']>[0]): Promise<string | null> {
+  titleStep(params: Parameters<SessionTitles['titleStep']>[0]): Promise<string | null> {
     return this.parts.titles.titleStep(params)
   }
 

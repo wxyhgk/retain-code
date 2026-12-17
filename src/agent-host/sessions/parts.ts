@@ -28,7 +28,6 @@ import { SessionImport } from './import'
 import { InterSessionMessages } from './inter-session'
 import { SessionLightTasks } from './light-tasks'
 import { SessionLimits } from './limits'
-import type { Live } from './live'
 import { SessionModelFallback } from './model-fallback'
 import { SessionModels } from './models'
 import { SessionPages } from './pages'
@@ -42,7 +41,6 @@ import { SessionPrompts } from './prompts'
 import { SessionProviders } from './providers'
 import { SessionPullRequests } from './pull-requests'
 import { SessionQueue } from './queue'
-import { workDir } from './records'
 import { SessionRecovery } from './recovery'
 import { SessionRefresh } from './refresh'
 import { SessionRelease } from './release'
@@ -121,7 +119,7 @@ export interface SessionParts {
   readonly suggestions: SessionSuggestions
   readonly summaries: SessionSummaries
   readonly switching: SessionSwitching
-  readonly titles: SessionTitles<Live>
+  readonly titles: SessionTitles
   readonly toolSessions: ToolSessions
   readonly turns: SessionTurns
   readonly viewers: SessionViewers
@@ -191,26 +189,7 @@ export function createSessionParts(deps: SessionManagerDeps): {
     suggestions: new SessionSuggestions(deps, core, parts),
     summaries: new SessionSummaries(deps, core, parts),
     switching: new SessionSwitching(deps, core, parts),
-    titles: new SessionTitles<Live>(deps, {
-      now: () => core.now(),
-      stopped: () => core.stopped,
-      listedTitleRetryMs: () => core.timings.listedTitleRetryMs,
-      live: (id) => core.live.get(id),
-      record: (id) => core.records.get(id),
-      recordOf: (id) => core.recordOf(id),
-      title: (id) => core.title(id),
-      isArchived: (record) => core.isArchived(record),
-      workDir,
-      titleEntries: (record, live) => parts.lightTasks.titleEntries(record, live),
-      runLightTask: (task) => parts.lightTasks.runLightTask(task),
-      update: (live, changes) => core.update(live, changes),
-      persist: (live) => core.persist(live),
-      touch: (id) => core.touch(id),
-      saveRecord: (id) => core.saveRecord(id),
-      saveIndex: (id) => core.saveIndex(id),
-      writeIndexNow: () => core.writeIndexNow(),
-      stepRenamed: (id, title) => deps.task?.current?.stepRenamed?.(id, title),
-    }),
+    titles: new SessionTitles(deps, core, parts),
     toolSessions: new ToolSessions(deps, core, parts),
     turns: new SessionTurns(deps, core, parts),
     viewers: new SessionViewers(deps, core, parts),

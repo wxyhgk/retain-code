@@ -186,7 +186,7 @@ import type {
   MemoryWritten,
   SessionManagerDeps,
 } from './sessions/deps'
-import type { Live, OriginTarget, PrepareParams, TurnSender } from './sessions/live'
+import type { OriginTarget, PrepareParams, TurnSender } from './sessions/live'
 import { SessionTitles } from './sessions/titles'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { SshSessionMode } from './ssh/policy'
@@ -2142,7 +2142,7 @@ export class SessionManager {
     return this.parts.lightTasks.titleTask(sessionId, text, language, preferred)
   }
 
-  titleStep(params: Parameters<SessionTitles<Live>['titleStep']>[0]): Promise<string | null> {
+  titleStep(params: Parameters<SessionTitles['titleStep']>[0]): Promise<string | null> {
     return this.parts.lightTasks.titleStep(params)
   }
 
