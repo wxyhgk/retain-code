@@ -12,8 +12,172 @@
     <!-- The built-in theme's bg-app, which the manifest gives in light alone. -->
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141416" />
+    <!-- The start's own look, inline so that it shows before the style sheet and the scripts are
+         there. `src/web/boot.ts` moves it along and takes it away. -->
+    <style>
+      #boot {
+        --boot-bg: #ffffff;
+        --boot-text: #6b6b70;
+        --boot-track: rgb(0 0 0 / 8%);
+        position: fixed;
+        inset: 0;
+        z-index: 2147483000;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 28px;
+        background: var(--boot-bg);
+        color: var(--boot-text);
+        font:
+          14px/20px system-ui,
+          -apple-system,
+          'PingFang SC',
+          'Microsoft YaHei',
+          sans-serif;
+        transition: opacity 0.22s 0.03s ease-out;
+      }
+      @media (prefers-color-scheme: dark) {
+        #boot:not([data-theme='light']) {
+          --boot-bg: #141416;
+          --boot-text: #a0a0a8;
+          --boot-track: rgb(255 255 255 / 10%);
+        }
+      }
+      #boot[data-theme='dark'] {
+        --boot-bg: #141416;
+        --boot-text: #a0a0a8;
+        --boot-track: rgb(255 255 255 / 10%);
+      }
+      #boot[data-done] {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .boot-mark {
+        position: relative;
+        width: 120px;
+        height: 120px;
+        display: grid;
+        place-items: center;
+      }
+      .boot-mark img {
+        width: 72px;
+        height: 72px;
+        animation: boot-breathe 2.4s ease-in-out infinite;
+      }
+      .boot-mark::before {
+        content: '';
+        position: absolute;
+        inset: 8px;
+        border-radius: 50%;
+        background: radial-gradient(closest-side, rgb(250 110 30 / 45%), transparent);
+        animation: boot-glow 2.4s ease-in-out infinite;
+      }
+      .boot-orbit {
+        position: absolute;
+        inset: 0;
+        animation: boot-turn 2.8s linear infinite;
+      }
+      .boot-orbit + .boot-orbit {
+        inset: 10px;
+        animation-duration: 4.2s;
+        animation-direction: reverse;
+      }
+      .boot-orbit::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        left: 50%;
+        width: 7px;
+        height: 7px;
+        margin-left: -3.5px;
+        border-radius: 50%;
+        background: #fa5615;
+      }
+      .boot-orbit + .boot-orbit::before {
+        width: 5px;
+        height: 5px;
+        margin-left: -2.5px;
+        background: #ffaa48;
+      }
+      .boot-bar {
+        width: 220px;
+        height: 4px;
+        overflow: hidden;
+        border-radius: 2px;
+        background: var(--boot-track);
+      }
+      .boot-bar > i {
+        display: block;
+        height: 100%;
+        border-radius: 2px;
+        background: linear-gradient(90deg, #ffaa48, #fa5615);
+        transform: scaleX(0.01);
+        transform-origin: left;
+        animation: boot-fill 6s cubic-bezier(0.1, 0.7, 0.3, 1) forwards;
+      }
+      .boot-line {
+        min-height: 20px;
+        margin: -12px 16px 0;
+        text-align: center;
+        animation: boot-think 1.8s ease-in-out infinite;
+      }
+      @keyframes boot-think {
+        50% {
+          opacity: 0.55;
+        }
+      }
+      @keyframes boot-breathe {
+        50% {
+          transform: translateY(-4px) scale(1.05);
+        }
+      }
+      @keyframes boot-glow {
+        0%,
+        100% {
+          opacity: 0.45;
+          transform: scale(0.9);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1.12);
+        }
+      }
+      @keyframes boot-turn {
+        to {
+          transform: rotate(1turn);
+        }
+      }
+      @keyframes boot-fill {
+        to {
+          transform: scaleX(0.35);
+        }
+      }
+      #boot[data-still] :is(img, .boot-orbit, .boot-line),
+      #boot[data-still] .boot-mark::before {
+        animation: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-mark img,
+        .boot-mark::before,
+        .boot-orbit,
+        .boot-orbit + .boot-orbit,
+        .boot-line {
+          animation: none;
+        }
+      }
+    </style>
   </head>
   <body>
+    <div id="boot">
+      <div class="boot-mark" aria-hidden="true">
+        <span class="boot-orbit"></span>
+        <span class="boot-orbit"></span>
+        <img src="../src/assets/kettu-icon.svg" alt="" />
+      </div>
+      <div class="boot-bar" aria-hidden="true"><i></i></div>
+      <p class="boot-line" role="status"></p>
+    </div>
     <div id="root"></div>
     <script type="module" src="../src/web/main.tsx"></script>
   </body>

@@ -205,10 +205,6 @@
       "unreachable": "连不上 Kettu 中继。检查这台设备的网络。",
       "retry": "重试"
     },
-    "joining": {
-      "title": "正在添加你的电脑",
-      "body": "正在查找登录了这个账号的电脑。"
-    },
     "manage": {
       "title": "你的账号",
       "signedInAs": "已登录：{{email}}",

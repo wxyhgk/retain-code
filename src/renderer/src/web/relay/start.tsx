@@ -18,6 +18,7 @@ import { deviceName, type BrowserDevice } from '../device-name'
 import { readPairingLink } from '../pairing-controller'
 import type { DiscoveryPairController, OwnRelayPairing, PairingNotice } from '../pairing-page'
 import type { WebSettings } from '../settings'
+import { preloadApp } from '../locale-messages'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
 import {
   pairDiscoveredHost,
@@ -319,6 +320,7 @@ async function showApp(
     leavePage()
     void keep({ ...kept, current: id }).then(() => location.replace('/'))
   }
+  preloadApp()
   const { launchApp } = await import('../launch')
   await launchApp(
     {

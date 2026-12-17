@@ -205,10 +205,6 @@
       "unreachable": "Kettu can’t reach its relay. Check this device’s connection.",
       "retry": "Try again"
     },
-    "joining": {
-      "title": "Adding your computers",
-      "body": "Looking for the computers signed in to your account."
-    },
     "manage": {
       "title": "Your account",
       "signedInAs": "Signed in as {{email}}",

@@ -7,17 +7,19 @@ import '@shared/url-parse-polyfill'
 import './web.css'
 
 import type { KettuApi } from '@shared/ipc'
-import { matchLocale } from '@shared/locale'
+import { matchLocale, resolveLocale } from '@shared/locale'
 import { isLocalHost } from '@shared/remote/address'
 import { generateKeyPair } from '@shared/remote/noise'
 import type { PairingPayload } from '@shared/remote/pairing'
 import { loadPlatformPrimitives } from '@shared/remote/primitives'
+import { startBoot, startStyles } from './boot'
 import { devicePlatform, pageAddress } from './browser-env'
 import { installStaleChunkReload, stripRefreshQueryParam } from './cache-refresh'
 import { browserDevice, deviceName } from './device-name'
 import { channelUrl, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { PairingNotice } from './pairing-page'
+import { loadStart, preloadApp } from './locale-messages'
 import { readPairingLink } from './pairing-controller'
 import { watchScreenKeyboard } from './screen-keyboard'
 import { WebSettings } from './settings'
@@ -119,6 +121,7 @@ async function showPairing(device: WebDevice | null, notice: PairingNotice): Pro
 }
 
 async function showApp(device: WebDevice, paired: Paired | null): Promise<void> {
+  preloadApp()
   const { launchApp } = await import('./launch')
   let host = device.host!
   await launchApp(
@@ -159,16 +162,30 @@ async function showApp(device: WebDevice, paired: Paired | null): Promise<void> 
 }
 
 async function start(): Promise<void> {
+  const { general, appearance } = settings.current()
+  const locale = resolveLocale(general.language, window.kettu.systemLocale)
+  startBoot(root, {
+    locale,
+    theme: appearance.theme,
+    still: appearance.reduceMotion === 'always',
+  })
+  // The modules below are fetched meanwhile; nothing is rendered before the messages and
+  // the styles are there.
+  const messages = Promise.all([loadStart(locale), startStyles()])
+  messages.catch(() => {})
   await loadPlatformPrimitives()
   // A constant of the build, so the served page carries none of the hosted code.
   if (__KETTU_HOSTED__) {
     const { startHosted } = await import('./hosted/start')
+    await messages
     return startHosted({ settings, browser, client, root })
   }
   if (__KETTU_RELAY_BUILD__) {
     const { startRelayPage } = await import('./relay/start')
+    await messages
     return startRelayPage({ settings, browser, client, root })
   }
+  await messages
   const payload = readPairingLink(location)
   const device = await loadDevice().catch((error: unknown) => {
     console.error('Could not read what this browser keeps', error)

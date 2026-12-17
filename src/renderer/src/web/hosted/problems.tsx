@@ -3,6 +3,7 @@
 // the host is signed in to one. The app's own states cover a connection that drops and comes back.
 
 import type { HostLink } from '@shared/remote/link'
+import { endBoot } from '../boot'
 import {
   ProblemCard,
   type HostedProblem,
@@ -37,6 +38,7 @@ export function showProblems(options: ProblemOptions): {
     const { createRoot } = await import('react-dom/client')
     const host = document.createElement('div')
     document.body.append(host)
+    endBoot()
     createRoot(host).render(
       <ProblemCard store={store} options={options} retry={() => link?.wake()} />,
     )

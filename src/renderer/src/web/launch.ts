@@ -13,8 +13,10 @@ import {
   type Welcome,
 } from '@shared/remote/protocol'
 import { webApi } from './api'
+import { bootStep } from './boot'
 import { refreshWebCache } from './cache-refresh'
 import { hello, HostLink, type Dial, type LinkRoute } from '@shared/remote/link'
+import { loadApp } from './locale-messages'
 import { startMediaWorker } from './media'
 import mediaWorker from './media-worker.ts?worker&url'
 import type { Paired } from '@shared/remote/pair'
@@ -76,6 +78,7 @@ export interface LaunchOptions {
 }
 
 export async function launchApp(options: LaunchOptions, root: HTMLElement): Promise<HostLink> {
+  bootStep('app')
   let known = options.known
   const link = new HostLink({
     dial: options.dial,
@@ -193,11 +196,13 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     import('@renderer/features/artifacts/frame-link'),
     import('@renderer/features/artifacts/virtual-frame-host'),
     import('./runtime-relay'),
+    loadApp(),
   ])
   setVirtualFrameHost(virtualFrames?.host ?? null)
   setRuntimeRelay((url, port) =>
     attachRuntimePort(link, url, port, virtualFrames?.host.allowCapability),
   )
+  bootStep('connect')
   await bootstrap()
   renderApp(root)
   push.start()

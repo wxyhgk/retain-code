@@ -13,8 +13,11 @@ import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { pageRuntime } from './tools/build/page-runtime'
 import { sandboxShim } from './tools/build/sandbox-shim'
+import { webChunkGroups } from './tools/build/web-chunks'
 import { webSandbox } from './tools/build/web-sandbox'
+import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { integrity } from './tools/build/integrity'
+import { precompress } from './tools/build/precompress'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { themeIcons } from './tools/build/theme-icons'
 import { agentMarkNotice, standaloneThirdPartyNotices } from './tools/build/third-party-notices'
@@ -44,6 +47,24 @@ const devSourceLinks = (): Plugin => ({
       html.replaceAll(
         '"../src/',
         `"/@fs/${normalizePath(source('src/renderer/src/')).replace(/^\//, '')}`,
+      ),
+  },
+})
+
+// The start in the page shows at once: a style sheet in the head would hold back its first paint. It
+// stays in its place, since the sheets of later chunks go after it, but counts for print alone until
+// `src/web/boot.ts` turns it on.
+const stylesAfterStart = (): Plugin => ({
+  name: 'kettu-web-styles-after-start',
+  apply: 'build',
+  transformIndexHtml: {
+    order: 'post',
+    handler: (html) =>
+      html.replace(
+        /<link rel="stylesheet"([^>]*)>/g,
+        (_, rest: string) =>
+          `<link rel="preload" as="style"${rest}>\n    ` +
+          `<link rel="stylesheet" media="print" data-start-styles${rest}>`,
       ),
   },
 })
@@ -95,6 +116,11 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: [
         { find: '@shared', replacement: source('src/shared') },
+        // A page fetches the language it shows, where the app has both on the disk.
+        {
+          find: '@renderer/lib/locale-messages',
+          replacement: source('src/renderer/src/web/locale-messages.ts'),
+        },
         { find: '@renderer', replacement: source('src/renderer/src') },
         // The shadcn CLI imports cn from the package; give it the theme-aware instance.
         { find: /^cn$/, replacement: source('src/renderer/src/lib/utils.ts') },
@@ -103,6 +129,7 @@ export default defineConfig(({ mode }) => {
     // The renderer's build writes the same tables; both read the renderer's sources.
     plugins: [
       devSourceLinks(),
+      stylesAfterStart(),
       themeIcons(source('.')),
       react(),
       tailwindcss(),
@@ -128,8 +155,11 @@ export default defineConfig(({ mode }) => {
           ]
         : []),
       pdfjsData(),
+      noCircularChunks(),
       ...(hosted || relay ? [integrity()] : []),
       ...(relay ? [relayPagePolicy()] : []),
+      // The account service sends these copies; nothing else that serves the page knows them.
+      ...(own ? [precompress()] : []),
     ],
     server: {
       // A dev server beside the app: the channel and the artifact frames go on to the host's direct
@@ -154,6 +184,9 @@ export default defineConfig(({ mode }) => {
       ),
       emptyOutDir: true,
       minify: true,
+      rolldownOptions: {
+        output: { codeSplitting: { groups: webChunkGroups(source('src/renderer/src')) } },
+      },
     },
   }
 })

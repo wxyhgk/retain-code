@@ -10,6 +10,7 @@ import type { RelayProblem } from '@shared/remote/hosts'
 import { encodeRelayBytes, isOwnRelay, type HostRelay } from '@shared/remote/relay'
 import type { Hello } from '@shared/remote/protocol'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { bootStep } from '../boot'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
 import type { HostLink, LinkRoute } from '@shared/remote/link'
@@ -19,6 +20,7 @@ import { browserPeers } from '../peers'
 import type { DiscoveryPairController, PairingNotice } from '../pairing-page'
 import { leavePage } from '@renderer/stores/back-layers'
 import type { WebSettings } from '../settings'
+import { preloadApp } from '../locale-messages'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
 import { HostedAccount } from './account'
 import { accountUrl, ownService, regionListKeys, relayUrl } from './config'
@@ -189,14 +191,7 @@ async function joinFirst(
   device: WebDevice | null,
   hosts: AccountHosts,
 ): Promise<void> {
-  const [{ createRoot }, { JoiningPage }, { initSettings }] = await Promise.all([
-    import('react-dom/client'),
-    import('./joining-page'),
-    import('@renderer/stores/settings'),
-  ])
-  await initSettings()
-  const page = createRoot(base.root)
-  page.render(<JoiningPage />)
+  bootStep('find')
   // The computer this very page comes from opens before the account's others.
   const server = await account.service?.passwordService().catch(() => null)
   const kept: WebDevice = device ?? { key: await generateKeyPair(), host: null }
@@ -218,7 +213,6 @@ async function joinFirst(
     },
   )
   await joiner.look()
-  page.unmount()
   // Assigned in the callback, which the compiler does not follow.
   const joined = first as { host: HostedHost; paired: Paired } | null
   if (!joined) return showPairing(base, account, kept, hosts)
@@ -527,6 +521,7 @@ async function showApp(
   const syncRelayNodes = (): void => {
     useWebHostStore.setState({ relayNodes: relays.snapshot(currentRelayUrl()) })
   }
+  preloadApp()
   const { launchApp } = await import('../launch')
   await launchApp(
     {

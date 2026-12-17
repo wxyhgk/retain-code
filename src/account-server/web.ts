@@ -1,5 +1,6 @@
 // Serves the hosted web client's build from the account service's own address, with the policies
-// the relay serves its copy with: the page reaches nothing but this origin.
+// the relay serves its copy with: the page reaches nothing but this origin. The build puts a
+// `.br` and a `.gz` copy beside each file that compresses well, which a browser that takes one gets.
 
 import { createReadStream } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
@@ -62,6 +63,30 @@ const PAGE_HEADERS = {
   'x-frame-options': 'DENY',
 }
 const COMMON_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }
+
+/** The copies a build may put beside a file, the smaller first. */
+const ENCODINGS = [
+  { name: 'br', suffix: '.br' },
+  { name: 'gzip', suffix: '.gz' },
+] as const
+
+/** Whether an Accept-Encoding header takes `encoding`, by name or as any. */
+function accepts(header: string, encoding: string): boolean {
+  let any = false
+  for (const part of header.toLowerCase().split(',')) {
+    const [name, ...params] = part.split(';').map((text) => text.trim())
+    if (name !== encoding && name !== '*') continue
+    const taken = !params.some((param) => /^q=0(?:\.0*)?$/.test(param))
+    if (name === encoding) return taken
+    any = taken
+  }
+  return any
+}
+
+/** Whether an If-None-Match header names `etag`. */
+function matches(header: string | undefined, etag: string): boolean {
+  return (header ?? '').split(',').some((tag) => tag.trim() === etag)
+}
 
 /** The file a request names inside `root`, or null when it is none or lies outside it. */
 async function fileIn(root: string, name: string): Promise<string | null> {
@@ -129,15 +154,35 @@ export class WebClient {
     file: string,
     headers: Record<string, string>,
   ): Promise<void> {
-    const { size } = await stat(file)
+    const original = await stat(file)
+    const type = TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream'
+    const etag = `W/"${original.size.toString(36)}-${Math.floor(original.mtimeMs).toString(36)}"`
+    const shared = { ...COMMON_HEADERS, ...headers, etag, vary: 'accept-encoding' }
+    if (matches(request.headers['if-none-match'], etag)) {
+      response.writeHead(304, shared).end()
+      return
+    }
+    let shown = file
+    let size = original.size
+    let encoding: string | null = null
+    const accepted = String(request.headers['accept-encoding'] ?? '')
+    for (const { name, suffix } of ENCODINGS) {
+      if (!accepts(accepted, name)) continue
+      const copy = await stat(`${file}${suffix}`).catch(() => null)
+      if (!copy?.isFile()) continue
+      shown = `${file}${suffix}`
+      size = copy.size
+      encoding = name
+      break
+    }
     response.writeHead(200, {
-      ...COMMON_HEADERS,
-      ...headers,
-      'content-type': TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
+      ...shared,
+      'content-type': type,
       'content-length': size,
+      ...(encoding ? { 'content-encoding': encoding } : {}),
     })
     if (request.method === 'HEAD') return void response.end()
-    const stream = createReadStream(file)
+    const stream = createReadStream(shown)
     stream.on('error', () => response.destroy())
     response.on('close', () => stream.destroy())
     stream.pipe(response)
