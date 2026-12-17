@@ -102,6 +102,12 @@ export function deferChunks(code: string): string {
       }
       edits.push({ start: child.end, end: child.end, text: '()' })
     })
+    // Without parentheses `new lazy().Class()` makes one of the loader and calls the class.
+    const callee = node.callee
+    if (node.type === 'NewExpression' && isNode(callee) && usesLazy(callee)) {
+      edits.push({ start: callee.start, end: callee.start, text: '(' })
+      edits.push({ start: callee.end, end: callee.end, text: ')' })
+    }
   }
   walk(program)
   edits.sort((a, b) => a.start - b.start)
