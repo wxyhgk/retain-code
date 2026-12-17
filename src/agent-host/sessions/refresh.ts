@@ -1,10 +1,7 @@
 // Settings changed elsewhere that running sessions have to take over.
 
-import { isFullAccessMode } from '@shared/agents'
-import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
-import { isValueOf } from '../agent-options'
+import { harnessOf, type AgentId } from '@shared/thread'
 import { HostError } from '../errors'
-import { defaultMode, isRanked } from '../started-mode'
 import type { SessionManagerDeps } from './deps'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
@@ -118,33 +115,6 @@ export class SessionRefresh {
       throw new HostError('busy', 'The session is busy; use the servers once its turn ends')
     }
     this.core.update(live, { mcpChanged: [] })
-    this.parts.release.release(live, 'library servers used now')
-    await this.parts.release.releasing.get(live.id)
-  }
-
-  /**
-   * Preserves the agent's non-full-access default mode value when caching options observed from a
-   * session launched directly with `fullAccess: true`, so Full access never leaks into cached
-   * defaults for later sessions.
-   */
-  defaultConfigForCache(
-    agentId: AgentId,
-    own: readonly ConfigOption[],
-    cached: readonly ConfigOption[],
-  ): ConfigOption[] {
-    const harness = harnessOf(agentId)
-    const fallback = isRanked(harness) ? defaultMode(harness) : null
-    return own.map((option) => {
-      if (option.category !== 'mode' || typeof option.value !== 'string') return option
-      if (!isFullAccessMode(option.value)) return option
-      const prev = cached.find((c) => c.id === option.id)?.value
-      if (typeof prev === 'string' && !isFullAccessMode(prev) && isValueOf(option, prev)) {
-        return { ...option, value: prev }
-      }
-      if (fallback !== null && isValueOf(option, fallback)) {
-        return { ...option, value: fallback }
-      }
-      return option
-    })
+    await this.parts.release.startRelease(live, 'library servers used now')
   }
 }

@@ -770,17 +770,6 @@ export class SessionStartOptions {
     return resolved ? { [resolved.optionId]: resolved.value } : {}
   }
 
-  /** Whether a manual `setConfigOption` on `live` should persist to `AgentOptionsStore.remembered`. */
-  shouldRememberOption(live: Live, option: ConfigOption): boolean {
-    if (option.category !== 'mode') return true
-    return (
-      live.routineScope === null &&
-      live.routineMode === null &&
-      live.record.origin !== 'task' &&
-      live.record.origin !== 'bot_work'
-    )
-  }
-
   allowsAgentFullAccess(agentId: AgentId): boolean {
     if (typeof this.deps.agents.offersFullAccess === 'function') {
       return this.deps.agents.offersFullAccess(agentId)
@@ -1078,5 +1067,31 @@ export class SessionStartOptions {
       options[option.id] = option.value
     }
     return options
+  }
+
+  /**
+   * Preserves the agent's non-full-access default mode value when caching options observed from a
+   * session launched directly with `fullAccess: true`, so Full access never leaks into cached
+   * defaults for later sessions.
+   */
+  defaultConfigForCache(
+    agentId: AgentId,
+    own: readonly ConfigOption[],
+    cached: readonly ConfigOption[],
+  ): ConfigOption[] {
+    const harness = harnessOf(agentId)
+    const fallback = isRanked(harness) ? defaultMode(harness) : null
+    return own.map((option) => {
+      if (option.category !== 'mode' || typeof option.value !== 'string') return option
+      if (!isFullAccessMode(option.value)) return option
+      const prev = cached.find((c) => c.id === option.id)?.value
+      if (typeof prev === 'string' && !isFullAccessMode(prev) && isValueOf(option, prev)) {
+        return { ...option, value: prev }
+      }
+      if (fallback !== null && isValueOf(option, fallback)) {
+        return { ...option, value: fallback }
+      }
+      return option
+    })
   }
 }

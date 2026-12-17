@@ -40,12 +40,17 @@ import {
 import type { StoredOrigin } from '../threads/origins'
 import { isTakeoverCarry, RECOVERED_CARRY_ID } from './carry'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
+import type { Failure, Live } from './live'
 import { resentOnResume } from './option-values'
 import { idNumber, workDir } from './records'
 import { isEmptyStoredThread, storedContext, storedMetrics, storedSide } from './thread-entries'
 import { isIgnoredCodexTitle } from './titles'
-import { isPiResumeStartExit, unknownSession } from './turn-errors'
+import {
+  isCredentialExpiredError,
+  isPiResumeStartExit,
+  normalizeAgyTransientAuthError,
+  unknownSession,
+} from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 
@@ -96,7 +101,7 @@ export class SessionConnection {
   constructor(
     private readonly deps: Pick<
       SessionManagerDeps,
-      'agentProviders' | 'agents' | 'diagnostics' | 'mcp' | 'options' | 'platform'
+      'agentProviders' | 'agents' | 'diagnostics' | 'events' | 'mcp' | 'options' | 'platform'
     >,
     private readonly core: SessionCore,
     private readonly parts: Pick<
@@ -104,7 +109,6 @@ export class SessionConnection {
       | 'attach'
       | 'botAccess'
       | 'checkpoints'
-      | 'create'
       | 'effects'
       | 'failures'
       | 'modelFallback'
@@ -255,7 +259,7 @@ export class SessionConnection {
       .catch((error: unknown) => {
         // reconnect() normally moves the session to failed or auth_required; guard any unhandled throw.
         if (live.thread.session.status === 'starting' && this.core.live.get(live.id) === live) {
-          this.parts.create.failStart(live, error, { action: 'load' })
+          this.failStart(live, error, { action: 'load' })
         }
       })
       .finally(() => {
@@ -344,7 +348,7 @@ export class SessionConnection {
       )
       runtime = await this.deps.agents.ensureReady(live.record.agentId)
     } catch (error) {
-      throw this.parts.create.failStart(live, error, { action: 'load' })
+      throw this.failStart(live, error, { action: 'load' })
     }
     const caps = runtime.init.capabilities
     const { connection } = runtime
@@ -353,11 +357,11 @@ export class SessionConnection {
     try {
       projectPath = await this.parts.worktrees.cwdOf(live)
     } catch (error) {
-      throw this.parts.create.failStart(live, error, { action: 'load' })
+      throw this.failStart(live, error, { action: 'load' })
     }
     const useLoad = caps.loadSession
     if (!useLoad && !caps.resumeSession) {
-      throw this.parts.create.failStart(
+      throw this.failStart(
         live,
         new HostError(
           'agent_unavailable',
@@ -374,7 +378,7 @@ export class SessionConnection {
           live.record.configDir ?? null,
         )
       } catch (error) {
-        throw this.parts.create.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
+        throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
       }
     }
     const resumeMode =
@@ -400,9 +404,9 @@ export class SessionConnection {
         acpSessionId === '' ? { freshPrefix: true } : undefined,
       )
     } catch (error) {
-      throw this.parts.create.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
+      throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
     }
-    const afterCleanIdleRelease = this.parts.release.cleanIdleReleased.delete(live.id)
+    const afterCleanIdleRelease = this.parts.release.takeCleanIdleRelease(live.id)
     const attach: SessionOptions = {
       ...attachBase,
       ...(resumeFullAccess ? { fullAccess: true } : {}),
@@ -444,7 +448,7 @@ export class SessionConnection {
         renewed = true
       } catch (renewError) {
         attach.providerLaunch?.bridgeLease?.release()
-        throw this.parts.create.failStart(live, renewError, { action: 'create' })
+        throw this.failStart(live, renewError, { action: 'create' })
       }
     } else {
       this.parts.attach.attach(live, connection)
@@ -582,13 +586,13 @@ export class SessionConnection {
                 } catch (retryError) {
                   prepared.launch.bridgeLease?.release()
                   detachFailedLoad()
-                  throw this.parts.create.failStart(live, retryError, {
+                  throw this.failStart(live, retryError, {
                     action: useLoad ? 'load' : 'resume',
                   })
                 }
               } else {
                 detachFailedLoad()
-                throw this.parts.create.failStart(live, error, {
+                throw this.failStart(live, error, {
                   action: useLoad ? 'load' : 'resume',
                 })
               }
@@ -621,13 +625,13 @@ export class SessionConnection {
                 resumed = !takeover
               } catch (retryError) {
                 detachFailedLoad()
-                throw this.parts.create.failStart(live, retryError, {
+                throw this.failStart(live, retryError, {
                   action: useLoad ? 'load' : 'resume',
                 })
               }
             } else {
               detachFailedLoad()
-              throw this.parts.create.failStart(live, error, {
+              throw this.failStart(live, error, {
                 action: useLoad ? 'load' : 'resume',
               })
             }
@@ -727,7 +731,7 @@ export class SessionConnection {
             } catch (renewError) {
               freshAttach?.providerLaunch?.bridgeLease?.release()
               detachFailedLoad()
-              throw this.parts.create.failStart(live, renewError, { action: 'create' })
+              throw this.failStart(live, renewError, { action: 'create' })
             }
           }
         } else {
@@ -762,13 +766,13 @@ export class SessionConnection {
                 !(renewError instanceof AgentRequestError && renewError.kind === 'auth_required')
                   ? checked
                   : renewError
-              throw this.parts.create.failStart(live, surface, {
+              throw this.failStart(live, surface, {
                 action: piResumeExited ? (useLoad ? 'load' : 'resume') : 'create',
               })
             }
           } else {
             detachFailedLoad()
-            throw this.parts.create.failStart(live, checked, {
+            throw this.failStart(live, checked, {
               action: useLoad ? 'load' : 'resume',
             })
           }
@@ -806,13 +810,9 @@ export class SessionConnection {
       )
       if (gone()) return
       if (connection.isClosed) {
-        throw this.parts.create.failStart(
-          live,
-          new AgentRequestError('closed', 'The agent connection closed'),
-          {
-            action: useLoad ? 'load' : 'resume',
-          },
-        )
+        throw this.failStart(live, new AgentRequestError('closed', 'The agent connection closed'), {
+          action: useLoad ? 'load' : 'resume',
+        })
       }
       config = restored.config
       wanted = restored.wanted
@@ -1181,7 +1181,7 @@ export class SessionConnection {
     let modelFallback: SessionSetup['modelFallback']
     let version: string | undefined
     let resumed = false
-    const afterCleanIdleRelease = this.parts.release.cleanIdleReleased.delete(live.id)
+    const afterCleanIdleRelease = this.parts.release.takeCleanIdleRelease(live.id)
     if (record.acpSessionId === '') {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.parts.attach.attachOptions(live.id, record, runtime, {
@@ -2020,10 +2020,35 @@ export class SessionConnection {
 
   /** Lets the session's agent go and attaches it again, which then lists what it offers now. */
   async attachAgain(live: Live, why = 'models listed again'): Promise<Live> {
-    this.parts.release.release(live, why)
-    await this.parts.release.releasing.get(live.id)
+    await this.parts.release.startRelease(live, why)
     const again = await this.parts.release.revive(live.id)
     await this.attachClosed(again)
     return again
+  }
+
+  /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
+  failStart(live: Live, error: unknown, failure: Failure): HostError {
+    const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
+    const codexProvider =
+      harnessOf(live.record.agentId) === 'codex' &&
+      (failure.codexProvider === true ||
+        parseCodexResumeProviderError(error) !== null ||
+        parseCodexResumeProviderError(mapped.message) !== null)
+    live.failure = codexProvider ? { ...failure, codexProvider: true } : failure
+    // 单会话使用第三方模型服务商鉴权失败时，绝不调用 agents.authRequired 锁死整个智能体。
+    if (mapped.code === 'auth_required' && !live.record.provider) {
+      this.deps.agents.authRequired(
+        live.record.agentId,
+        isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
+      )
+      this.core.update(live, { status: 'auth_required', error: null })
+    } else {
+      this.core.update(live, { status: 'failed', error: { message: mapped.message } })
+      // A session still being created is in front of the user, and create rejects instead.
+      if (live.saved)
+        this.deps.events.attention(live.id, 'error', this.core.titleOf(live), mapped.message)
+    }
+    this.core.touch(live.id)
+    return mapped
   }
 }

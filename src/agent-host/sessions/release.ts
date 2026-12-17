@@ -44,15 +44,15 @@ function explicitCacheExpiresAt(live: Live): number | null {
 
 export class SessionRelease {
   /** Sessions being brought back from their stored threads, by id. */
-  readonly reviving = new Map<string, Promise<Live>>()
+  private readonly reviving = new Map<string, Promise<Live>>()
   /** Idle sessions being let go, by id. */
-  readonly releasing = new Map<string, Promise<void>>()
+  private readonly releasing = new Map<string, Promise<void>>()
   /** A look at the idle limit is due once the current work is done. */
   private limitCheck = false
   /** Sessions let go for idleness since this host started, whose resume the cache guard checks. */
-  readonly idleReleased = new Set<string>()
+  private readonly idleReleased = new Set<string>()
   /** Sessions cleanly released while idle (`holdReason === null`), consumed on next attach/resume. */
-  readonly cleanIdleReleased = new Set<string>()
+  private readonly cleanIdleReleased = new Set<string>()
 
   constructor(
     private readonly deps: Pick<
@@ -100,10 +100,10 @@ export class SessionRelease {
     if (live.opening || live.attaching) return 'attach'
     if (live.detaching) return 'detach'
     if (live.deliveringInterSession || live.interSessionTimer !== null) return 'inter-session'
-    if (live.rewinding || this.parts.rewind.historyEdits.has(live.id)) return 'rewind'
+    if (live.rewinding || this.parts.rewind.isEditingHistory(live.id)) return 'rewind'
     if (live.handoff) return 'handoff'
-    if (live.switchingBranch || this.parts.rewind.branchSwitches.has(live.id)) return 'branch'
-    if (this.parts.rewind.turnUndos.has(live.id)) return 'turn undo'
+    if (live.switchingBranch || this.parts.rewind.isSwitchingBranch(live.id)) return 'branch'
+    if (this.parts.rewind.isUndoingTurn(live.id)) return 'turn undo'
     if (live.background || live.thread.session.waitingBackground === true) return 'background'
     if (live.scheduled > 0) return 'scheduled'
     // Non-blocking decision cards survive idle release; only blocking or other waits hold the agent.
@@ -481,12 +481,63 @@ export class SessionRelease {
     this.releasing.set(live.id, run)
   }
 
+  /** Lets the session's agent go, as `release` does, and gives the run to wait for. */
+  startRelease(live: Live, why: string): Promise<void> | undefined {
+    this.release(live, why)
+    return this.releasing.get(live.id)
+  }
+
+  isReleasing(sessionId: string): boolean {
+    return this.releasing.has(sessionId)
+  }
+
+  /** The session's release in progress, if any. */
+  releaseRun(sessionId: string): Promise<void> | undefined {
+    return this.releasing.get(sessionId)
+  }
+
+  isReviving(sessionId: string): boolean {
+    return this.reviving.has(sessionId)
+  }
+
+  /** The session's revive in progress, if any. */
+  reviveRun(sessionId: string): Promise<Live> | undefined {
+    return this.reviving.get(sessionId)
+  }
+
+  /** Every revive and release in progress. */
+  pendingRuns(): Promise<unknown>[] {
+    return [...this.reviving.values(), ...this.releasing.values()]
+  }
+
+  /** Whether `live` is being let go, closed or removed, or is no longer its session's live one. */
+  isLeaving(live: Live): boolean {
+    return (
+      live.closing ||
+      live.removing ||
+      this.releasing.has(live.id) ||
+      this.parts.removal.isClosing(live.id) ||
+      this.core.live.get(live.id) !== live
+    )
+  }
+
+  /** Whether the session was let go while idle and nothing held it; asked once, by its attach. */
+  takeCleanIdleRelease(sessionId: string): boolean {
+    return this.cleanIdleReleased.delete(sessionId)
+  }
+
+  /** Drops what is kept of a session that left the index. */
+  forget(sessionId: string): void {
+    this.idleReleased.delete(sessionId)
+    this.cleanIdleReleased.delete(sessionId)
+  }
+
   /** The live session, brought back from its stored thread when it is not live. */
   async revive(sessionId: string): Promise<Live> {
     // A session being let go or closed comes back once teardown finishes.
-    while (this.releasing.has(sessionId) || this.parts.removal.closing.has(sessionId)) {
+    while (this.releasing.has(sessionId) || this.parts.removal.isClosing(sessionId)) {
       await this.releasing.get(sessionId)
-      await this.parts.removal.closing.get(sessionId)
+      await this.parts.removal.closeRun(sessionId)
     }
     const live = this.core.live.get(sessionId)
     if (live) return live

@@ -32,9 +32,8 @@ import { randomUUID } from 'node:crypto'
 import { pathKey, samePath } from '../../node/paths'
 import { agyModelOptionOf, hasEmptyAgyModelTable, isAgyModelOptionId } from '../acp/agy-model'
 import { isValueOf, resolveStartOption } from '../agent-options'
-import { agentError, type AgentRuntime } from '../agents'
+import type { AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import { parseCodexResumeProviderError } from '../codex/connection'
 import type { CommandNeeds } from '../commands/format'
 import { lostValues, lostValuesMessage, lostValuesNotice } from '../config-notice'
 import type { SessionOptions } from '../connection'
@@ -54,16 +53,11 @@ import type { SessionRecord, WorktreeRecord } from '../storage'
 import type { StepSendDelivery, StepSendOptions, TaskStepStart } from '../workflow/engine'
 import type { WorktreeManager } from '../worktrees/manager'
 import type { SessionManagerDeps } from './deps'
-import type { Failure, KettuQueuedMeta, Live } from './live'
+import type { KettuQueuedMeta, Live } from './live'
 import { chosenConfig, joinNeeds, sessionRole } from './option-values'
 import { canSend, cloneWorktreeRecord } from './records'
 import { attachmentIds } from './thread-entries'
-import {
-  busyError,
-  isCredentialExpiredError,
-  normalizeAgyTransientAuthError,
-  removedWhileStarting,
-} from './turn-errors'
+import { busyError, removedWhileStarting } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 
@@ -88,7 +82,6 @@ export class SessionCreate {
       | 'options'
       | 'platform'
       | 'portOpen'
-      | 'prepared'
       | 'projects'
       | 'routine'
       | 'scratch'
@@ -101,7 +94,6 @@ export class SessionCreate {
       | 'attach'
       | 'botCopies'
       | 'checkpoints'
-      | 'config'
       | 'connection'
       | 'failures'
       | 'permissions'
@@ -111,7 +103,6 @@ export class SessionCreate {
       | 'prompts'
       | 'providers'
       | 'queue'
-      | 'refresh'
       | 'release'
       | 'removal'
       | 'startOptions'
@@ -119,8 +110,6 @@ export class SessionCreate {
       | 'summaries'
       | 'switching'
       | 'titles'
-      | 'turns'
-      | 'viewers'
       | 'waits'
       | 'worktrees'
     >,
@@ -206,7 +195,7 @@ export class SessionCreate {
     const preparedCandidate =
       !commandTools && !role ? this.parts.prepared.preparedCandidateForCreate(params, portId) : null
     if (preparedCandidate) {
-      const adopted = await this.adopt({
+      const adopted = await this.parts.prepared.adopt({
         agentId: params.agentId,
         preparedId: preparedCandidate.preparedId,
         parentId: params.parentId,
@@ -635,12 +624,11 @@ export class SessionCreate {
           (error.data as { reason?: unknown } | undefined)?.reason === REMOVED_WHILE_STARTING
         // The window that sent the message has gone, so the host keeps it for the next one.
         if (prompt && portId !== undefined && !removed && !this.deps.portOpen(portId)) {
-          this.parts.prepared.returned.push({
+          this.parts.prepared.keepReturned({
             sessionId: null,
             content: prompt,
             at: this.core.now(),
           })
-          this.parts.prepared.saveReturned()
           const ids = attachmentIds(prompt)
           if (ids.length > 0) this.deps.attachments?.held(ids)
           this.deps.events.returned(null)
@@ -1034,209 +1022,6 @@ export class SessionCreate {
   }
 
   /**
-   * The first send's session: the window's prepared one, with the values it was set to, or the
-   * one opening in its place when the agent's settings changed. Null when none is ready to use,
-   * so the caller creates the session afresh.
-   */
-  /** `prompt` is already hydrated. */
-  private async adopt(params: {
-    agentId: AgentId
-    preparedId: string
-    parentId?: string
-    prompt: UserContent[] | undefined
-    device?: FromDevice
-    language?: string
-    /** The prompt is the user's own message, not another session's or a plugin's. */
-    user: boolean
-    options?: Record<string, string | boolean>
-  }): Promise<SessionSummary | null> {
-    const asked = this.core.live.get(params.preparedId)
-    if (!asked?.prepared || asked.record.agentId !== params.agentId) return null
-    if (asked.record.parentId !== (params.parentId ?? null)) return null
-    const { portId, key } = asked.prepared
-    const slot = this.parts.prepared.preparedSlots.get(portId)
-    const live = slot?.stale && slot.next?.prepared?.key === key ? slot.next : asked
-    if (!live.prepared || live.prepared.adopting) return null
-    let finishAdopting!: () => void
-    const adopting = new Promise<void>((resolve) => {
-      finishAdopting = resolve
-    })
-    const preparedRef = live.prepared
-    preparedRef.adopting = adopting
-    let settled = false
-    const releaseAdopting = () => {
-      if (settled) return
-      settled = true
-      if (preparedRef.adopting === adopting) preparedRef.adopting = null
-      finishAdopting()
-    }
-    try {
-      try {
-        await preparedRef.opening
-      } catch {
-        return null
-      }
-      await this.parts.config.configQueues.get(live.id)
-      if (!live.prepared || this.core.live.get(live.id) !== live || !live.connection) return null
-      if (live.thread.session.status !== 'ready') return null
-      const requestedOptions = params.options ?? {}
-      if (
-        Object.keys(requestedOptions).length > 0 &&
-        this.parts.startOptions.startsInFullAccess(live, requestedOptions) !==
-          live.prepared.fullAccess
-      ) {
-        return null
-      }
-      if (live.record.parentId !== null) {
-        const parent =
-          this.core.live.get(live.record.parentId)?.record ??
-          this.core.records.get(live.record.parentId)
-        if (!parent) return null
-        const expected = parent.worktree?.path ?? null
-        const actual = live.record.worktree?.path ?? null
-        if (
-          (expected === null) !== (actual === null) ||
-          (expected !== null && actual !== null && !samePath(expected, actual, this.deps.platform))
-        ) {
-          return null
-        }
-        if (live.record.worktree?.removed !== undefined) return null
-      }
-      const prepared = live.prepared
-      live.prepared = null
-      prepared.unwatch?.()
-      if (slot) {
-        for (const other of [slot.current, slot.next]) {
-          if (other && other !== live) void this.parts.prepared.dropPrepared(other)
-        }
-        this.parts.prepared.preparedSlots.delete(portId)
-      }
-      this.deps.prepared?.remove(live.record.agentId, live.record.acpSessionId)
-      releaseAdopting()
-    } finally {
-      releaseAdopting()
-    }
-    const requestedOptions = params.options ?? {}
-    const ownConfig = live.thread.session.config
-    const changedOptions: Record<string, string | boolean> = {}
-    for (const [id, value] of Object.entries(requestedOptions)) {
-      const resolved = resolveStartOption(ownConfig, id, value)
-      if (!resolved || resolved.option.value !== resolved.value) {
-        changedOptions[id] = value
-      }
-    }
-    const cachedConfig =
-      Object.keys(changedOptions).length > 0
-        ? (this.deps.options?.get(live.record.agentId)?.config ?? [])
-        : []
-    if (Object.keys(changedOptions).length > 0) {
-      await this.parts.startOptions.applyStartOptions(live, live.connection, changedOptions, {
-        stop: () => live.closing || !live.connection || live.connection.isClosed,
-      })
-      if (live.closing || this.core.live.get(live.id) !== live) throw removedWhileStarting()
-    }
-    const { projectPath } = live.record
-    if (!this.parts.worktrees.isScratchRecord(live.record))
-      await this.deps.projects.add(projectPath)
-    const projectOwner =
-      live.record.parentId !== null && this.core.has(live.record.parentId)
-        ? (this.core.recordOf(live.record.parentId).projectOwner ??
-          this.parts.projects.projectOwnerOf(projectPath))
-        : this.parts.projects.projectOwnerOf(projectPath)
-    if (projectOwner) live.record.projectOwner = projectOwner
-    else delete live.record.projectOwner
-    const now = this.core.now()
-    Object.assign(live.record, { createdAt: now, updatedAt: now, lastViewedAt: now })
-    live.used = true
-    live.hiddenSince = this.parts.viewers.inFront(live.id) ? null : now
-    const { prompt } = params
-    this.parts.titles.setLanguage(live, params.language)
-    const entryId = prompt
-      ? this.parts.prompts.addPrompt(
-          live,
-          prompt,
-          now,
-          undefined,
-          params.device,
-          undefined,
-          undefined,
-          params.language,
-        )
-      : null
-    if (live.connection?.isClosed) {
-      this.core.update(live, { status: 'closed' })
-    }
-    this.core.save(live)
-    this.core.touch(live.id)
-    if (prompt && entryId) {
-      if (this.parts.worktrees.waitsForWorktreeSetup(live)) {
-        live.heldFirst = {
-          content: prompt,
-          entryId,
-          ...(params.device ? { device: params.device } : {}),
-          ...(params.user ? { user: true as const } : {}),
-          portId,
-        }
-        this.parts.release.refreshRelease(live)
-      } else if (this.parts.worktrees.waitsForWorktree(live)) {
-        // 工作树初始化已失败，不再滞留 heldFirst，允许空闲回收正常生效。
-        this.parts.release.refreshRelease(live)
-      } else if (Object.keys(changedOptions).length > 0 && !live.connection?.isClosed) {
-        const finalConfig = live.thread.session.config
-        const wanted = Object.entries(changedOptions).flatMap(([id, value]): ConfigOption[] => {
-          const resolved = resolveStartOption(finalConfig, id, value)
-          if (resolved) return [{ ...resolved.option, value: resolved.value }]
-          const fallback =
-            ownConfig.find(
-              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-            ) ??
-            cachedConfig.find(
-              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-            )
-          return fallback ? [{ ...fallback, value }] : []
-        })
-        const notice = lostValuesNotice(lostValues(wanted, finalConfig), {
-          subject: 'start',
-          held: true,
-        })
-        if (!notice) {
-          this.parts.prompts.markFirstTurn(live, params.user)
-          this.parts.turns.startTurn(live, prompt, now, entryId, portId)
-        } else {
-          this.core.emit(live, [
-            {
-              op: 'entry.add',
-              entry: {
-                kind: 'notice',
-                id: this.core.nextId(live),
-                ...notice,
-                after: agentEntryBefore(live.thread),
-              },
-            },
-          ])
-          this.core.update(live, {
-            queue: [
-              {
-                id: randomUUID(),
-                content: prompt,
-                at: now,
-                ...(params.device ? { device: params.device } : {}),
-              },
-              ...live.thread.session.queue,
-            ],
-            queuePaused: true,
-          })
-          this.core.persist(live)
-        }
-      } else {
-        this.parts.prompts.markFirstTurn(live, params.user)
-        this.parts.turns.startTurn(live, prompt, now, entryId, portId)
-      }
-    }
-    return this.parts.summaries.summary(live.id)
-  }
-
-  /**
    * `session/new`, then the start values that differ from the new session's own; on
    * `auth_required` the session waits in that state and stays live. It enters the index once
    * `session/new` answers, so one closed while its values are set stays listed, closed. One
@@ -1264,7 +1049,7 @@ export class SessionCreate {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
       if (aborted()) throw routineStartCancelled()
-      throw this.failStart(live, error, { action: 'create' })
+      throw this.parts.connection.failStart(live, error, { action: 'create' })
     }
     if (gone()) throw removedWhileStarting()
     if (aborted()) throw routineStartCancelled()
@@ -1296,7 +1081,7 @@ export class SessionCreate {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
       if (aborted()) throw routineStartCancelled()
-      const failed = this.failStart(live, error, { action: 'create' })
+      const failed = this.parts.connection.failStart(live, error, { action: 'create' })
       // The first message waits for the sign-in, which retries the start and then sends it.
       if (failed.code === 'auth_required' && live.first) this.signInNotice(live, failed)
       throw failed
@@ -1351,7 +1136,7 @@ export class SessionCreate {
       } catch (error) {
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
-        const failed = this.failStart(live, error, { action: 'create' })
+        const failed = this.parts.connection.failStart(live, error, { action: 'create' })
         if (failed.code === 'auth_required' && live.first) this.signInNotice(live, failed)
         throw failed
       }
@@ -1415,7 +1200,7 @@ export class SessionCreate {
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
     const cacheConfig = attach.fullAccess
-      ? this.parts.refresh.defaultConfigForCache(agentId, own, cached)
+      ? this.parts.startOptions.defaultConfigForCache(agentId, own, cached)
       : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
     const replaced = poisonedAgyNew
@@ -1758,31 +1543,5 @@ export class SessionCreate {
         log((error as Error).message)
       })
     }
-  }
-
-  /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
-  failStart(live: Live, error: unknown, failure: Failure): HostError {
-    const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
-    const codexProvider =
-      harnessOf(live.record.agentId) === 'codex' &&
-      (failure.codexProvider === true ||
-        parseCodexResumeProviderError(error) !== null ||
-        parseCodexResumeProviderError(mapped.message) !== null)
-    live.failure = codexProvider ? { ...failure, codexProvider: true } : failure
-    // 单会话使用第三方模型服务商鉴权失败时，绝不调用 agents.authRequired 锁死整个智能体。
-    if (mapped.code === 'auth_required' && !live.record.provider) {
-      this.deps.agents.authRequired(
-        live.record.agentId,
-        isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
-      )
-      this.core.update(live, { status: 'auth_required', error: null })
-    } else {
-      this.core.update(live, { status: 'failed', error: { message: mapped.message } })
-      // A session still being created is in front of the user, and create rejects instead.
-      if (live.saved)
-        this.deps.events.attention(live.id, 'error', this.core.titleOf(live), mapped.message)
-    }
-    this.core.touch(live.id)
-    return mapped
   }
 }

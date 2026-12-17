@@ -30,7 +30,7 @@ import type { SessionParts } from './parts'
 
 export class SessionConfig {
   /** Per-session serialization tail for config mutations so state and remembered values stay ordered. */
-  readonly configQueues = new Map<string, Promise<void>>()
+  private readonly configQueues = new Map<string, Promise<void>>()
 
   constructor(
     private readonly deps: Pick<
@@ -73,6 +73,16 @@ export class SessionConfig {
       if (this.configQueues.get(sessionId) === tail) this.configQueues.delete(sessionId)
     })
     return result
+  }
+
+  /** The last of the session's queued config changes, which settles once all are through. */
+  configRun(sessionId: string): Promise<void> | undefined {
+    return this.configQueues.get(sessionId)
+  }
+
+  /** Drops the queue of a session that left the index. */
+  forget(sessionId: string): void {
+    this.configQueues.delete(sessionId)
   }
 
   async setConfigOption(
@@ -241,7 +251,7 @@ export class SessionConfig {
         }
         if (live.saved) this.core.persist(live)
         this.core.touch(live.id)
-        if (opts.remember && this.parts.startOptions.shouldRememberOption(live, option)) {
+        if (opts.remember && this.shouldRememberOption(live, option)) {
           this.deps.options?.chose(live.record.agentId, option, value, next)
         }
         return
@@ -281,7 +291,7 @@ export class SessionConfig {
         }
         if (live.saved) await this.parts.checkpoints.flushed(live)
         this.core.touch(live.id)
-        if (opts.remember && this.parts.startOptions.shouldRememberOption(live, option)) {
+        if (opts.remember && this.shouldRememberOption(live, option)) {
           this.deps.options?.chose(live.record.agentId, option, value, next)
         }
         return
@@ -363,7 +373,7 @@ export class SessionConfig {
           )
           this.core.update(live, { config: this.parts.switching.withPendingModel(live, next) })
           if (live.saved) this.core.persist(live)
-          if (opts.remember && this.parts.startOptions.shouldRememberOption(live, option)) {
+          if (opts.remember && this.shouldRememberOption(live, option)) {
             this.deps.options?.chose(live.record.agentId, option, value, next)
           }
         } else {
@@ -462,7 +472,7 @@ export class SessionConfig {
             appliedOption.category === 'model' && typeof appliedOption.value === 'string'
               ? appliedOption.value
               : effectiveValue
-          if (opts.remember && this.parts.startOptions.shouldRememberOption(live, appliedOption)) {
+          if (opts.remember && this.shouldRememberOption(live, appliedOption)) {
             this.deps.options?.chose(live.record.agentId, appliedOption, rememberedValue, next)
           }
         }
@@ -524,6 +534,17 @@ export class SessionConfig {
         throw agentError(error)
       }
     })
+  }
+
+  /** Whether a manual `setConfigOption` on `live` should persist to `AgentOptionsStore.remembered`. */
+  shouldRememberOption(live: Live, option: ConfigOption): boolean {
+    if (option.category !== 'mode') return true
+    return (
+      live.routineScope === null &&
+      live.routineMode === null &&
+      live.record.origin !== 'task' &&
+      live.record.origin !== 'bot_work'
+    )
   }
 
   /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */

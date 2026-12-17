@@ -94,7 +94,6 @@ export class SessionPrompts {
       | 'limits'
       | 'queue'
       | 'release'
-      | 'removal'
       | 'reports'
       | 'subagents'
       | 'switching'
@@ -153,13 +152,7 @@ export class SessionPrompts {
         heldLive = live
         heldLive.promptSubmitHolds += 1
       }
-      if (
-        live.closing ||
-        live.removing ||
-        this.parts.release.releasing.has(sessionId) ||
-        this.parts.removal.closing.has(sessionId) ||
-        this.core.live.get(sessionId) !== live
-      ) {
+      if (this.parts.release.isLeaving(live)) {
         releaseSubmitHold()
         live = await this.parts.release.revive(sessionId)
         heldLive = live

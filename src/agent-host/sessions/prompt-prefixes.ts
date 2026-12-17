@@ -31,6 +31,21 @@ export class SessionPromptPrefixes {
       })
   }
 
+  /** Waits until the store has written what it was given. */
+  flush(): Promise<void> {
+    return this.promptPrefixes.flush()
+  }
+
+  /** Whether a sweep is due, which a flush runs at once instead of waiting for its timer. */
+  isSweepPending(): boolean {
+    return this.promptPrefixSweepPending
+  }
+
+  shutdown(): void {
+    if (this.promptPrefixSweepTimer) clearTimeout(this.promptPrefixSweepTimer)
+    this.promptPrefixSweepTimer = null
+  }
+
   private referencedPromptPrefixHashes(): Set<string> {
     const hashes = new Set<string>()
     for (const record of this.core.records.values()) {

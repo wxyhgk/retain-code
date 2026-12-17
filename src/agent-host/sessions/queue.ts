@@ -91,7 +91,6 @@ export class SessionQueue {
       | 'prompts'
       | 'recovery'
       | 'release'
-      | 'removal'
       | 'reports'
       | 'subagents'
       | 'suggestions'
@@ -159,13 +158,7 @@ export class SessionQueue {
       if (live.applyingPendingSwitch) {
         await live.applyingPendingSwitch.catch(() => {})
       }
-      if (
-        live.closing ||
-        live.removing ||
-        this.parts.release.releasing.has(sessionId) ||
-        this.parts.removal.closing.has(sessionId) ||
-        this.core.live.get(sessionId) !== live
-      ) {
+      if (this.parts.release.isLeaving(live)) {
         releaseSubmitHold()
         live = await this.parts.release.revive(sessionId)
         heldLive = live

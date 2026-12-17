@@ -25,7 +25,7 @@ function queuedAttachments(records: readonly SessionRecord[]): string[] {
 
 export class SessionRemoval {
   /** Sessions currently running `closeAll`, by id, so revives wait until teardown finishes. */
-  readonly closing = new Map<string, Promise<void>>()
+  private readonly closing = new Map<string, Promise<void>>()
   private emptyRemoval: Promise<void> | null = null
 
   constructor(
@@ -436,23 +436,32 @@ export class SessionRemoval {
     }
   }
 
+  isClosing(sessionId: string): boolean {
+    return this.closing.has(sessionId)
+  }
+
+  /** The session's close in progress, if any. */
+  closeRun(sessionId: string): Promise<void> | undefined {
+    return this.closing.get(sessionId)
+  }
+
   /** Waits for a revive, release, close, or exclusive history/branch/undo transition in progress. */
   async settled(sessionId: string): Promise<void> {
     while (
-      this.parts.release.reviving.has(sessionId) ||
-      this.parts.release.releasing.has(sessionId) ||
+      this.parts.release.isReviving(sessionId) ||
+      this.parts.release.isReleasing(sessionId) ||
       this.closing.has(sessionId) ||
-      this.parts.rewind.historyEdits.has(sessionId) ||
-      this.parts.rewind.turnUndos.has(sessionId) ||
-      this.parts.rewind.branchSwitches.has(sessionId) ||
+      this.parts.rewind.isEditingHistory(sessionId) ||
+      this.parts.rewind.isUndoingTurn(sessionId) ||
+      this.parts.rewind.isSwitchingBranch(sessionId) ||
       this.core.live.get(sessionId)?.rewinding != null
     ) {
-      await this.parts.release.reviving.get(sessionId)?.catch(() => {})
-      await this.parts.release.releasing.get(sessionId)
+      await this.parts.release.reviveRun(sessionId)?.catch(() => {})
+      await this.parts.release.releaseRun(sessionId)
       await this.closing.get(sessionId)
-      await this.parts.rewind.historyEdits.get(sessionId)
-      await this.parts.rewind.turnUndos.get(sessionId)
-      await this.parts.rewind.branchSwitches.get(sessionId)
+      await this.parts.rewind.historyEditRun(sessionId)
+      await this.parts.rewind.turnUndoRun(sessionId)
+      await this.parts.rewind.branchSwitchRun(sessionId)
       await this.core.live.get(sessionId)?.rewinding?.catch(() => {})
     }
   }
@@ -802,9 +811,8 @@ export class SessionRemoval {
     this.parts.summaries.forget(sessionId)
     this.parts.viewers.forget(sessionId)
     this.parts.attach.forget(sessionId)
-    this.parts.release.idleReleased.delete(sessionId)
-    this.parts.release.cleanIdleReleased.delete(sessionId)
-    this.parts.config.configQueues.delete(sessionId)
+    this.parts.release.forget(sessionId)
+    this.parts.config.forget(sessionId)
     this.parts.pullRequests.forget(sessionId)
     this.parts.titles.forget(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
@@ -823,10 +831,7 @@ export class SessionRemoval {
 
   /** Clears the index; the agents keep their transcripts. */
   async removeAll(): Promise<void> {
-    await Promise.allSettled([
-      ...this.parts.release.reviving.values(),
-      ...this.parts.release.releasing.values(),
-    ])
+    await Promise.allSettled(this.parts.release.pendingRuns())
     await Promise.all([...this.core.live.values()].map((l) => this.parts.prepared.dropPrepared(l)))
     const live = [...this.core.live.values()]
     await this.closeAll(
@@ -1000,8 +1005,8 @@ export class SessionRemoval {
       this.core.live.has(sessionId) ||
       this.parts.viewers.inFront(sessionId) ||
       this.parts.viewers.isWatched(sessionId) ||
-      this.parts.release.reviving.has(sessionId) ||
-      this.parts.release.releasing.has(sessionId)
+      this.parts.release.isReviving(sessionId) ||
+      this.parts.release.isReleasing(sessionId)
     )
   }
 

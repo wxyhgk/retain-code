@@ -218,7 +218,7 @@ export class SessionCore {
     this.parts.recovery.setPreviousRunning(
       this.deps.runningSessions ? await this.deps.runningSessions.load() : null,
     )
-    this.parts.prepared.returned = (await this.deps.returned.load()).messages
+    this.parts.prepared.restoreReturned((await this.deps.returned.load()).messages)
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
     // A limit that reset while Kettu was closed still carries its sessions on, once.

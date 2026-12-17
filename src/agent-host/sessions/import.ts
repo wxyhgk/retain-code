@@ -240,8 +240,7 @@ export class SessionImport {
           }
           // Release any live connection tied to the old folder so the next open/turn uses the new cwd.
           if (live) {
-            this.parts.release.release(live, 'reimported')
-            await this.parts.release.releasing.get(existing.id)
+            await this.parts.release.startRelease(live, 'reimported')
           }
           existing.projectPath = projectPath
           const stillLive = this.core.live.get(existing.id)

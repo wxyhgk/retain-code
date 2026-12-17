@@ -9,6 +9,7 @@ import {
   harnessOf,
   type AgentId,
   type ConfigOption,
+  type FromDevice,
   type FromSession,
   type SessionProviderView,
   type UserContent,
@@ -18,8 +19,9 @@ import { pathKey, samePath } from '../../node/paths'
 import { agyModelOptionOf, hasEmptyAgyModelTable } from '../acp/agy-model'
 import { isValueOf, resolveStartOption, type ReplacedValue } from '../agent-options'
 import { agentError, type AgentRuntime } from '../agents'
+import { agentEntryBefore } from '../artifacts/entries'
 import { peerSpeedOptionId } from '../codex/config'
-import { isInactiveWhenMissing } from '../config-notice'
+import { isInactiveWhenMissing, lostValues, lostValuesNotice } from '../config-notice'
 import type { SessionOptions } from '../connection'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
@@ -123,14 +125,17 @@ function unmetValues(
   return out
 }
 
+/** A message no session took; with a `portId` it is that port's while it is open. */
+type KeptMessage = ReturnedFile['messages'][number] & { portId?: string }
+
 export class PreparedSessions {
   /**
    * Messages no session took, oldest first, until a window takes them back; one with a `portId`
    * is that port's while it is open, which no file keeps.
    */
-  returned: (ReturnedFile['messages'][number] & { portId?: string })[] = []
+  private returned: KeptMessage[] = []
   /** Each window's prepared sessions, by port. */
-  readonly preparedSlots = new Map<string, PreparedSlot>()
+  private readonly preparedSlots = new Map<string, PreparedSlot>()
 
   constructor(
     private readonly deps: Pick<
@@ -156,12 +161,15 @@ export class PreparedSessions {
       | 'create'
       | 'projects'
       | 'promptPrefixes'
+      | 'prompts'
       | 'providers'
-      | 'refresh'
       | 'release'
       | 'removal'
       | 'startOptions'
       | 'summaries'
+      | 'titles'
+      | 'turns'
+      | 'viewers'
       | 'worktrees'
     >,
   ) {}
@@ -181,7 +189,29 @@ export class PreparedSessions {
     return messages.map(({ sessionId, content }) => ({ sessionId, content }))
   }
 
-  saveReturned(): void {
+  /** Takes over the messages an earlier run kept. */
+  restoreReturned(messages: ReturnedFile['messages']): void {
+    this.returned = messages
+  }
+
+  /** Keeps a message no session took until a window takes it back. */
+  keepReturned(message: KeptMessage): void {
+    this.returned.push(message)
+    this.saveReturned()
+  }
+
+  /** What was given back to a port that closed goes to whichever window or device asks next. */
+  freeReturned(portId: string): void {
+    const orphaned = new Set<string | null>()
+    for (const message of this.returned) {
+      if (message.portId !== portId) continue
+      delete message.portId
+      orphaned.add(message.sessionId)
+    }
+    for (const sessionId of orphaned) this.deps.events.returned(sessionId)
+  }
+
+  private saveReturned(): void {
     const messages = this.returned.map(({ sessionId, content, at }) => ({ sessionId, content, at }))
     this.deps.returned.save({ version: 1, messages })
   }
@@ -307,6 +337,23 @@ export class PreparedSessions {
       projectPath: params.projectPath,
       ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
     }
+  }
+
+  /** Prepares again what `agentId` refused for want of the sign-in it has now. */
+  retryRefused(agentId: AgentId): void {
+    for (const [portId, slot] of [...this.preparedSlots]) {
+      const refused = slot.refused
+      if (refused?.agentId !== agentId) continue
+      slot.refused = null
+      this.prepare(refused, portId).catch(() => {})
+    }
+  }
+
+  /** Drops the prepared sessions of a port that closed. */
+  dropSlot(portId: string): void {
+    const slot = this.preparedSlots.get(portId)
+    for (const live of [slot?.current, slot?.next]) if (live) void this.dropPrepared(live)
+    this.preparedSlots.delete(portId)
   }
 
   /** Removes a prepared session that was not adopted; one already adopted or gone is left. */
@@ -509,7 +556,7 @@ export class PreparedSessions {
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
     const cacheConfig = attach.fullAccess
-      ? this.parts.refresh.defaultConfigForCache(agentId, own, cached)
+      ? this.parts.startOptions.defaultConfigForCache(agentId, own, cached)
       : own
     const poisonedAgyNew =
       !live.record.provider &&
@@ -790,5 +837,207 @@ export class PreparedSessions {
       return null
     }
     return { preparedId: candidate.id, explicit: false }
+  }
+
+  /**
+   * The first send's session: the window's prepared one, with the values it was set to, or the
+   * one opening in its place when the agent's settings changed. Null when none is ready to use,
+   * so the caller creates the session afresh. `prompt` is already hydrated.
+   */
+  async adopt(params: {
+    agentId: AgentId
+    preparedId: string
+    parentId?: string
+    prompt: UserContent[] | undefined
+    device?: FromDevice
+    language?: string
+    /** The prompt is the user's own message, not another session's or a plugin's. */
+    user: boolean
+    options?: Record<string, string | boolean>
+  }): Promise<SessionSummary | null> {
+    const asked = this.core.live.get(params.preparedId)
+    if (!asked?.prepared || asked.record.agentId !== params.agentId) return null
+    if (asked.record.parentId !== (params.parentId ?? null)) return null
+    const { portId, key } = asked.prepared
+    const slot = this.preparedSlots.get(portId)
+    const live = slot?.stale && slot.next?.prepared?.key === key ? slot.next : asked
+    if (!live.prepared || live.prepared.adopting) return null
+    let finishAdopting!: () => void
+    const adopting = new Promise<void>((resolve) => {
+      finishAdopting = resolve
+    })
+    const preparedRef = live.prepared
+    preparedRef.adopting = adopting
+    let settled = false
+    const releaseAdopting = () => {
+      if (settled) return
+      settled = true
+      if (preparedRef.adopting === adopting) preparedRef.adopting = null
+      finishAdopting()
+    }
+    try {
+      try {
+        await preparedRef.opening
+      } catch {
+        return null
+      }
+      await this.parts.config.configRun(live.id)
+      if (!live.prepared || this.core.live.get(live.id) !== live || !live.connection) return null
+      if (live.thread.session.status !== 'ready') return null
+      const requestedOptions = params.options ?? {}
+      if (
+        Object.keys(requestedOptions).length > 0 &&
+        this.parts.startOptions.startsInFullAccess(live, requestedOptions) !==
+          live.prepared.fullAccess
+      ) {
+        return null
+      }
+      if (live.record.parentId !== null) {
+        const parent =
+          this.core.live.get(live.record.parentId)?.record ??
+          this.core.records.get(live.record.parentId)
+        if (!parent) return null
+        const expected = parent.worktree?.path ?? null
+        const actual = live.record.worktree?.path ?? null
+        if (
+          (expected === null) !== (actual === null) ||
+          (expected !== null && actual !== null && !samePath(expected, actual, this.deps.platform))
+        ) {
+          return null
+        }
+        if (live.record.worktree?.removed !== undefined) return null
+      }
+      const prepared = live.prepared
+      live.prepared = null
+      prepared.unwatch?.()
+      if (slot) {
+        for (const other of [slot.current, slot.next]) {
+          if (other && other !== live) void this.dropPrepared(other)
+        }
+        this.preparedSlots.delete(portId)
+      }
+      this.deps.prepared?.remove(live.record.agentId, live.record.acpSessionId)
+      releaseAdopting()
+    } finally {
+      releaseAdopting()
+    }
+    const requestedOptions = params.options ?? {}
+    const ownConfig = live.thread.session.config
+    const changedOptions: Record<string, string | boolean> = {}
+    for (const [id, value] of Object.entries(requestedOptions)) {
+      const resolved = resolveStartOption(ownConfig, id, value)
+      if (!resolved || resolved.option.value !== resolved.value) {
+        changedOptions[id] = value
+      }
+    }
+    const cachedConfig =
+      Object.keys(changedOptions).length > 0
+        ? (this.deps.options?.get(live.record.agentId)?.config ?? [])
+        : []
+    if (Object.keys(changedOptions).length > 0) {
+      await this.parts.startOptions.applyStartOptions(live, live.connection, changedOptions, {
+        stop: () => live.closing || !live.connection || live.connection.isClosed,
+      })
+      if (live.closing || this.core.live.get(live.id) !== live) throw removedWhileStarting()
+    }
+    const { projectPath } = live.record
+    if (!this.parts.worktrees.isScratchRecord(live.record))
+      await this.deps.projects.add(projectPath)
+    const projectOwner =
+      live.record.parentId !== null && this.core.has(live.record.parentId)
+        ? (this.core.recordOf(live.record.parentId).projectOwner ??
+          this.parts.projects.projectOwnerOf(projectPath))
+        : this.parts.projects.projectOwnerOf(projectPath)
+    if (projectOwner) live.record.projectOwner = projectOwner
+    else delete live.record.projectOwner
+    const now = this.core.now()
+    Object.assign(live.record, { createdAt: now, updatedAt: now, lastViewedAt: now })
+    live.used = true
+    live.hiddenSince = this.parts.viewers.inFront(live.id) ? null : now
+    const { prompt } = params
+    this.parts.titles.setLanguage(live, params.language)
+    const entryId = prompt
+      ? this.parts.prompts.addPrompt(
+          live,
+          prompt,
+          now,
+          undefined,
+          params.device,
+          undefined,
+          undefined,
+          params.language,
+        )
+      : null
+    if (live.connection?.isClosed) {
+      this.core.update(live, { status: 'closed' })
+    }
+    this.core.save(live)
+    this.core.touch(live.id)
+    if (prompt && entryId) {
+      if (this.parts.worktrees.waitsForWorktreeSetup(live)) {
+        live.heldFirst = {
+          content: prompt,
+          entryId,
+          ...(params.device ? { device: params.device } : {}),
+          ...(params.user ? { user: true as const } : {}),
+          portId,
+        }
+        this.parts.release.refreshRelease(live)
+      } else if (this.parts.worktrees.waitsForWorktree(live)) {
+        // 工作树初始化已失败，不再滞留 heldFirst，允许空闲回收正常生效。
+        this.parts.release.refreshRelease(live)
+      } else if (Object.keys(changedOptions).length > 0 && !live.connection?.isClosed) {
+        const finalConfig = live.thread.session.config
+        const wanted = Object.entries(changedOptions).flatMap(([id, value]): ConfigOption[] => {
+          const resolved = resolveStartOption(finalConfig, id, value)
+          if (resolved) return [{ ...resolved.option, value: resolved.value }]
+          const fallback =
+            ownConfig.find(
+              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
+            ) ??
+            cachedConfig.find(
+              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
+            )
+          return fallback ? [{ ...fallback, value }] : []
+        })
+        const notice = lostValuesNotice(lostValues(wanted, finalConfig), {
+          subject: 'start',
+          held: true,
+        })
+        if (!notice) {
+          this.parts.prompts.markFirstTurn(live, params.user)
+          this.parts.turns.startTurn(live, prompt, now, entryId, portId)
+        } else {
+          this.core.emit(live, [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'notice',
+                id: this.core.nextId(live),
+                ...notice,
+                after: agentEntryBefore(live.thread),
+              },
+            },
+          ])
+          this.core.update(live, {
+            queue: [
+              {
+                id: randomUUID(),
+                content: prompt,
+                at: now,
+                ...(params.device ? { device: params.device } : {}),
+              },
+              ...live.thread.session.queue,
+            ],
+            queuePaused: true,
+          })
+          this.core.persist(live)
+        }
+      } else {
+        this.parts.prompts.markFirstTurn(live, params.user)
+        this.parts.turns.startTurn(live, prompt, now, entryId, portId)
+      }
+    }
+    return this.parts.summaries.summary(live.id)
   }
 }

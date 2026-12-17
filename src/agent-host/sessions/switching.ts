@@ -191,10 +191,7 @@ export class SessionSwitching {
             })
             if (live.saved) this.core.persist(live)
             this.core.touch(live.id)
-            if (
-              pendingModel.remember &&
-              this.parts.startOptions.shouldRememberOption(live, option)
-            ) {
+            if (pendingModel.remember && this.parts.config.shouldRememberOption(live, option)) {
               this.deps.options?.chose(live.record.agentId, option, pendingModel.value, nextConfig)
             }
           }
@@ -295,11 +292,11 @@ export class SessionSwitching {
   ): boolean {
     if (!options?.ignoreHandoff && live.handoff !== null) return true
     if (!options?.ignoreRewinding && live.rewinding !== null) return true
-    if (!options?.ignoreHistoryEdit && this.parts.rewind.historyEdits.has(live.id)) return true
-    if (!options?.ignoreTurnUndo && this.parts.rewind.turnUndos.has(live.id)) return true
+    if (!options?.ignoreHistoryEdit && this.parts.rewind.isEditingHistory(live.id)) return true
+    if (!options?.ignoreTurnUndo && this.parts.rewind.isUndoingTurn(live.id)) return true
     if (
       !options?.ignoreBranchSwitch &&
-      (live.switchingBranch === true || this.parts.rewind.branchSwitches.has(live.id))
+      (live.switchingBranch === true || this.parts.rewind.isSwitchingBranch(live.id))
     ) {
       return true
     }

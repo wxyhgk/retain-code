@@ -267,15 +267,7 @@ export class BotSessions {
   /** Acquires an opening-send hold on an existing live Bot chat so concurrent release defers until prompt start. */
   holdBotMainOpening(sessionId: string): boolean {
     const live = this.core.live.get(sessionId)
-    if (
-      !live ||
-      live.closing ||
-      live.removing ||
-      this.parts.release.releasing.has(sessionId) ||
-      this.parts.removal.closing.has(sessionId)
-    ) {
-      return false
-    }
+    if (!live || this.parts.release.isLeaving(live)) return false
     live.promptSubmitHolds += 1
     return true
   }

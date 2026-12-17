@@ -114,7 +114,7 @@ function hookItem(hook: DeclaredHook): DeclaredItem {
 
 export class SessionProjectConfig {
   /** Each session's card holding its folder's own servers and settings while it waits. */
-  readonly projectCards = new Map<string, ProjectCard>()
+  private readonly projectCards = new Map<string, ProjectCard>()
   /** The digest of what each session's notice last named. */
   private readonly projectNotices = new Map<string, string>()
 
@@ -335,6 +335,21 @@ export class SessionProjectConfig {
         : null,
     })
     this.core.emit(live, [{ op: 'entry.add', entry }])
+  }
+
+  /**
+   * The session is no longer live: its card still waiting goes unanswered, and the session's next
+   * start asks again.
+   */
+  dropCard(live: Live): void {
+    const card = this.projectCards.get(live.id)
+    const waiting = card ? live.thread.byId[card.entryId] : undefined
+    if (card && waiting?.kind === 'project_mcp' && waiting.decision === null) {
+      this.core.emit(live, [
+        { op: 'entry.update', id: card.entryId, changes: { decision: 'timeout' } },
+      ])
+    }
+    this.projectCards.delete(live.id)
   }
 
   /**
@@ -559,8 +574,7 @@ export class SessionProjectConfig {
       return { reloaded: false, pending: true }
     }
     const reopenNow = live.thread.order.length === 0
-    this.parts.release.release(live, PROJECT_ALLOWED_REASON)
-    await this.parts.release.releasing.get(live.id)
+    await this.parts.release.startRelease(live, PROJECT_ALLOWED_REASON)
     if (reopenNow && this.core.has(sessionId)) {
       await this.parts.connection.open(sessionId).catch(() => {})
     }

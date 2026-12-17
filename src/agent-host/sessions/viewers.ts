@@ -425,10 +425,7 @@ export class SessionViewers {
   }
 
   portClosed(portId: string): void {
-    const slot = this.parts.prepared.preparedSlots.get(portId)
-    for (const live of [slot?.current, slot?.next])
-      if (live) void this.parts.prepared.dropPrepared(live)
-    this.parts.prepared.preparedSlots.delete(portId)
+    this.parts.prepared.dropSlot(portId)
     const shown = this.shown.get(portId)
     const hadShown = this.shown.size > 0
     this.shown.delete(portId)
@@ -449,14 +446,7 @@ export class SessionViewers {
         if (!closedShown.has(live.id)) this.parts.suggestions.syncPromptSuggestionsPaused(live)
       }
     }
-    // What was given back to the port goes to whichever window or device asks next.
-    const orphaned = new Set<string | null>()
-    for (const message of this.parts.prepared.returned) {
-      if (message.portId !== portId) continue
-      delete message.portId
-      orphaned.add(message.sessionId)
-    }
-    for (const sessionId of orphaned) this.deps.events.returned(sessionId)
+    this.parts.prepared.freeReturned(portId)
     for (const live of this.core.live.values()) {
       for (const [itemId, queuedBy] of live.queuedBy) {
         if (queuedBy === portId) live.queuedBy.delete(itemId)

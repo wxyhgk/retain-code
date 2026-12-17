@@ -263,8 +263,9 @@ export class SessionFailures {
         waits.push(this.parts.prepared.dropPrepared(live).catch(() => {}))
         continue
       }
-      if (this.parts.release.releasing.has(live.id)) {
-        waits.push(this.parts.release.releasing.get(live.id)!)
+      const releasing = this.parts.release.releaseRun(live.id)
+      if (releasing) {
+        waits.push(releasing)
         continue
       }
       if (live.closing) continue
@@ -289,8 +290,7 @@ export class SessionFailures {
       }
       if (live.saved && this.parts.release.holdReason(live) === null) {
         live.releaseAfterIdle = null
-        this.parts.release.release(live, ACCOUNT_CHANGED_REASON)
-        const run = this.parts.release.releasing.get(live.id)
+        const run = this.parts.release.startRelease(live, ACCOUNT_CHANGED_REASON)
         if (run) waits.push(run)
         continue
       }
@@ -464,12 +464,7 @@ export class SessionFailures {
         void this.retry(live.id).catch(() => {})
       }
     }
-    for (const [portId, slot] of [...this.parts.prepared.preparedSlots]) {
-      const refused = slot.refused
-      if (refused?.agentId !== agentId) continue
-      slot.refused = null
-      this.parts.prepared.prepare(refused, portId).catch(() => {})
-    }
+    this.parts.prepared.retryRefused(agentId)
   }
 
   /** The thread's sign-in notices say the agent is signed in now, instead of asking for it. */
@@ -1252,7 +1247,7 @@ export class SessionFailures {
     this.parts.turns.finishTurn(live, turn, null)
     this.core.update(live, { turnStartedAt: null, turnStartUsed: null })
     this.parts.queue.pauseQueue(live)
-    const failure = this.parts.create.failStart(live, error, {
+    const failure = this.parts.connection.failStart(live, error, {
       action: 'prompt',
       content: turn.content,
       entryId: turn.entryId,

@@ -825,15 +825,7 @@ export class SessionAttach {
       notify: false,
       persistNow: false,
     })
-    // A card still waiting goes unanswered; the session's next start asks again.
-    const card = this.parts.projectConfig.projectCards.get(live.id)
-    const waiting = card ? live.thread.byId[card.entryId] : undefined
-    if (card && waiting?.kind === 'project_mcp' && waiting.decision === null) {
-      this.core.emit(live, [
-        { op: 'entry.update', id: card.entryId, changes: { decision: 'timeout' } },
-      ])
-    }
-    this.parts.projectConfig.projectCards.delete(live.id)
+    this.parts.projectConfig.dropCard(live)
     this.core.flushPatches(live)
     if (live.checkpointTimer) clearTimeout(live.checkpointTimer)
     if (live.releaseTimer) clearTimeout(live.releaseTimer)

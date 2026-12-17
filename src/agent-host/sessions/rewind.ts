@@ -45,11 +45,11 @@ import type { SessionParts } from './parts'
 
 export class SessionRewind {
   /** Sessions currently executing rewind or put-back, distinct from deferred `live.rewinding`. */
-  readonly historyEdits = new Map<string, Promise<void>>()
+  private readonly historyEdits = new Map<string, Promise<void>>()
   /** Sessions currently executing a native branch switch (`switchBranch`). */
-  readonly branchSwitches = new Map<string, Promise<void>>()
+  private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
-  readonly turnUndos = new Map<string, Promise<void>>()
+  private readonly turnUndos = new Map<string, Promise<void>>()
 
   constructor(
     private readonly deps: Pick<
@@ -79,6 +79,33 @@ export class SessionRewind {
       | 'worktrees'
     >,
   ) {}
+
+  isEditingHistory(sessionId: string): boolean {
+    return this.historyEdits.has(sessionId)
+  }
+
+  isSwitchingBranch(sessionId: string): boolean {
+    return this.branchSwitches.has(sessionId)
+  }
+
+  isUndoingTurn(sessionId: string): boolean {
+    return this.turnUndos.has(sessionId)
+  }
+
+  /** The session's rewind or put-back in progress, if any. */
+  historyEditRun(sessionId: string): Promise<void> | undefined {
+    return this.historyEdits.get(sessionId)
+  }
+
+  /** The session's branch switch in progress, if any. */
+  branchSwitchRun(sessionId: string): Promise<void> | undefined {
+    return this.branchSwitches.get(sessionId)
+  }
+
+  /** The session's turn undo in progress, if any. */
+  turnUndoRun(sessionId: string): Promise<void> | undefined {
+    return this.turnUndos.get(sessionId)
+  }
 
   /** Resolves and validates the completed tool entries belonging to a single turn. */
   private resolveTurnToolEntries(

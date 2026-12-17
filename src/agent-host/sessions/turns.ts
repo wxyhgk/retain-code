@@ -2130,13 +2130,12 @@ export class SessionTurns {
     )
     // The sender takes it back while it is there; once it has gone, whoever asks next.
     const sender = turn.portId !== null && this.deps.portOpen(turn.portId) ? turn.portId : null
-    this.parts.prepared.returned.push({
+    this.parts.prepared.keepReturned({
       sessionId: live.id,
       content,
       at: this.core.now(),
       ...(sender === null ? {} : { portId: sender }),
     })
-    this.parts.prepared.saveReturned()
     this.deps.events.returned(live.id, sender === null ? undefined : [sender])
   }
 }
