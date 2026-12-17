@@ -62,6 +62,8 @@ export interface HostedPairing {
   onBack: (() => void) | null
   /** Account service origin used to redeem 8-character short pairing codes. */
   accountBase?: string
+  /** Whether the account is of a service of one's own, whose computers need no pairing. */
+  ownService?: boolean
   /** Lists online computers of the signed-in account and pairs without a link. */
   discovery?: HostedAccountDiscovery
 }
@@ -371,7 +373,15 @@ export function PairingView({
           </h1>
           {!discoveryPairing && (
             <p className="text-sm text-secondary">
-              {t(hosted ? 'pair.introHosted' : ownRelay ? 'pair.introOwnRelay' : 'pair.intro')}
+              {t(
+                hosted?.ownService
+                  ? 'pair.introOwnService'
+                  : hosted
+                    ? 'pair.introHosted'
+                    : ownRelay
+                      ? 'pair.introOwnRelay'
+                      : 'pair.intro',
+              )}
             </p>
           )}
         </div>
@@ -448,6 +458,7 @@ export function PairingView({
                 discovered={discovered}
                 refreshing={refreshing}
                 ownRelayMode={Boolean(ownRelay)}
+                ownService={hosted?.ownService}
                 onRefresh={onRefresh}
                 onSelect={onSelectHost}
                 onSwitchAccount={hosted?.onSwitchAccount}
@@ -457,20 +468,22 @@ export function PairingView({
 
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  aria-expanded={linkOpen}
-                  onClick={onToggleLink}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-secondary transition-colors hover:text-primary"
-                >
-                  <span>{t('pair.linkToggle')}</span>
-                  <HugeiconsIcon
-                    icon={linkOpen ? ArrowUp01Icon : ArrowDown01Icon}
-                    size={14}
-                    strokeWidth={1.9}
-                    aria-hidden
-                  />
-                </button>
+                {!hosted?.ownService && (
+                  <button
+                    type="button"
+                    aria-expanded={linkOpen}
+                    onClick={onToggleLink}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-secondary transition-colors hover:text-primary"
+                  >
+                    <span>{t('pair.linkToggle')}</span>
+                    <HugeiconsIcon
+                      icon={linkOpen ? ArrowUp01Icon : ArrowDown01Icon}
+                      size={14}
+                      strokeWidth={1.9}
+                      aria-hidden
+                    />
+                  </button>
+                )}
                 {backAction && (
                   <Button type="button" variant="ghost" size="sm" onClick={backAction}>
                     {t('pair.back')}
@@ -587,6 +600,7 @@ function AccountHostsSection({
   discovered,
   refreshing,
   ownRelayMode = false,
+  ownService = false,
   onRefresh,
   onSelect,
   onSwitchAccount,
@@ -595,6 +609,7 @@ function AccountHostsSection({
   discovered: HostedDiscoveredHosts | null
   refreshing: boolean
   ownRelayMode?: boolean
+  ownService?: boolean
   onRefresh?(): void
   onSelect?(host: HostedDiscoveredHost): void
   onSwitchAccount?(): void
@@ -726,7 +741,9 @@ function AccountHostsSection({
               {t(ownRelayMode ? 'pair.ownRelay.empty.title' : 'pair.account.empty.title')}
             </p>
             <p className="text-xs text-secondary">
-              {t(ownRelayMode ? 'pair.ownRelay.empty.body' : 'pair.account.empty.body')}
+              {ownService
+                ? t('pair.account.empty.ownService', { address: location.origin })
+                : t(ownRelayMode ? 'pair.ownRelay.empty.body' : 'pair.account.empty.body')}
             </p>
           </div>
         )}

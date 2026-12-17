@@ -3,6 +3,7 @@
     "title": "Use Kettu in this browser",
     "intro": "In Kettu on the computer, or on a device already added to it, open Settings › Remote access › Add device, choose Browser and scan its QR code with this device's camera, or paste its link here.",
     "introHosted": "Choose a computer signed in to your Kettu account, or enter a pairing link or 8-character code from Add device or `kettu pair`.",
+    "introOwnService": "Every computer signed in to this account appears here. No pairing is needed.",
     "introOwnRelay": "Enter this relay’s access key to list online computers with no Kettu account required, or pair with a link.",
     "linkLabel": "Pairing link or 8-character code",
     "linkPlaceholder": "http://…/pair#…",
@@ -25,6 +26,7 @@
       "connectTo": "Connect to {{name}}",
       "codeLabel": "Verification code {{code}}",
       "empty": {
+        "ownService": "Sign in to {{address}} on a computer with the same email address and password, and it appears here.",
         "title": "No available computers",
         "body": "Computers signed in to the same Kettu account appear here once remote access, the Kettu relay, and “Let devices on your account find this computer” are on."
       },

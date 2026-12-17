@@ -3,6 +3,7 @@
     "title": "在这个浏览器里用 Kettu",
     "intro": "在电脑上的 Kettu 里，或在已经添加到它的设备上，打开 设置 › 远程访问 › 添加设备，选“浏览器”，用这台设备的相机扫它的二维码，或者把它的链接粘贴到这里。",
     "introHosted": "选一台登录了同一个 Kettu 账号的电脑，或输入“添加设备” / `kettu pair` 显示的 8 位配对码或链接。",
+    "introOwnService": "登录了这个账号的电脑都会显示在这里，不需要配对。",
     "introOwnRelay": "输入这台自建中继的访问密钥即可免账号发现所有在线电脑，也可以改用配对链接。",
     "linkLabel": "配对链接或 8 位配对码",
     "linkPlaceholder": "http://…/pair#…",
@@ -25,6 +26,7 @@
       "connectTo": "连接 {{name}}",
       "codeLabel": "验证码 {{code}}",
       "empty": {
+        "ownService": "在电脑上用同一个邮箱和密码登录 {{address}}，它就会显示在这里。",
         "title": "没有可连接的电脑",
         "body": "电脑登录同一个 Kettu 账号，并开启远程访问、Kettu 中继和“让账号下的设备找到这台电脑”后，会显示在这里。"
       },

@@ -13,6 +13,9 @@ const built = (url: string): string => (url === 'self' ? location.origin : url)
 
 export const accountUrl = (built(__KETTU_ACCOUNT_URL__) || ACCOUNT_URL).replace(/\/+$/, '')
 
+/** Whether a self-hosted account service serves this build, whose computers need no pairing. */
+export const ownService = __KETTU_ACCOUNT_URL__ === 'self'
+
 export const relayUrl = built(__KETTU_RELAY_URL__) || RELAY_URL
 
 /** The keys a region list may be signed with: only a development relay brings its own. */

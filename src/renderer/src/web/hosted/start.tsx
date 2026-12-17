@@ -21,7 +21,7 @@ import { leavePage } from '@renderer/stores/back-layers'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
 import { HostedAccount } from './account'
-import { accountUrl, regionListKeys, relayUrl } from './config'
+import { accountUrl, ownService, regionListKeys, relayUrl } from './config'
 import { HOSTED_FEATURES, HostedRelay } from './relay-regions'
 import { clearBrowser } from './clear'
 import {
@@ -420,6 +420,7 @@ async function showPairing(
         onSwitchAccount: () => void switchAccount(account),
         onBack: shown ? () => location.replace('/') : null,
         accountBase: accountUrl,
+        ownService,
         discovery: { list: (signal) => listHosts(context, hosts, signal), pair: pairHost },
       }}
       onPair={onPair}
