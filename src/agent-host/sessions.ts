@@ -397,6 +397,7 @@ import {
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
+import type { ControlChange } from '@shared/control-tree'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from './bridge'
 import { parseCodexResumeProviderError } from './codex/connection'
 import type { SessionBridgeLease, SessionProviderLaunchSpec } from './providers/adapters'
@@ -6715,6 +6716,7 @@ export class SessionManager {
       kind: 'settings_change',
       id: this.nextId(live),
       items: ask.items,
+      ...(ask.control ? { control: ask.control } : {}),
       asked: true,
       expiresAt: Date.now() + waitMs,
       outcome: null,
@@ -6731,7 +6733,9 @@ export class SessionManager {
       live.id,
       'permission',
       this.titleOf(live),
-      t('attention.settingsChange', { count: ask.items.length }),
+      ask.control
+        ? t(`attention.controlTree.${ask.control.kind}`, { path: ask.control.path })
+        : t('attention.settingsChange', { count: ask.items.length }),
       { id: entry.id },
     )
     const answer = new Promise<SettingsAnswer>((resolve) => {
@@ -6748,13 +6752,18 @@ export class SessionManager {
   }
 
   /** A non-sensitive setting change made without asking: only the line it leaves, with its undo. */
-  settingsRecorded(sessionId: string, items: SettingChangeItem[]): string | null {
+  settingsRecorded(
+    sessionId: string,
+    items: SettingChangeItem[],
+    control?: ControlChange,
+  ): string | null {
     const live = this.live.get(sessionId)
     if (!live) return null
     const entry: SettingsChangeEntry = {
       kind: 'settings_change',
       id: this.nextId(live),
       items,
+      ...(control ? { control } : {}),
       asked: false,
       expiresAt: null,
       outcome: { kind: 'changed' },
@@ -8398,7 +8407,12 @@ export class SessionManager {
     this.recordOf(sessionId)
     const entry = this.live.get(sessionId)?.thread.byId[entryId]
     if (entry?.kind !== 'settings_change') throw notFound(t('session.waiting.settings.noChange'))
-    if (entry.outcome?.kind !== 'changed' || entry.outcome.undone || entry.outcome.stale) {
+    if (
+      entry.control ||
+      entry.outcome?.kind !== 'changed' ||
+      entry.outcome.undone ||
+      entry.outcome.stale
+    ) {
       throw new HostError('conflict', t('session.waiting.settings.noUndo'))
     }
     return entry.items

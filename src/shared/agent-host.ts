@@ -130,6 +130,7 @@ import type {
 export type { SessionBrowserTab } from './browser'
 import type { ComputerAppDecision } from './computer-use'
 import type { ControlOutcome, SurfaceAccessDecision } from './control'
+import type { ControlTreeRequests } from './control-tree'
 import type { ContextBreakdown, ContextEstimates } from './context'
 import type {
   DeviceFileContent,
@@ -4330,6 +4331,12 @@ export interface HostContract {
     params: { sessionId: string; id: string }
     result: { cancelled: boolean }
   }
+  'controlTree.state': ControlTreeRequests['controlTree.state']
+  'controlTree.setRoot': ControlTreeRequests['controlTree.setRoot']
+  'controlTree.grant': ControlTreeRequests['controlTree.grant']
+  'controlTree.endGrant': ControlTreeRequests['controlTree.endGrant']
+  'controlTree.audit': ControlTreeRequests['controlTree.audit']
+  'controlTree.remote': ControlTreeRequests['controlTree.remote']
   'ssh.listForwards': {
     params: { sessionId?: string } | void
     result: SshPortForward[]
@@ -5048,6 +5055,12 @@ export const HOST_METHODS = [
   'ssh.revokeLease',
   'timers.list',
   'timers.cancel',
+  'controlTree.state',
+  'controlTree.setRoot',
+  'controlTree.grant',
+  'controlTree.endGrant',
+  'controlTree.audit',
+  'controlTree.remote',
   'ssh.listForwards',
   'ssh.stopForward',
   'ssh.probeServers',
@@ -5122,6 +5135,7 @@ export type HostEvent =
   | { type: 'agent.removed'; agentId: AgentId }
   | { type: 'agent.options'; options: AgentOptions }
   | { type: 'timers.changed'; sessionId: string; timers: AgentTimer[] }
+  | { type: 'controlTree.changed' } // a root was switched or a grant started or ended
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
   | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.

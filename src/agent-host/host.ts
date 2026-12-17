@@ -319,12 +319,17 @@ import {
   EXTENSION_WAIT_MS,
   ExtensionStaleUndo,
   ExtensionTools,
+  SWITCH_EXTENSION,
 } from './marketplace/extension-tools'
 import { BotManager } from './bots/manager'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
+import { controlAccess, mountControlProviders } from './control-tree/providers'
+import { ControlTreeService } from './control-tree/service'
+import { CONTROL_LIST } from './control-tree/tools'
 import {
+  CHANGE_SETTINGS,
   SETTINGS_WAIT_MS,
   SettingsTools,
   StaleUndo,
@@ -1092,6 +1097,8 @@ export class AgentHost {
   private nextThemeCall = 1
   /** The settings tools of Kettu's MCP service. */
   private readonly settingsTools: SettingsTools
+  /** Kettu's own features as a tree of paths; `controlTree.tree.mount` adds a part. */
+  readonly controlTree: ControlTreeService
   private readonly routineTools: RoutineTools
   /** The MCP library tools of Kettu's MCP service. */
   private readonly mcpTools: McpTools
@@ -1591,6 +1598,20 @@ export class AgentHost {
       open: (sessionId, target) => this.openSettings(sessionId, target),
       words: tSettings,
       english: tSettingsEnglish,
+    })
+    this.controlTree = new ControlTreeService({
+      userDataPath: options.userDataPath,
+      log,
+      enabled: () => this.artifactService.toolOn(CONTROL_LIST),
+      owner: (sessionId) => this.sessions.browserSession(sessionId),
+      access: (sessionId) => controlAccess(this.sessions, sessionId),
+      ask: (sessionId, ask, waitMs) => this.sessions.settingsAsked(sessionId, ask, waitMs),
+      recorded: (sessionId, items, control) =>
+        this.sessions.settingsRecorded(sessionId, items, control),
+      settle: (sessionId, entryId, outcome) =>
+        this.sessions.settingsSettled(sessionId, entryId, outcome),
+      words: (key) => t(key),
+      changed: () => this.hub.broadcast({ type: 'controlTree.changed' }),
     })
     this.genuiTools = new GenUiTools({
       create: (sessionId, request) => this.sessions.genuiCreated(sessionId, request, GENUI_WAIT_MS),
@@ -2636,6 +2657,7 @@ export class AgentHost {
       market: this.marketTools,
       extensions: this.extensionTools,
       settings: this.settingsTools,
+      control: this.controlTree,
       routines: this.routineTools,
       mcp: this.mcpTools,
       bots: this.botTools,
@@ -2841,6 +2863,15 @@ export class AgentHost {
       },
       log,
       appVersion: options.appVersion,
+    })
+    mountControlProviders(this.controlTree.tree, {
+      tools: this.artifactService.controlCalls,
+      settings: this.settingsTools,
+      plugins: this.plugins,
+      bridge: (call) => this.hostBridgeCall(call),
+      isBot: (sessionId) => this.sessions.botRefOf(sessionId) !== null,
+      settingsOn: () => this.artifactService.toolOn(CHANGE_SETTINGS),
+      pluginsOn: () => this.artifactService.toolOn(SWITCH_EXTENSION),
     })
     const usageStore = options.usageWorker
       ? new UsageStore({
@@ -3394,6 +3425,7 @@ export class AgentHost {
           this.browserTurnEnded(sessionId)
           this.marketTools.turnEnded(sessionId)
           this.settingsTools.turnEnded(sessionId)
+          this.controlTree.turnEnded(sessionId)
           this.routineTools.turnEnded(sessionId)
           this.mcpTools.turnEnded(sessionId)
           this.extensionTools.turnEnded(sessionId)
@@ -3706,6 +3738,7 @@ export class AgentHost {
           this.bots.clearTemporaryGrantsForSession(sessionId)
           this.sshTools.cleanupSession(sessionId)
           this.agentTimers.sessionsEnded([sessionId])
+          this.controlTree.sessionsEnded([sessionId])
           void this.bots.onMainSessionRemoved(sessionId)
           void this.bots.onLocalSessionRemoved(sessionId)
           this.hub.broadcast(event)
@@ -3720,6 +3753,7 @@ export class AgentHost {
           }
           this.htmlPreviews.end(sessionIds)
           this.agentTimers.sessionsEnded(sessionIds)
+          this.controlTree.sessionsEnded(sessionIds)
           options.send({ type: 'host:sessions-ended', sessionIds })
         },
         returned: (sessionId, portIds) => {
@@ -8814,7 +8848,9 @@ export class AgentHost {
     const timeoutMs =
       call.kind === 'list_targets'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : call.kind === 'computer_call' || call.kind === 'remote_desktop_agent_call'
+        : call.kind === 'computer_call' ||
+            call.kind === 'remote_desktop_agent_call' ||
+            call.kind === 'control_tree'
           ? 95_000
           : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<HostBridgeAnswer>((resolve) => {
@@ -9149,6 +9185,7 @@ export class AgentHost {
         this.workflowSuggestions.flush(),
         this.agentInbox.flush(),
         this.agentTimers.flush(),
+        this.controlTree.stop(),
         this.artifactPositions.flush(),
         this.artifactProjectFiles.flush(),
         this.threads?.close(),
@@ -11212,6 +11249,23 @@ export class AgentHost {
         if (all) return { revoked: this.sshTools.leases.revokeAll().length }
         if (!leaseId) return { revoked: 0 }
         return { revoked: this.sshTools.leases.revoke(leaseId) ? 1 : 0 }
+      },
+      'controlTree.state': () => this.controlTree.state(),
+      'controlTree.setRoot': ({ root, enabled }) => this.controlTree.setRoot(root, enabled),
+      'controlTree.grant': ({ prefix, for: holder, minutes }, { device }) => {
+        // What a computer's agents may do here is never up to that computer.
+        if (device && 'computer' in holder) {
+          throw new HostError('forbidden', t('controlTree.grantHere'))
+        }
+        return this.controlTree.grant(prefix, holder, minutes)
+      },
+      'controlTree.endGrant': ({ id }) => this.controlTree.endGrant(id),
+      'controlTree.audit': (params) => this.controlTree.records(params),
+      'controlTree.remote': (call, { device }) => {
+        if (!device) {
+          throw new HostError('forbidden', 'controlTree.remote is only for paired computers.')
+        }
+        return this.controlTree.remote(device.id, call)
       },
       'timers.list': ({ sessionId }) => this.agentTimers.list(sessionId),
       'timers.cancel': ({ sessionId, id }) => ({

@@ -732,6 +732,21 @@ export async function handleHostBridgeCall(params: {
           }
         }
       }
+      case 'control_tree': {
+        try {
+          const result = await callHost(call.hostId, 'controlTree.remote', call.call)
+          return { ok: true, data: result }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          const known = hosts.find((host) => host.id === call.hostId)
+          const label = known ? hostDisplayName(known) : call.hostId
+          return {
+            ok: false,
+            code: 'failed',
+            message: `Computer “${label}” needs a newer version of Kettu to share its control tree.`,
+          }
+        }
+      }
       case 'computer_call': {
         try {
           const result = await callHost(call.hostId, 'computer.remoteCall', {

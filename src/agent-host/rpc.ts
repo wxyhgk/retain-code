@@ -128,6 +128,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
   'ssh.revokeLease',
+  'controlTree.endGrant',
   'ssh.stopForward',
   'timers.cancel',
 ])

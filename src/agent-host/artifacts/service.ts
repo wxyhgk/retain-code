@@ -103,6 +103,14 @@ import {
   type SettingsTools,
 } from '../settings/tools'
 import {
+  CONTROL_ASKING_TOOLS,
+  CONTROL_TOOL_NAMES,
+  CONTROL_TOOLS,
+  isControlToolName,
+} from '../control-tree/tools'
+import { COMPUTER_CALLER, type ToolCalls } from '../control-tree/providers/calls'
+import type { ControlTreeService } from '../control-tree/service'
+import {
   isRoutineToolName,
   ROUTINE_ASKING_TOOLS,
   ROUTINE_TOOL_NAMES,
@@ -159,6 +167,7 @@ import {
   SSH_EXEC,
   SSH_FORWARD_PORT,
   SSH_LIST_PORTS,
+  SSH_LIST_SERVERS,
   SSH_REQUEST_ACCESS,
   SSH_STOP_FORWARD,
   SSH_TOOL_NAMES,
@@ -314,6 +323,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [MCP_TOOLS, 'mcp'],
       [BOT_TOOLS, 'bots'],
       [SSH_TOOLS, 'ssh'],
+      [CONTROL_TOOLS, 'control'],
     ] as const
   )
     .flatMap(([tools, group]) => tools.map((tool) => [tool.name, group] as const))
@@ -321,7 +331,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
 )
 /**
  * The tools a tiered list holds behind the gateway: those of Bots, Routines, the Marketplace, MCP
- * servers and settings, which act only when the user asks. Each already runs without the agent's
+ * servers, settings and the control tree, which act only when the user asks. Each already runs without the agent's
  * own ask, since each that changes something waits for Kettu's card, so the gateway does too.
  */
 const TIERED_TOOLS: ReadonlySet<string> = new Set([
@@ -331,6 +341,7 @@ const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
   ...BOT_TOOL_NAMES,
+  ...CONTROL_TOOL_NAMES,
 ])
 /** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
 const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
@@ -348,6 +359,7 @@ const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
   bots: 'bots',
   genui: 'genui',
   ssh: 'ssh',
+  control: 'control',
 }
 /** The tools that wait for the user's answer in the session before they act. */
 const ASKING_TOOLS: ReadonlySet<string> = new Set([
@@ -363,6 +375,26 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   SSH_REQUEST_ACCESS,
   SSH_EXEC,
   FILE_ACCESS_TOOL,
+  ...CONTROL_ASKING_TOOLS,
+])
+
+/** The tools the control tree calls, and those it calls for another computer's agents. */
+const CONTROL_CALLS: ReadonlySet<string> = new Set([
+  'list_sessions',
+  'get_session',
+  'rename_session',
+  'send_message',
+  'stop_session',
+  'archive_session',
+  'list_targets',
+  SSH_LIST_SERVERS,
+  'list_artifacts',
+  'read_artifact_data',
+])
+const COMPUTER_CALLS: ReadonlySet<string> = new Set([
+  'list_sessions',
+  'get_session',
+  SSH_LIST_SERVERS,
 ])
 
 /**
@@ -394,6 +426,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   SSH_LIST_PORTS,
   SSH_FORWARD_PORT,
   SSH_STOP_FORWARD,
+  ...CONTROL_TOOL_NAMES,
   ...COMPUTER_TOOLS.map((tool) => tool.name),
 ])
 
@@ -499,6 +532,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   extensions?: ExtensionTools
   /** Kettu's settings tools; without them the service lists none. */
   settings?: SettingsTools
+  /** Kettu's own features as a tree of paths; without it the service lists none of its tools. */
+  control?: Pick<ControlTreeService, 'call'>
   /** The Routine tools of the host's Routines; without them the service lists none. */
   routines?: RoutineTools
   /** The tools of the host's MCP library; without them the service lists none. */
@@ -714,6 +749,7 @@ function entry(
         ...TIMER_TOOL_NAMES,
         ...FILE_ACCESS_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
+        ...CONTROL_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
         ...(tiered ? [GATEWAY_TOOL] : []),
       ].filter(keep),
@@ -1452,6 +1488,8 @@ export class ArtifactService {
       ...(this.deps.timers && (role.origin ?? 'user') === 'user' ? TIMER_TOOLS : []),
       ...(this.deps.fileAccess ? FILE_ACCESS_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
+      // A Bot's work acts on what others wrote, so it never gets the tree.
+      ...(this.deps.control && role.origin !== 'bot_work' ? CONTROL_TOOLS : []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
     ]
   }
@@ -2728,6 +2766,26 @@ export class ArtifactService {
     return { content: [{ type: 'text', text }], structuredContent: { topic, text } }
   }
 
+  /** Whether the user left the tool on, for what the control tree reaches besides a session. */
+  toolOn(name: string): boolean {
+    return !this.isToolDisabledForSession(name, null)
+  }
+
+  /** The tools the control tree reaches Kettu's features with, as the session that asked. */
+  readonly controlCalls: ToolCalls = {
+    has: (caller, name) =>
+      CONTROL_CALLS.has(name) &&
+      !caller.external &&
+      (!caller.sessionId.startsWith(COMPUTER_CALLER) || COMPUTER_CALLS.has(name)) &&
+      this.allTools(undefined, caller.sessionId).some((tool) => tool.name === name),
+    call: (caller, name, input) => {
+      if (isSessionToolName(name)) return this.sessionTools.call(caller, name, input)
+      if (this.dataTools && isDataToolName(name)) return this.dataTools.call(caller, name, input)
+      if (this.deps.ssh && isSshToolName(name)) return this.deps.ssh.call(name, input, caller)
+      return this.tools.call(caller, name, input)
+    },
+  }
+
   /** Runs one of Kettu's tools for the caller. */
   private async callTool(
     sdk: Sdk,
@@ -2870,6 +2928,8 @@ export class ArtifactService {
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
       }
     }
+    const control = this.deps.control
+    if (control && isControlToolName(name)) return control.call(caller, name, input)
     const ssh = this.deps.ssh
     if (ssh && isSshToolName(name)) {
       try {

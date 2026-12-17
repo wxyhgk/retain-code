@@ -2389,6 +2389,20 @@
 .ks-settings-rows__value ins {
   text-decoration: none;
 }
+/* A change through the control tree: the path and the whole of each value, which scrolls. */
+.ks-control-change pre {
+  max-height: 12rem;
+  margin: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-control-change code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
 .ks-settings-rows__warn {
   display: flex;
   align-items: flex-start;

@@ -10,6 +10,7 @@ import type {
   RemoteComputerCaller,
   RemoteComputerControlAction,
 } from './computer-use'
+import type { ControlRemoteCall } from './control-tree'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
@@ -222,6 +223,7 @@ export type HostBridgeCall =
       visibility: BotWorkVisibility
     }
   | { kind: 'mark_session_read'; hostId: string; sessionId: string }
+  | { kind: 'control_tree'; hostId: string; call: ControlRemoteCall }
   | {
       kind: 'computer_call'
       hostId: string

@@ -35,6 +35,7 @@ import {
   type SettingScalar,
   type CatalogSection,
 } from '@shared/settings-catalog'
+import type { ControlChange } from '@shared/control-tree'
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
 import { matchesWords } from '@shared/word-match'
 import type { Caller } from '../artifacts/tools'
@@ -161,6 +162,8 @@ type Words = (key: string, params?: Record<string, string | number>) => string
 /** What a card asks, as the host adds it to the thread. */
 export interface SettingsAsk {
   items: SettingChangeItem[]
+  /** It comes through the control tree. */
+  control?: ControlChange
 }
 
 /** The user's answer to a card, or how it ended without one. */
@@ -216,6 +219,22 @@ export interface SettingsTarget {
   row: string
   /** A row of the desktop app's own, which a window showing another host's session lacks. */
   desktop: boolean
+}
+
+/** A row as the control tree shows it. */
+export interface SettingRow {
+  id: SettingId
+  kind: CatalogEntry['kind']
+  name: string
+  description?: string
+  value: SettingScalar
+  options?: { value: SettingScalar; label: string }[]
+  min?: number
+  max?: number
+  nullable?: true
+  chars?: number
+  /** It opens something up, so every change of it asks. */
+  always: boolean
 }
 
 interface Row {
@@ -351,6 +370,55 @@ export class SettingsTools {
       else patches.push(row.entry.patch!(item.from.value, snapshot.file, row.item))
     }
     await this.applyAll(patches, plugins, memoryItems)
+  }
+
+  /** The named rows this host has and agents may change, with their values, for the control tree. */
+  async rows(ids: readonly SettingId[]): Promise<SettingRow[]> {
+    const snapshot = await this.deps.read()
+    const local = await this.deps.local()
+    const ctx = this.context(snapshot, local)
+    const facts = { ...snapshot.facts, ...local.facts }
+    return ids.flatMap((id) => {
+      const row = this.rowOf(id, ctx)
+      if (!row || !changeable(row.entry) || lockedNow(id, snapshot.file, null)) return []
+      const { entry } = row
+      const options =
+        entry.kind === 'choice'
+          ? optionsOf(entry, ctx, null).map((option) => ({
+              value: option.value,
+              label: this.label(option.label, ctx, this.deps.words),
+            }))
+          : undefined
+      const description = this.descriptionOf(row, ctx, this.deps.words)
+      return [
+        {
+          id,
+          kind: entry.kind,
+          name: `${this.place(row, ctx, this.deps.words)} › ${this.nameOf(row, ctx, this.deps.words)}`,
+          ...(description ? { description } : {}),
+          value: this.valueOf(row, snapshot, facts) ?? null,
+          ...(options ? { options } : {}),
+          ...(entry.min !== undefined ? { min: entry.min } : {}),
+          ...(entry.max !== undefined ? { max: entry.max } : {}),
+          ...(entry.nullable ? { nullable: true } : {}),
+          ...(entry.chars !== undefined ? { chars: entry.chars } : {}),
+          always: entry.access !== 'change',
+        },
+      ]
+    })
+  }
+
+  /** Sets one row with the same checks as `change_settings`; whoever calls it has asked the user. */
+  async set(id: SettingId, value: unknown): Promise<void> {
+    const snapshot = await this.deps.read()
+    const ctx = this.context(snapshot, await this.deps.local())
+    const row = this.rowOf(id, ctx)
+    if (!row || !changeable(row.entry) || lockedNow(id, snapshot.file, null)) {
+      throw new Refusal(`${id} cannot be changed here.`)
+    }
+    const coerced = coerce(row.entry, ctx, null, value)
+    if ('error' in coerced) throw new Refusal(`${id} ${coerced.error}.`)
+    await this.applyItems([{ row, to: coerced.value }], snapshot)
   }
 
   /** Applies what the rows are to hold, to the settings file, plugin records, and memory routing. */

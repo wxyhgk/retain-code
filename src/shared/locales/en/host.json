@@ -424,6 +424,10 @@
     "withChanges_other": "{{text}} {{count}} files changed.",
     "marketPublish": "Wants to publish {{name}} to the Kettu Marketplace",
     "marketUnlist": "Wants to unlist {{name}} from the Kettu Marketplace",
+    "controlTree": {
+      "write": "Wants to change {{path}} in Kettu",
+      "run": "Wants to run {{path}} in Kettu"
+    },
     "settingsChange_one": "Wants to change {{count}} setting",
     "settingsChange_other": "Wants to change {{count}} settings",
     "sshAccess_one": "Requests SSH access to {{count}} server",
@@ -2443,6 +2447,12 @@
     "parentNotFound": "Parent folder does not exist: {{path}}",
     "parentNotFolder": "Not a folder: {{path}}",
     "invalidName": "Invalid folder name: {{name}}"
+  },
+  "controlTree": {
+    "place": "Kettu control tree",
+    "run": "Run",
+    "unread": "(cannot be read)",
+    "grantHere": "Allow another computer’s agents on this computer itself."
   },
   "process": {
     "toolTimedOut": "{{name}} did not finish within {{ms}} ms"

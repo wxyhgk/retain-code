@@ -172,6 +172,11 @@ describe('the servers a session attaches with', () => {
       'ssh_list_ports',
       'ssh_forward_port',
       'ssh_stop_forward',
+      // Reading Kettu's own state; every change waits for the user in Kettu's own card.
+      'control_list',
+      'control_read',
+      'control_write',
+      'control_run',
       'read_kettu_guide',
       // It only searches the descriptions of the tools behind the gateway.
       'find_tools',

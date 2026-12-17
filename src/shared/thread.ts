@@ -24,6 +24,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import type { ControlChange } from './control-tree'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
@@ -2078,6 +2079,11 @@ export interface SettingsChangeEntry {
   /** When an unanswered card counts as declined, in the host's milliseconds; null when not asked. */
   expiresAt: number | null
   outcome: SettingsChangeOutcome | null
+  /**
+   * A change or an action through the control tree, whose one item shows its path and its values as
+   * JSON. It is no row of Settings and has no undo.
+   */
+  control?: ControlChange
   /** Set when a paired device gave the answer; the host's own windows give none. */
   device?: FromDevice
   /** The agent's entry before it, to put it back after a replay. */
@@ -4556,6 +4562,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.asked === 'boolean' &&
         (value.expiresAt === null || typeof value.expiresAt === 'number') &&
         (value.outcome === null || isSettingsChangeOutcome(value.outcome)) &&
+        (value.control === undefined || isControlChange(value.control)) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'ssh_access':
@@ -4728,6 +4735,16 @@ function isSettingChangeItem(value: unknown): value is SettingChangeItem {
     typeof value.section === 'string' &&
     (value.item === null || typeof value.item === 'string') &&
     typeof value.row === 'string'
+  )
+}
+
+function isControlChange(value: unknown): value is ControlChange {
+  return (
+    isRecord(value) &&
+    (value.kind === 'write' || value.kind === 'run') &&
+    typeof value.path === 'string' &&
+    (value.description === undefined || typeof value.description === 'string') &&
+    (value.grantable === undefined || value.grantable === true)
   )
 }
 

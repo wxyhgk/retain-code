@@ -20,6 +20,7 @@ export const KETTU_BUILTIN_GROUPS = [
   'computer',
   'ssh',
   'reports',
+  'control',
 ] as const
 
 export type KettuBuiltinGroup = (typeof KETTU_BUILTIN_GROUPS)[number]
@@ -47,6 +48,7 @@ export const BUILTIN_GROUP_SKILL: Readonly<Partial<Record<KettuBuiltinGroup, str
   mcp: 'kettu-mcp',
   bots: 'kettu-bots',
   ssh: 'kettu-ssh',
+  control: 'kettu-control',
 }
 
 /** 内置 `kettu-*` Skill 名称到所属内置 MCP 能力组的反向映射。 */
@@ -75,6 +77,7 @@ export const BUILTIN_MCP_PRESETS: Readonly<
     'genui',
     'sessions',
     'workflows',
+    'control',
   ],
   minimal: [
     'artifacts',
@@ -92,6 +95,7 @@ export const BUILTIN_MCP_PRESETS: Readonly<
     'computer',
     'ssh',
     'reports',
+    'control',
   ],
 }
 

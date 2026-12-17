@@ -1364,6 +1364,7 @@
       "mcp": "MCP servers",
       "bots": "Bots",
       "ssh": "SSH servers",
+      "control": "Control tree",
       "plugins": "Plugins"
     },
     "new": "New",

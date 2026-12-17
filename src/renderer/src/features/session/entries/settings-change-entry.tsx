@@ -28,6 +28,7 @@ import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { ControlChangeCard, ControlChangeLine } from './control-change-entry'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
 import { useAnswering } from './use-answering'
@@ -48,6 +49,15 @@ export const SettingsChangeEntry = memo(function SettingsChangeEntry({
   const entry = useEntry(sessionId, entryId, 'settings_change')
   const animation = useEntryAnimation(sessionId, entryId)
   if (!entry) return null
+  const { control } = entry
+  if (control) {
+    const shown = { sessionId, entry: { ...entry, control }, className: animation }
+    return entry.outcome === null ? (
+      <ControlChangeCard {...shown} agentName={agentName} />
+    ) : (
+      <ControlChangeLine {...shown} />
+    )
+  }
   return entry.outcome === null ? (
     <SettingsCard sessionId={sessionId} entry={entry} agentName={agentName} className={animation} />
   ) : (

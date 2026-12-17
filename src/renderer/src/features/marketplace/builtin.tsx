@@ -13,6 +13,7 @@ import {
   ComputerTerminal01Icon,
   Flag01Icon,
   Flowchart01Icon,
+  HierarchyFilesIcon,
   Message01Icon,
   Note01Icon,
   PlugSocketIcon,
@@ -84,6 +85,7 @@ const GROUPS: { id: McpToolGroup; icon: IconSvgElement }[] = [
   { id: 'marketplace', icon: Store01Icon },
   { id: 'computer', icon: ComputerIcon },
   { id: 'ssh', icon: CommandLineIcon },
+  { id: 'control', icon: HierarchyFilesIcon },
   { id: 'reports', icon: Flag01Icon },
   { id: 'plugins', icon: PuzzleIcon },
 ]

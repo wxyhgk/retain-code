@@ -84,6 +84,7 @@ const TOPIC_TO_GROUP: Readonly<Record<GuideTopic, KettuBuiltinGroup>> = {
   bots: 'bots',
   genui: 'genui',
   ssh: 'ssh',
+  control: 'control',
 }
 
 /** 判断指定内置能力组在当前环境条件与用户裁剪配置下是否处于有效开启状态。 */
@@ -234,6 +235,9 @@ export function guidePrompt(
   if (topicVisible('settings')) {
     uses.push(['find or change a Kettu setting', ['settings']])
   }
+  if (topicVisible('control')) {
+    uses.push(["see or work Kettu's own features as a tree of paths", ['control']])
+  }
   if (topicVisible('routines')) {
     uses.push(['set up or change something that runs on a schedule', ['routines']])
   }
@@ -288,6 +292,7 @@ function tieredParts(flags: GuideFlags): string {
   if (isGuideGroupEnabled('marketplace', flags)) partsList.push('the Kettu Marketplace')
   if (isGuideGroupEnabled('mcp', flags)) partsList.push('MCP servers')
   if (isGuideGroupEnabled('settings', flags)) partsList.push('settings')
+  if (isGuideGroupEnabled('control', flags)) partsList.push("Kettu's control tree")
   if (partsList.length === 0) return ''
   if (partsList.length === 1) return partsList[0]!
   return `${partsList.slice(0, -1).join(', ')} and ${partsList.at(-1)}`

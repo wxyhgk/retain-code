@@ -418,6 +418,10 @@
     "withChanges_other": "{{text}}改动了 {{count}} 个文件。",
     "marketPublish": "想把 {{name}} 发布到 Kettu 市场",
     "marketUnlist": "想把 {{name}} 从 Kettu 市场下架",
+    "controlTree": {
+      "write": "想修改 Kettu 里的 {{path}}",
+      "run": "想运行 Kettu 里的 {{path}}"
+    },
     "settingsChange_other": "想修改 {{count}} 项设置",
     "sshAccess_other": "请求 SSH 访问 {{count}} 台服务器",
     "sshExec_other": "请求在 {{count}} 台服务器执行 SSH 命令",
@@ -2426,6 +2430,12 @@
     "parentNotFound": "上级文件夹不存在：{{path}}",
     "parentNotFolder": "不是文件夹：{{path}}",
     "invalidName": "无效的文件夹名称：{{name}}"
+  },
+  "controlTree": {
+    "place": "Kettu 控制树",
+    "run": "运行",
+    "unread": "（读不到）",
+    "grantHere": "请在这台电脑上允许其他电脑的智能体。"
   },
   "process": {
     "toolTimedOut": "{{name}} 没有在 {{ms}} 毫秒内完成"

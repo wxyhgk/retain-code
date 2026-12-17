@@ -654,6 +654,30 @@ describe('main host-bridge', () => {
     }
   })
 
+  it('forwards a control tree call to its computer and says when that one is too old', async () => {
+    const callHost = vi.fn(async (hostId: string, method: string, params: unknown) => {
+      if (hostId === 'old') {
+        throw new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
+      }
+      return { ok: true, value: params }
+    })
+    const hosts = [makeHost({ id: 'new' }), makeHost({ id: 'old', name: 'Old Mac' })]
+    const openHostIds = new Set(['new', 'old'])
+    const call = { kind: 'read', path: '/settings/general/language' } as const
+    const forward = (hostId: string) =>
+      handleHostBridgeCall({
+        hosts,
+        openHostIds,
+        callHost,
+        call: { kind: 'control_tree', hostId, call },
+      })
+    expect(await forward('new')).toEqual({ ok: true, data: { ok: true, value: call } })
+    expect(callHost).toHaveBeenCalledWith('new', 'controlTree.remote', call)
+    const old = await forward('old')
+    expect(old).toMatchObject({ ok: false, code: 'failed' })
+    expect(JSON.stringify(old)).toContain('newer version')
+  })
+
   it('routes computer_call and computer_control to target desktop host and reports clear fallback on older hosts (#5903)', async () => {
     const hosts: HostStatus[] = [
       makeHost({ id: 'mac-new', name: 'Studio Mac', platform: 'darwin' }),

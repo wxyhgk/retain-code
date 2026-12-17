@@ -1337,6 +1337,7 @@
       "mcp": "MCP 服务器",
       "bots": "Bots",
       "ssh": "SSH 服务器",
+      "control": "控制树",
       "plugins": "插件"
     },
     "new": "新",
