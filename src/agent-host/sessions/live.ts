@@ -1,0 +1,612 @@
+// A live session, its turn and what it waits for.
+
+import type {
+  ContextBreakdown,
+  LastTurnLimit,
+  PlanProgress,
+  StartNotice,
+  StillRunning,
+} from '@shared/agent-host'
+import type { ControlOutcome } from '@shared/control'
+import type { WorkflowCardTool } from '@shared/mcp-call'
+import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
+import type { SessionAlwaysAllowAction, TaskPermissionPolicy } from '@shared/permission-modes'
+import type { CacheSample } from '@shared/prompt-cache'
+import type { PortDevice } from '@shared/remote/device'
+import type { PermissionScope } from '@shared/routines'
+import type {
+  AgentId,
+  ConfigOption,
+  FromDevice,
+  FromSession,
+  Patch,
+  PendingElicitation,
+  PendingQuestion,
+  PendingSessionProvider,
+  PermissionOption,
+  PlanItem,
+  QueuedPrompt,
+  SessionProviderView,
+  ThreadState,
+  ToolEntry,
+  UserContent,
+} from '@shared/thread'
+import { ReplayKeeper } from '../artifacts/entries'
+import type { AgentConnection, PermissionAnswer, SessionTarget } from '../connection'
+import type { MarkerSuggestStatus } from '../next-message-marker'
+import type { SessionBridgeLease } from '../providers/adapters'
+import { ToolActivity } from '../session-activity'
+import type { TurnScope } from '../session-updates'
+import type { ModeRank, StartedScope } from '../started-mode'
+import type { SessionRecord } from '../storage'
+import type { PositionedEntry, StoredBlob } from '../threads/model'
+import type { TitleState } from './titles'
+
+/** Bot 汇报/唤醒回合的保守型静默超时监测状态。 */
+export interface SilentStallState {
+  timer: ReturnType<typeof setTimeout> | null
+  /** 当前发送尝试是否已观测到真实流式输出、思考、工具调用、权限请求或后台活动。 */
+  active: boolean
+  /** 本回合已执行的静默唤醒重试次数（上限为 1 次）。 */
+  retries: number
+  /** 唤醒 `runTurn` 中 `Promise.race` 的静默触发回调。 */
+  onStall: (() => void) | null
+}
+
+export type Failure = (
+  | { action: 'create' }
+  | { action: 'load' }
+  | { action: 'resume' }
+  | { action: 'prompt'; content: UserContent[]; entryId: string | null; interSession?: boolean }
+) & { codexProvider?: boolean }
+
+/** The port that sent a turn and the paired device it served then, null for a window's. */
+export interface TurnSender {
+  portId: string
+  device: PortDevice | null
+}
+
+export interface TurnCacheCheck {
+  /** Whether the existing pre-send cache expiry notice already covered this turn's expiry. */
+  knownExpiredBeforeSend: boolean
+  /** Known cache TTL before the turn started, if any (from `expiryOf` / `knownExpiry`). */
+  knownTtlBeforeSend: number | null
+  /** Timestamp of the last request before this turn started, if any. */
+  lastRequestAtBeforeSend: number | null
+  /** Most recent request timestamp observed during this turn, for mid-turn TTL expiry checks. */
+  lastObservedRequestAt: number | null
+  /** Confirmed TTL expiry observed when cache was not already covered by the pre-send notice. */
+  expiredMidTurn: boolean
+  /** Confirmed compaction completed between the baseline turn and the end of this turn. */
+  compacted: boolean
+  /** Number of model requests observed during this turn. */
+  requestCount: number
+}
+
+/** 回合取消链路的关键阶段单调时间戳（毫秒），用于定位停止卡顿阶段（#4721 / #4722）。 */
+export interface TurnCancelTrace {
+  requestedAt: number
+  dispatchedAt: number | null
+  dispatchOutcome: 'sent' | 'raced' | 'failed' | 'no_connection' | 'before_prompt' | null
+  promptExitedAt: number | null
+  promptOutcome: string | null
+  fallbackTriggered: boolean
+}
+
+export interface Turn {
+  /** Stable host-generated identifier for this turn (used to deduplicate auto inbox reports). */
+  turnId: string
+  startedAt: number
+  /** Start of the active reply segment, reset on wakeup or follow-up after background wait. */
+  segmentStartedAt: number
+  /** Whether the current reply segment already emitted `turn_end` upon entering background wait. */
+  settledByWait: boolean
+  /** Whether the current reply segment already marked unread / sent `turn-ended` attention on wait. */
+  notifiedByWait: boolean
+  /** Entry id of the `turn_end` emitted on background wait so `endTurn` can attach usage to it. */
+  waitingTurnEndId: string | null
+  /** As the user wrote it, with the attachments as their records show them. */
+  content: UserContent[]
+  /** The message as it came in, given back when the turn fails before the agent added anything. */
+  written: UserContent[]
+  /** The records the prompt was sent with, released as the turn ends unless it is given back. */
+  attachments: string[]
+  /** The user entry the turn started with, which shows how its attachments went. */
+  entryId: string | null
+  /** Steered caller prompt entry that should trigger a completion report when this turn ends. */
+  reportEntryId?: string
+  /** Set when `stop_session` cancels this turn so no redundant stop report wakes the caller. */
+  suppressReport?: boolean
+  /** The token ceiling that stopped this turn, which its report names. */
+  tokenLimit?: number
+  /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
+  markReadOnEnd?: boolean
+  /** The window or device that sent the message, which a failed turn gives it back to. */
+  portId: string | null
+  ended: boolean
+  cancelRequested: boolean
+  /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
+  promptDispatched?: boolean
+  /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
+  cancelTrace?: TurnCancelTrace
+  fallback: ReturnType<typeof setTimeout> | null
+  /** Aborts an in-flight poisoned-process backoff timer immediately on cancel, close, or shutdown. */
+  agyPoisonRetryAbort?: (() => void) | null
+  /** Bot 汇报/唤醒回合的保守型静默超时探针状态；普通回合或未启用时为 null。 */
+  silentStall: SilentStallState | null
+  /** The agent reported a request of the session's thread during the turn. */
+  requested: boolean
+  /** The agent started it between the host's turns, with no message, and says when it ends. */
+  byAgent: boolean
+  /** 本回合启动前上一轮留下的限额窗口信息（`openTurn` 清除 `lastTurn` 前捕获，用于判定同窗口重复失败）。 */
+  priorLimit: LastTurnLimit | null
+  /** True when this turn carries an inter-session message or child completion report. */
+  interSession: boolean
+  /** True when a user explicitly retried a failed `bot_work` turn and may recreate a removed clean worktree. */
+  recoverGoneWorktree?: boolean
+  /** Trailing `turn_failed` notice id from a manual retry so an output-free re-failure updates in place. */
+  retryNoticeId: string | null
+  /** Whether the turn added visible output, work, or steered input to the thread. */
+  hadOutput: boolean
+  /** Told once it has ended, as an edit from a message waits for the turn it stops. */
+  ends: (() => void)[]
+  /** The next message the agent's tool suggested in the turn, shown once it ends normally. */
+  suggestion: string | null
+  /** Next-message suggestion outcome extracted from a hidden reply-tail marker. */
+  markerSuggestion: { text: string | null; status: MarkerSuggestStatus } | null
+  /** Provider turn id reported when the turn finished (e.g. Codex turn id for `thread/sample`). */
+  providerTurnId: string | null
+  /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
+  cacheCheck: TurnCacheCheck
+  /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
+  autoCompact?: {
+    replay?: {
+      content: UserContent[]
+      written: UserContent[]
+      entryId: string | null
+      portId: string | null
+      interSession: boolean
+      userTurn: boolean
+      channelTurn?: boolean
+    }
+    chosen?: boolean
+    chosenInterSession?: boolean
+    noticeId?: string | null
+    reason?: string | null
+  }
+}
+
+/** What `sessions.prepare` asks for: the agent and where the session will work. */
+export interface PrepareParams {
+  agentId: AgentId
+  projectPath: string | null
+  parentId?: string
+  provider?: SessionProviderView | null
+  explicitOfficial?: boolean
+}
+
+/** A session opened for a window's New session, outside the index until its first message. */
+export interface Prepared {
+  portId: string
+  /** The agent, folder and parent it was asked for, so a request for the same one reuses it. */
+  key: string
+  params: PrepareParams
+  openedAt: number
+  notices: StartNotice[]
+  /** Settles once its values are set; rejects as the prepare fails. */
+  opening: Promise<void>
+  /** Its scratch folder was made for it, so it goes with it while still empty. */
+  scratch: boolean
+  /** Whether `newSession` was launched with the harness full-access flag. */
+  fullAccess: boolean
+  /** Resolves once an in-flight `adopt` either claims this session or declines it. */
+  adopting: Promise<void> | null
+  unwatch: (() => void) | null
+}
+
+/** A window's prepared sessions: the one New session shows, and the one opening in its place. */
+export interface PreparedSlot {
+  current: Live | null
+  next: Live | null
+  /** The agent's settings changed since `current` opened, so a send waits for `next`. */
+  stale: boolean
+  /** The window's last prepare, which its agent refused until it signs in, as it asked for it. */
+  refused: PrepareParams | null
+}
+
+export interface PendingRequest {
+  requestId: string
+  toolEntryId: string
+  options: PermissionOption[]
+  questions?: PendingQuestion[]
+  /** A plan to approve, whose answer names the mode it builds in. */
+  plan: boolean
+  elicitation?: PendingElicitation
+  /** Raised while no turn ran, as a plan Codex proposes once its turn has ended. */
+  outsideTurn: boolean
+  /** The agent waits for nothing: the request outlasts its turn and never holds the session. */
+  nonBlocking: boolean
+  /** Whether Kettu's command-safety heuristic flagged this request as high-risk/destructive. */
+  heuristicRisky: boolean
+  /** Kettu-synthesized session-level "Always allow in this session" metadata when offered. */
+  sessionAllow?: {
+    allowOnceId: string
+    action: SessionAlwaysAllowAction
+  }
+  /** Kettu-synthesized Bot-scoped persistent MCP tool authorization metadata when offered. */
+  botMcpAllow?: {
+    botId: string
+    server: string
+    tool: string
+    allowOnceId: string
+  }
+  answer(answer: PermissionAnswer): void
+}
+
+/**
+ * The mode of a session another session's agent, plugin, or workflow started: the starter's
+ * server-verified rank (null for an unranked harness), the mode it asked for, the server-verified
+ * host/project scope relationship, and the resolved ceiling once the agent's own mode is known.
+ */
+export interface StartedModeHold {
+  starter: ModeRank | null
+  wanted: string | null
+  scope: StartedScope
+  ceiling: ModeRank | null
+}
+
+export interface Live extends TitleState {
+  id: string
+  record: SessionRecord
+  /** The library as the agent last attached with it, from `SessionMcp.libraryPrint`. */
+  libraryPrint?: Record<string, string>
+  saved: boolean
+  thread: ThreadState
+  seq: number
+  queue: Patch[]
+  timer: ReturnType<typeof setTimeout> | null
+  timerMode: 'normal' | 'stream' | null
+  /** How much of the queue is known to be streamed text alone, while `timer` waits in `stream`. */
+  streamOnlyUpTo: number
+  lastFlushAt: number
+  counter: number
+  scope: TurnScope
+  replaying: boolean
+  turn: Turn | null
+  /** For a subagent: whether its own work is running, from its last state. */
+  childRunning: boolean
+  childStartedAt: number | null
+  mentioned: boolean
+  permissions: Map<string, PendingRequest>
+  /** Escalated work-session requests waiting for the user in this Bot main chat, by request id. */
+  workRequests: Map<
+    string,
+    { entryId: string; workSessionId: string; permission: NonNullable<ToolEntry['permission']> }
+  >
+  /** Who answered the latest requests, by request id: a device, or null for a window. */
+  answered: Map<string, FromDevice | null>
+  /** Each waiting new origin's entry, by `originKey`. */
+  origins: Map<string, string>
+  /** Publish cards that outlived the turn that opened them, which no turn waits on. */
+  lateCards: Set<string>
+  /** Who answered the latest new origins, by entry id: a device, or null for a window. */
+  originsAnswered: Map<string, FromDevice | null>
+  /** Each first use of an app that waits for the user: its entry, by the request's id. */
+  apps: Map<number, string>
+  /** Who answered the latest first uses of apps, by entry id: a device, or null for a window. */
+  appsAnswered: Map<string, FromDevice | null>
+  /** Each setup a call waits on: its entry, by the request's id. */
+  setups: Map<number, string>
+  /** Each blocking macOS file access request waiting on the user: its entry, by request id. */
+  fileAccessRequests: Map<number, string>
+  /** The step the agent asked the user to do on its page, and the first answer a client gave. */
+  ask: {
+    entryId: string
+    answer: { outcome: ControlOutcome; device: FromDevice | null } | null
+  } | null
+  /** Who answered the latest control asks, by entry id: a device, or null for a window. */
+  asksAnswered: Map<string, FromDevice | null>
+  /** When each request that waits began to, by the id `waitingIds` gives it. */
+  waitingSince: Map<string, number>
+  /** The tool calls its thread runs now, for the summary's activity. */
+  activity: ToolActivity
+  /** Who sent the latest turn: a window's or a device's port, and the device it serves. */
+  sender: TurnSender | null
+  failure: Failure | null
+  /** The sign-in notices it shows, settled once the agent reports it is signed in. */
+  signInNotices: string[]
+  unread: boolean
+  /** The current error was in front of the user, so the row no longer marks it. */
+  errorSeen: boolean
+  connection: AgentConnection | null
+  /** Agent id that owns `connection` while attached, preventing cross-agent connection reuse. */
+  connectionAgentId: AgentId | null
+  /** Active per-process token lease held against the local protocol bridge, when converted. */
+  bridgeLease: SessionBridgeLease | null
+  /** Last bridge lease token attached to this session, kept for post-exit conversion error lookup. */
+  lastBridgeToken: string | null
+  target: SessionTarget
+  opening: Promise<void> | null
+  /** `session/resume` for a session brought back from its stored thread, shared by its callers. */
+  attaching: Promise<AgentConnection> | null
+  /** Aborts an in-flight `attachStored` when the turn is cancelled or the session closes. */
+  attachAbort: AbortController | null
+  /** Teardown of a stale or unresponsive connection that the next attach waits on. */
+  detaching: Promise<void> | null
+  /** Exclusive token held across an agent or provider handoff until the next turn starts. */
+  handoff: symbol | null
+  /** Monotonic lifecycle generation bumped on handoff and close to invalidate stale awaits. */
+  handoffGeneration: number
+  /** Monotonic history generation bumped on rewind, put-back, branch switch, takeover, and undo. */
+  historyGeneration: number
+  /** Set while the session's tree closes, so no late update brings a child back. */
+  closing: boolean
+  /** Set while a native branch switch is in progress for this session. */
+  switchingBranch?: boolean
+  /** Set as it is deleted, or its project removed, so a start it interrupts fails `not_found`. */
+  removing: boolean
+  /** Each entry's position in the stored thread, which pages are read by. */
+  positions: Map<string, number>
+  /**
+   * The position from which `thread.order` holds every entry; 0 when it holds the whole thread.
+   * Before it, the agent, thought and tool entries stay in the store (`positions` still names
+   * them), and the rest stays here.
+   */
+  windowFrom: number
+  /** Reading back what the window left in the store, for what needs the whole thread. */
+  wholeLoading: Promise<void> | null
+  /** Until when memory keeps the whole thread it read back, for the work that read it. */
+  wholeUntil: number
+  /** Patches for entries the window left in the store, held while each is read back. */
+  lateLoads: Map<string, Patch[]>
+  nextPos: number
+  /** Entries changed since the last checkpoint. */
+  dirty: Set<string>
+  /** The stored part of the session view, or the head, changed since the last checkpoint. */
+  sessionDirty: boolean
+  /**
+   * The next checkpoint replaces the stored thread: after a replay, or a write that conflicted or
+   * replaced it. Only a thread memory holds whole is written so (`holdsWholeThread`).
+   */
+  rewrite: boolean
+  /** Checkpoints sent to the thread store, which the writes that fail compare. */
+  writes: number
+  /** 当前仍在 writer worker 执行中的 checkpoint 写入计数，用于对非 final 落盘做单飞背压合并。 */
+  inFlightWrites: number
+  /** 在途写入期间累积了新脏数据，待当前写入结束后立即合并补写一次。 */
+  checkpointPending: boolean
+  /** 最近一次持久化写入的结果 Promise，用于子代理卸载前确认落盘完成。 */
+  lastWrite: Promise<boolean>
+  /** Writes that failed in a row, and when the next may go; 0 while they succeed. */
+  writeFailures: number
+  retryAt: number
+  /** The thread says the disk is full, until a write succeeds again. */
+  fullNoticed: boolean
+  /** Entry id of the latest agent_stopped notice emitted by failTurn, for exit-detail enrichment. */
+  cutNoticeId: string | null
+  /** A replay failed partway, so the thread is not stored until one completes. */
+  partial: boolean
+  /** A replay resolved with zero entries, so an empty snapshot is not cached until entries arrive. */
+  emptyReplay: boolean
+  /** Bytes of sent attachments for the next checkpoint, by hash. */
+  blobs: Map<string, StoredBlob>
+  /** The entries the host keeps while a replay rebuilds the thread, which the agent does not send. */
+  keeper: ReplayKeeper | null
+  /** 宿主 MCP 刚执行完的工作流卡片工具结果队列，供 ACP 省略输出时按序补齐卡片元数据。 */
+  pendingWorkflowResults: {
+    tool: WorkflowCardTool
+    text: string
+    structured?: Record<string, unknown>
+  }[]
+  /** 重放前已缓存的工作流卡片工具输出，避免 `session/load` 重放省略输出导致卡片元数据丢失。 */
+  replayWorkflowResults: Map<
+    string,
+    { content: ToolEntry['content']; structured?: Record<string, unknown> }
+  > | null
+  /** Linked plan step session ids snapshotted before a replay reset so step-to-child links survive replay. */
+  replayPlanItems: PlanItem[] | null
+  checkpointTimer: ReturnType<typeof setTimeout> | null
+  /** Something was sent or set since it went live; one only opened to read is let go sooner. */
+  used: boolean
+  /** It attached as the user started typing, before anything was sent. */
+  typed: boolean
+  /** A new session's first message, in its thread already, to send once the session has started. */
+  first: {
+    content: UserContent[]
+    entryId: string
+    from?: FromSession
+    device?: FromDevice
+    kettu?: true
+    /** The user's own message (typed or from a paired device), so its turn is a user turn. */
+    user?: true
+    portId?: string
+  } | null
+  /** A first message that waits for its worktree's preparation, which sends it. */
+  heldFirst: Live['first']
+  /** Optional cancellation signal for non-interactive routine startup before its first prompt. */
+  startSignal?: AbortSignal
+  /** Ref-counted hold keeping a session alive between opening/preparation and prompt submission. */
+  promptSubmitHolds: number
+  /** Who queued each waiting prompt, by item id; apart from the queue, which every client sees. */
+  queuedBy: Map<string, string>
+  /** Client UI language (BCP 47 tag) of each waiting prompt, by item id. */
+  queuedLanguages: Map<string, string>
+  /**
+   * Lifecycle callbacks and due-checks for waiting prompts Kettu queued itself (such as workflow
+   * round handoffs or step reminders), keyed by queued item id.
+   */
+  kettuQueued: Map<string, KettuQueuedMeta>
+  /** In-flight steering attempts keyed by queued item id to coordinate removal and delivery. */
+  steeringInFlight: Map<
+    string,
+    {
+      item: QueuedPrompt
+      phase: 'preparing' | 'sending'
+      cancelled: boolean
+      promise: Promise<'steered' | 'promptRequired' | 'cancelled'>
+    }
+  >
+  /** Active interruptible waits (such as clock.sleep or Claude's Sleep) in the running turn. */
+  interruptibleWaits: Set<string>
+  /** Prevents concurrent interruptible-wait wakeups on the same session. */
+  wakingInterruptible: boolean
+  /** The last turn began with the user's own message, which owes no step report. */
+  userTurn: boolean
+  /** The last turn arrived from an external channel (Telegram/Slack/Feishu/etc., DM or group). */
+  channelTurn: boolean
+  /** The values New session chose, set once `session/new` answers, also after a sign-in. */
+  startValues: Record<string, string | boolean>
+  /** Categories explicitly configured by a Bot so external folder default changes never strip them. */
+  explicitStartCategories?: Set<ConfigOption['category']>
+  /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
+  skipRememberKeys?: Set<string>
+  /** Mode option ids populated solely from remembered state, dropped silently if unoffered. */
+  rememberedModeKeys?: Set<string>
+  /** Mode option ids auto-inherited from a parent session, re-clamped against live `session/new` choices. */
+  inheritedModeKeys?: Set<string>
+  /** A turn the host ended after a Stop the agent did not confirm, until its prompt is answered. */
+  unansweredCancel: Turn | null
+  /**
+   * Work runs on after its tool call ended. An agent that says when that work ends sets it back;
+   * for one that does not, it stays set until the agent exits.
+   */
+  background: boolean
+  /** The agent sent its full list of background work, background subagents among it. */
+  backgroundListed: boolean
+  /** What runs on after its turn as its last summary said. */
+  stillShown: StillRunning | null
+  /** 计划进度缓存是否已失效，仅在计划条目变更、重放或截断时置脏。 */
+  planProgressDirty: boolean
+  /** 缓存的最近一次计划进度，避免每次组装 summary 倒扫整条会话线程。 */
+  cachedPlanProgress: PlanProgress | null
+  /** Jobs the agent scheduled to wake the session later, such as cron and /loop wakeups. */
+  scheduled: number
+  /** Why it last kept its agent while idle, so a change of reason is logged once. */
+  held: string | null
+  /** The agent runs a turn of its own, which shows as the session's once no other turn runs. */
+  agentTurn: boolean
+  /** Prevents concurrent auto-steering while the session is waiting on background work. */
+  autoSteering: boolean
+  /** Set while it is a prepared session, not yet in the index. */
+  prepared: Prepared | null
+  /** A run's session: the mode it must start in, its scope, extra read roots, and its first turn's course. */
+  routineMode: string | null
+  routineScope: PermissionScope | null
+  routineReadRoots: readonly string[]
+  routineTurnStarted: boolean
+  routineTurnEnded: boolean
+  /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
+  botTurn: boolean
+  /** A session another session's agent or a workflow started: what its mode is held to. */
+  startedMode: StartedModeHold | null
+  /** Task-level permission policy handed to a workflow step session, if any. */
+  taskPermission: TaskPermissionPolicy | null
+  /** True when this task step session lacks Kettu MCP and reports via a fenced JSON block. */
+  stepStructuredReport: boolean
+  /** Fallback first-turn prompt used if a task step session attaches without Kettu MCP. */
+  stepFallbackPrompt: string | null
+  /** Session-scoped in-memory auto-allow for Kettu-gated Pi workflow step sessions. */
+  sessionAlwaysAllow: boolean
+  /** Since when nothing has needed its agent, and since when no port has shown it in front. */
+  idleSince: number | null
+  hiddenSince: number | null
+  releaseTimer: ReturnType<typeof setTimeout> | null
+  /** 已结束子代理的延迟卸载定时器。 */
+  unloadTimer: ReturnType<typeof setTimeout> | null
+  /** 当前 agy 进程周期内累计完成的不同子代理 ID 集合，用于触发空闲热回收。 */
+  agyCompletedSubagentIds: Set<string>
+  /** Deferred release reason queued while this session was busy or held; released once idle. */
+  releaseAfterIdle: string | null
+  /** True when this session's current `agy acp` subprocess had an empty/poisoned model table. */
+  agyPoisonedProcess: boolean
+  /** The version of the harness's program its agent runs, when the agent says. */
+  harnessVersion: string | null
+  /**
+   * Set as it resumes within its prompt cache's lifetime, until its first request says how much
+   * of the cache it read: the context it had before, in tokens.
+   */
+  resumeRead: { before: number; lastRequestAt: number; expiresAt: number } | null
+  /** Most recent completed turn's measured prompt cache sample, used as baseline for the next turn. */
+  lastCacheSample: CacheSample | null
+  /** Whether a compaction completed after the latest baseline turn. */
+  compactedSinceBaseline: boolean
+  /** Guard preventing repeated auto-compact loops within one context-overflow episode. */
+  contextOverflowCompactTried: boolean
+  /** Prevents duplicate standalone context-overflow notices within one overflow episode. */
+  contextOverflowNoticeShown: boolean
+  /** When its model list was last read again, and the read running now. */
+  modelsReadAt: number | null
+  modelsRead: Promise<void> | null
+  /** The models a read again added to a list its agent process gave when it attached. */
+  refreshedModels: Set<string>
+  contextTimer: ReturnType<typeof setTimeout> | null
+  contextDueAt: number
+  contextDirty: boolean
+  /** A read due though no port shows the session, as after its turn ended. */
+  contextOwed: boolean
+  contextRevision: number
+  contextFailures: number
+  contextReadAt: number
+  /** Incremented whenever the agent directly reports usage or rewinds it; prevents stale context reads from reverting it. */
+  usageVersion: number
+  /** The usageVersion that the current `context.breakdown` was measured against. */
+  contextUsageVersion: number
+  /** Latest accepted disk breakdown, preserved across pending clears to detect stale pre-compaction reads. */
+  lastBreakdown: ContextBreakdown | null
+  /** Latest completed main-thread request, preserved when checkpointing mid-request. */
+  lastCompletedRequest: SessionLastRequest | null
+  /** The agent that asked for this session to be archived once its running turn ends. */
+  archiveAfterTurn: string | null
+  /** Send now stopped the running turn, so the queue's first prompt goes when the turn ends. */
+  sendNext: boolean
+  /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
+  sendNextInterSession: boolean
+  /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
+  pendingInterSession: QueuedPrompt[]
+  /** Micro-batch timer coalescing simultaneous inter-session reports into one delivery. */
+  interSessionTimer: ReturnType<typeof setTimeout> | null
+  /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
+  deliveringInterSession: boolean
+  /** The entries an edit from a message took out, at their positions, while `record.rewound` holds. */
+  setAside: PositionedEntry[] | null
+  /** The set-aside entries changed since the last checkpoint, which writes them whole. */
+  setAsideDirty: boolean
+  /**
+   * The position the next checkpoint drops the stored thread from, as an edit cut it there or a
+   * failed write is written again from there (`rewriteFrom`).
+   */
+  cutAt: number | null
+  /** The cut of the agent's own session for an edit, while it runs. */
+  rewinding: Promise<void> | null
+  /** 运行中预约的模型选项切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
+  pendingModelSwitch: { optionId: string; value: string; remember: boolean } | null
+  /** 运行中预约的模型服务商切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
+  pendingProviderSwitch: PendingSessionProvider | null
+  /** 回合结束后正在异步应用预约模型/服务商切换的 Promise，防止新发送或出队抢跑。 */
+  applyingPendingSwitch: Promise<void> | null
+  /** Whether Claude Code project hooks were explicitly skipped during this live session's attach. */
+  skippedClaudeHooks: boolean
+  /** True once the attached connection has emitted a live `commands` update for this session. */
+  commandsObserved: boolean
+  /** Finished provider turn id awaiting a deferred native sample once this session returns to view. */
+  unreadSuggestTurnId: string | null
+}
+
+export interface KettuQueuedMeta {
+  due?: () => boolean
+  wakeInterruptible?: boolean
+  onDelivered?: () => void
+  onDropped?: () => void
+}
+
+/** The page an answer to a new origin goes to: main's for '', else a desktop app's port. */
+export interface OriginTarget {
+  owner: string
+  requestId: number
+}
+
+export type FinishedTool = ToolEntry & { status: 'completed' | 'failed' }
+
+/** A connection to an agent that reports background tasks and can stop and read them. */
+export type TaskConnection = AgentConnection &
+  Required<Pick<AgentConnection, 'stopTask' | 'taskOutput'>>

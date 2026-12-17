@@ -59,21 +59,20 @@ import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
-  carriedBoundaryIndex,
-  CONTINUE_COLD_CACHE_IDLE_MS,
-  CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS,
-  CONTINUE_STAGGER_MS,
-  entryHolds,
-  forkCut,
-  forkSlice,
-  isolateCopiedEntries,
-  opensWithCommand,
   SessionManager,
   type BotWorkPermissionSnapshot,
   type SessionEvents,
   type SessionManagerDeps,
   type SessionTimings,
 } from './sessions'
+import { carriedBoundaryIndex, forkCut, forkSlice, isolateCopiedEntries } from './sessions/carry'
+import {
+  CONTINUE_COLD_CACHE_IDLE_MS,
+  CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS,
+  CONTINUE_STAGGER_MS,
+} from './sessions/limits'
+import { entryHolds } from './sessions/prompts'
+import { opensWithCommand } from './sessions/turns'
 import { fallbackTitle } from './session-titles'
 import {
   projectHooksFile,
@@ -103,6 +102,7 @@ import {
 import { decodeThreadLoad, ThreadStoreError, type ThreadStore } from './threads/store'
 import type { WorktreeInspection } from './worktrees/api'
 import type { WorktreeManager } from './worktrees/manager'
+import { sessionInternals } from './testing/session-internals'
 
 let dir: string
 const managers: SessionManager[] = []
@@ -1257,7 +1257,7 @@ describe('answering a problem report', () => {
     const turns = await sessions.historyTurns('s1')
     expect(turns).toMatchObject([{ number: 1, user: 'Fix it', reply: 'Fixed' }])
     expect(sessions.summary('s1').status).not.toBe('starting')
-    expect((sessions as unknown as { live: Map<string, unknown> }).live.has('s1')).toBe(false)
+    expect(sessionInternals<{ live: Map<string, unknown> }>(sessions).live.has('s1')).toBe(false)
   })
 
   it('writes what a live session holds before it finds in the stored messages', async () => {
@@ -1505,7 +1505,7 @@ describe('storing a thread again', () => {
       },
     )
     await sessions.load()
-    return { sessions, db, writes, internals: sessions as unknown as Internals }
+    return { sessions, db, writes, internals: sessionInternals<Internals>(sessions) }
   }
 
   const storedIds = (db: ThreadDb) => db.load('s1')?.entries.map(({ entry }) => entry.id)
@@ -1748,7 +1748,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
       },
     )
     await sessions.load()
-    return { sessions, db, entries, reads, internals: sessions as unknown as Internals }
+    return { sessions, db, entries, reads, internals: sessionInternals<Internals>(sessions) }
   }
   const ids = (entries: readonly { id: string }[]): string[] => entries.map(({ id }) => id)
 
@@ -5997,13 +5997,11 @@ describe('next-message suggestion clearing on send (#2903)', () => {
       expect((await sessions.snapshot(created.id))?.session.suggestion).toBe('Run tests'),
     )
     // Release the live session so the next send revives from stored history without memory-only suggestion.
-    await (
-      sessions as unknown as {
-        closeAll(records: SessionRecord[], keep: boolean): Promise<void>
-        recordOf(id: string): SessionRecord
-      }
-    ).closeAll(
-      [(sessions as unknown as { recordOf(id: string): SessionRecord }).recordOf(created.id)],
+    await sessionInternals<{
+      closeAll(records: SessionRecord[], keep: boolean): Promise<void>
+      recordOf(id: string): SessionRecord
+    }>(sessions).closeAll(
+      [sessionInternals<{ recordOf(id: string): SessionRecord }>(sessions).recordOf(created.id)],
       true,
     )
     batches.length = 0
@@ -6164,10 +6162,10 @@ describe('next-message suggestion clearing on send (#2903)', () => {
       const { sessions } = manager({}, { agents, threads, timings: { flushMs: 0 } })
       await sessions.load()
       const release = async (id: string) => {
-        const internal = sessions as unknown as {
+        const internal = sessionInternals<{
           closeAll(records: SessionRecord[], keep: boolean): Promise<void>
           recordOf(sessionId: string): SessionRecord
-        }
+        }>(sessions)
         await internal.closeAll([internal.recordOf(id)], true)
       }
 
@@ -8113,11 +8111,9 @@ describe('SessionManager.usages', () => {
     )
     await sessions.load()
     const created = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
-    const live = (
-      sessions as unknown as {
-        live: Map<string, { thread: { session: { usage: unknown } } }>
-      }
-    ).live.get(created.id)
+    const live = sessionInternals<{
+      live: Map<string, { thread: { session: { usage: unknown } } }>
+    }>(sessions).live.get(created.id)
     expect(live).toBeDefined()
     live!.thread.session.usage = liveUsage
 
@@ -8278,20 +8274,18 @@ describe('SessionManager.usages', () => {
 
     const liveAgy = await sessions.create({ agentId: 'antigravity', projectPath: '/repo' })
     const liveReported = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
-    const liveMap = (
-      sessions as unknown as {
-        live: Map<
-          string,
-          {
-            thread: {
-              order: string[]
-              byId: Record<string, unknown>
-              session: { usage: unknown }
-            }
+    const liveMap = sessionInternals<{
+      live: Map<
+        string,
+        {
+          thread: {
+            order: string[]
+            byId: Record<string, unknown>
+            session: { usage: unknown }
           }
-        >
-      }
-    ).live
+        }
+      >
+    }>(sessions).live
 
     const agyEntry = liveMap.get(liveAgy.id)!
     agyEntry.thread.session.usage = {
@@ -11296,11 +11290,9 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
 
     // Changing KETTU_AGY_SUGGEST to 'marker' and resuming the existing 'tool' session keeps 'tool'.
     process.env.KETTU_AGY_SUGGEST = 'marker'
-    await (
-      toolRun.sessions as unknown as {
-        closeAll(records: SessionRecord[], keep: boolean): Promise<void>
-      }
-    ).closeAll([savedTool!], true)
+    await sessionInternals<{
+      closeAll(records: SessionRecord[], keep: boolean): Promise<void>
+    }>(toolRun.sessions).closeAll([savedTool!], true)
     toolRun.mcpCalls.length = 0
     await toolRun.sessions.queue(toolSession.id, [{ type: 'text', text: 'Continue' }])
     await vi.waitFor(() => expect(toolRun.mcpCalls.length).toBeGreaterThanOrEqual(1))
@@ -22204,11 +22196,9 @@ describe('bot_target_access 卡片在关闭、超时与重启加载后的终态�
       )!
 
       // 模拟内存 botTargetWaits 丢失对应 waiter，但 live.origins 与卡片条目仍滞留 outcome=null。
-      const internalWaits = (
-        sessions as unknown as {
-          botTargetWaits: Map<string, { timer: ReturnType<typeof setTimeout> }>
-        }
-      ).botTargetWaits
+      const internalWaits = sessionInternals<{
+        botTargetWaits: Map<string, { timer: ReturnType<typeof setTimeout> }>
+      }>(sessions).botTargetWaits
       for (const wait of internalWaits.values()) clearTimeout(wait.timer)
       internalWaits.clear()
 
@@ -23079,8 +23069,8 @@ describe('startFromTool existing linked worktree resolution on win32 (#4259)', (
     await sessions.load()
 
     // 在 macOS/Linux 上模拟 Windows 路径时，`cwdOf` 会检查本地磁盘文件夹存在；将 `recreate` 标为已存在检查绕过不走磁盘创建。
-    const origCwdOf = (sessions as unknown as { cwdOf(live: unknown): Promise<string> }).cwdOf
-    ;(sessions as unknown as { cwdOf(live: { record: SessionRecord }): Promise<string> }).cwdOf =
+    const origCwdOf = sessionInternals<{ cwdOf(live: unknown): Promise<string> }>(sessions).cwdOf
+    sessionInternals<{ cwdOf(live: { record: SessionRecord }): Promise<string> }>(sessions).cwdOf =
       async (live) =>
         live.record.worktree?.cwd ?? live.record.worktree?.path ?? live.record.projectPath
 
@@ -23099,7 +23089,7 @@ describe('startFromTool existing linked worktree resolution on win32 (#4259)', (
       expect(newSessionCwds).toEqual([worktreeW])
       expect(addedProjects).toEqual([projectA])
     } finally {
-      ;(sessions as unknown as { cwdOf: typeof origCwdOf }).cwdOf = origCwdOf
+      sessionInternals<{ cwdOf: typeof origCwdOf }>(sessions).cwdOf = origCwdOf
     }
   })
 })
@@ -24343,10 +24333,10 @@ describe('frozen system prompt prefix snapshot & non-claude cache TTL release (#
     await sessions.load()
 
     const releaseAtOf = (sessionId: string) => {
-      const internal = sessions as unknown as {
+      const internal = sessionInternals<{
         live: Map<string, { agyCompletedSubagentIds: Set<string> }>
         releaseAt(live: unknown, at: number): { due: number; why: string } | null
-      }
+      }>(sessions)
       const live = internal.live.get(sessionId)!
       return { live, plan: internal.releaseAt(live, now) }
     }
@@ -24634,9 +24624,9 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
       await vi.waitFor(() => {
         const stored = storedById.get(created.id)
         expect(stored?.entries.some((item) => item.entry.kind === 'problem_report')).toBe(true)
-        expect((sessions as unknown as { live: Map<string, unknown> }).live.has(created.id)).toBe(
-          false,
-        )
+        expect(
+          sessionInternals<{ live: Map<string, unknown> }>(sessions).live.has(created.id),
+        ).toBe(false)
       })
       const storedSnap = await sessions.open(created.id)
       expect(storedSnap.entries.find((e) => e.kind === 'problem_report')).toMatchObject({
@@ -24665,18 +24655,14 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
 
       // 4. 再验证完整的 thread.reset 全量重放路径（prepareReplay -> loadSession -> finishReplay）：
       //    即使重放再次省略 wf-1/wf-2 的输出且不含隐藏的 report_problem 行，卡片与报告仍精准保留。
-      const liveForReplay = (
-        sessions as unknown as {
-          live: Map<string, unknown>
-          reconnect(live: unknown): Promise<void>
-        }
-      ).live.get(created.id)
+      const liveForReplay = sessionInternals<{
+        live: Map<string, unknown>
+        reconnect(live: unknown): Promise<void>
+      }>(sessions).live.get(created.id)
       expect(liveForReplay).toBeDefined()
-      await (
-        sessions as unknown as {
-          reconnect(live: unknown): Promise<void>
-        }
-      ).reconnect(liveForReplay)
+      await sessionInternals<{
+        reconnect(live: unknown): Promise<void>
+      }>(sessions).reconnect(liveForReplay)
       expect(runtime.connection.loadSession).toHaveBeenCalledTimes(2)
       const replayedSnap = await sessions.snapshot(created.id)
       expect(replayedSnap.entries.find((e) => e.id === 't:wf-1')).toMatchObject({
@@ -25556,11 +25542,11 @@ describe('report_problem 草稿卡保活与释放落盘保护 (#4621)', () => {
         }),
       ).toBe('added')
 
-      const internal = sessions as unknown as {
+      const internal = sessionInternals<{
         live: Map<string, unknown>
         release(live: unknown, why: string): void
         releasing: Map<string, Promise<void>>
-      }
+      }>(sessions)
       await vi.waitFor(() => {
         const stored = storedById.get(created.id)
         expect(stored?.entries.some((item) => item.entry.kind === 'problem_report')).toBe(true)
@@ -29362,13 +29348,13 @@ describe('message & external ID isolation across carried forks, boundaries, and 
       },
     )
     await sessions.load()
-    const internals = sessions as unknown as {
+    const internals = sessionInternals<{
       revive(id: string): Promise<{
         windowFrom: number
         thread: { byId: Record<string, ThreadEntry> }
         target: SessionTarget
       }>
-    }
+    }>(sessions)
     const live = await internals.revive('s-win')
     expect(live.windowFrom).toBeGreaterThan(0)
     // m:step-0 was trimmed out of live.thread.byId, yet hasEntry must still report it occupied.
@@ -33996,9 +33982,9 @@ describe('reviving stored sessions ignores stale subagent metadata on non-subage
       expect(liveParent.session.subagent).toBeNull()
 
       // A genuine child subagent revived via fill() must preserve its persisted subagent metadata.
-      const internals = sessions as unknown as {
+      const internals = sessionInternals<{
         revive(id: string): Promise<{ lastWrite: Promise<boolean> }>
-      }
+      }>(sessions)
       await internals.revive(childId)
       const liveChild = await sessions.snapshot(childId)
       expect(liveChild.session.origin).toBe('subagent')

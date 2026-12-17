@@ -10,12 +10,8 @@ import { Diagnostics } from '../diagnostics'
 import { indexText } from '../memory/index-text'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import {
-  botMemoryOnFinish,
-  SessionManager,
-  type SessionEvents,
-  type SessionMemoryDeps,
-} from '../sessions'
+import { SessionManager, type SessionEvents, type SessionMemoryDeps } from '../sessions'
+import { botMemoryOnFinish } from './attach'
 import { returnedFile, sessionsFile } from '../storage'
 
 describe('botMemoryOnFinish', () => {

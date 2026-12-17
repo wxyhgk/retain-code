@@ -10,13 +10,9 @@ import type { PermissionRequest, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import {
-  sameStillRunning,
-  sameSummaryValue,
-  SessionManager,
-  snapshotSummaryForDiff,
-  type SessionEvents,
-} from '../sessions'
+import { SessionManager, type SessionEvents } from '../sessions'
+import { sameStillRunning } from './activity'
+import { sameSummaryValue, snapshotSummaryForDiff } from './core'
 import { returnedFile, sessionsFile } from '../storage'
 
 const ALLOW_ONCE: PermissionOption[] = [

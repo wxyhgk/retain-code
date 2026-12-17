@@ -18,6 +18,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
+import { sessionInternals } from '../testing/session-internals'
 
 const ALLOW_AND_DENY: PermissionOption[] = [
   { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
@@ -1717,11 +1718,9 @@ describe("A Bot main chat's permissions in its workspace", () => {
       inheritAgentMode: false,
     })
     await vi.waitFor(() => expect(hClosed.sessions.summary(mainId).status).toBe('closed'))
-    const internalRecords = (
-      hClosed.sessions as unknown as {
-        records: Map<string, { config?: Record<string, string | boolean> }>
-      }
-    ).records
+    const internalRecords = sessionInternals<{
+      records: Map<string, { config?: Record<string, string | boolean> }>
+    }>(hClosed.sessions).records
     internalRecords.get(mainId)!.config = { model: 'o3' }
     expect(hClosed.sessions.starterRank(mainId)).toBe(4)
   })

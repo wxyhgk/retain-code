@@ -1,0 +1,2029 @@
+// Opening a session with its agent: the first attach, the reconnect, and the replay of its thread.
+
+import { isFullAccessMode } from '@shared/agents'
+import {
+  harnessOf,
+  threadFromSnapshot,
+  type ConfigOption,
+  type Patch,
+  type SessionSnapshot,
+  type ThreadEntry,
+} from '@shared/thread'
+import { pathKey } from '../../node/paths'
+import { isValueOf } from '../agent-options'
+import { agentError, type AgentRuntime } from '../agents'
+import { agentEntryBefore } from '../artifacts/entries'
+import { OPTION_IDS as CLAUDE_OPTION_IDS } from '../claude/config'
+import { parseCodexResumeProviderError } from '../codex/connection'
+import { lostValues } from '../config-notice'
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type SessionOptions,
+  type SessionSetup,
+  type SessionTarget,
+} from '../connection'
+import { HostError } from '../errors'
+import { t } from '../i18n'
+import { parseOmpModelRestoreError } from '../omp/session-restore'
+import { managedProviderKey } from '../providers/backup'
+import type { PreparedSessionProviderLaunch } from '../providers/manager'
+import { modelOf, newTurnScope } from '../session-updates'
+import type { OutsideValues, SessionRecord } from '../storage'
+import {
+  settled,
+  splitLinks,
+  type ImageMode,
+  type StoredThread,
+  type StoredWindow,
+} from '../threads/model'
+import type { StoredOrigin } from '../threads/origins'
+import { isTakeoverCarry, RECOVERED_CARRY_ID } from './carry'
+import type { SessionManagerDeps } from './deps'
+import type { Live } from './live'
+import { resentOnResume } from './option-values'
+import { idNumber, workDir } from './records'
+import { isEmptyStoredThread, storedContext, storedMetrics, storedSide } from './thread-entries'
+import { isIgnoredCodexTitle } from './titles'
+import { isPiResumeStartExit, unknownSession } from './turn-errors'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
+
+/** The choice of a Claude Code model option that runs the model `id` names, suffix and all. */
+function claudeModelChoice(option: ConfigOption, id: string): string | null {
+  const choices = option.choices ?? []
+  const named = (value: string | undefined): boolean =>
+    value !== undefined && value.toLowerCase() === id.toLowerCase()
+  const current = choices.find((choice) => choice.value === option.value)
+  if (current && (named(current.modelId) || named(current.value))) return current.value
+  return (
+    choices.find((choice) => named(choice.modelId))?.value ??
+    choices.find((choice) => named(choice.value))?.value ??
+    null
+  )
+}
+
+/**
+ * The option values that make a Claude Code session's next request like its last one outside
+ * Kettu: the model it named, its effort and fast mode, and its mode unless that was full access,
+ * which is never taken.
+ */
+function outsideOptionValues(
+  config: readonly ConfigOption[],
+  outside: OutsideValues,
+): { values: Record<string, string | boolean>; fullAccess: boolean } {
+  const values: Record<string, string | boolean> = {}
+  const option = (id: string): ConfigOption | undefined => config.find((o) => o.id === id)
+  const model = option(CLAUDE_OPTION_IDS.model)
+  const modelValue = model && outside.model ? claudeModelChoice(model, outside.model) : null
+  if (modelValue !== null) values[CLAUDE_OPTION_IDS.model] = modelValue
+  const effort = option(CLAUDE_OPTION_IDS.effort)
+  if (effort && outside.effort && isValueOf(effort, outside.effort)) {
+    values[CLAUDE_OPTION_IDS.effort] = outside.effort
+  }
+  if (option(CLAUDE_OPTION_IDS.fast) && outside.fast !== undefined) {
+    values[CLAUDE_OPTION_IDS.fast] = outside.fast
+  }
+  const fullAccess = outside.mode === 'bypassPermissions'
+  const mode = option(CLAUDE_OPTION_IDS.mode)
+  if (mode && outside.mode && !fullAccess && isValueOf(mode, outside.mode)) {
+    values[CLAUDE_OPTION_IDS.mode] = outside.mode
+  }
+  return { values, fullAccess }
+}
+
+export class SessionConnection {
+  constructor(
+    private readonly deps: Pick<
+      SessionManagerDeps,
+      'agentProviders' | 'agents' | 'diagnostics' | 'mcp' | 'options' | 'platform'
+    >,
+    private readonly core: SessionCore,
+    private readonly parts: Pick<
+      SessionParts,
+      | 'attach'
+      | 'botAccess'
+      | 'checkpoints'
+      | 'create'
+      | 'effects'
+      | 'failures'
+      | 'modelFallback'
+      | 'models'
+      | 'pages'
+      | 'projectConfig'
+      | 'promptPrefixes'
+      | 'prompts'
+      | 'providers'
+      | 'release'
+      | 'removal'
+      | 'restoreConfig'
+      | 'rewind'
+      | 'startOptions'
+      | 'subagents'
+      | 'summaries'
+      | 'switching'
+      | 'worktrees'
+    >,
+  ) {}
+
+  /**
+   * Opens a session: a live one from memory, another from its stored thread without starting its
+   * agent, which attaches once the session is used. One with no stored thread, as an imported
+   * session, loads its history from the agent and stays live. Agent-side failures leave the
+   * session live in `failed` or `auth_required`, so the snapshot shows them with Retry.
+   */
+  async open(
+    sessionId: string,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<SessionSnapshot> {
+    const existing = this.core.live.get(sessionId)
+    if (existing) {
+      if (existing.opening) await existing.opening
+      if (!existing.connection && existing.thread.session.status === 'closed') {
+        this.parts.models.syncDetachedCatalogModels(existing)
+      }
+      if (
+        existing.record.origin === 'subagent' &&
+        existing.record.acpSessionId !== '' &&
+        existing.connection?.ensureSubagentLoaded &&
+        harnessOf(existing.record.agentId) === 'pi'
+      ) {
+        const parentRecord = existing.record.parentId
+          ? (this.core.live.get(existing.record.parentId)?.record ??
+            this.core.records.get(existing.record.parentId))
+          : undefined
+        await existing.connection
+          .ensureSubagentLoaded(
+            existing.record.acpSessionId,
+            parentRecord?.acpSessionId ?? '',
+            false,
+          )
+          .catch(() => {})
+      }
+      if (
+        !existing.connection &&
+        existing.thread.session.projectConfigSkipped === undefined &&
+        this.parts.projectConfig.hasAnySkippedProjectConfig()
+      ) {
+        const skipped = await this.parts.projectConfig.computeProjectConfigSkipped(
+          existing.record,
+          existing,
+        )
+        if (this.core.live.get(sessionId) === existing)
+          this.parts.projectConfig.setProjectConfigSkipped(existing, skipped)
+      }
+      return this.parts.pages.snapshot(sessionId, undefined, images, digest)
+    }
+    const record = this.core.recordOf(sessionId)
+    const page = await this.parts.checkpoints.readPage(record, (store) =>
+      store.page(sessionId, null, null, images, digest),
+    )
+    if (this.core.live.has(sessionId) || !this.core.has(sessionId))
+      return this.open(sessionId, images, digest)
+    if (page) {
+      if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
+        // A program outside Kettu holds the session or wrote to it: it comes back through its revive.
+        if ((await this.parts.release.outsideState(record)) === 'current') {
+          const hydrated = await this.parts.checkpoints.hydratePage(sessionId, page)
+          await this.parts.botAccess.persistStaleBotTargetCards(record, hydrated?.entries)
+          if (this.core.live.has(sessionId) || !this.core.has(sessionId)) {
+            return this.open(sessionId, images, digest)
+          }
+          const snap = this.parts.pages.storedSnapshot(record, hydrated)
+          if (this.parts.projectConfig.hasAnySkippedProjectConfig()) {
+            const skipped = await this.parts.projectConfig.computeProjectConfigSkipped(record)
+            if (skipped) snap.session = { ...snap.session, projectConfigSkipped: skipped }
+          }
+          return snap
+        }
+        const revived = await this.parts.release.revive(sessionId)
+        if (!revived.connection && this.parts.projectConfig.hasAnySkippedProjectConfig()) {
+          const skipped = await this.parts.projectConfig.computeProjectConfigSkipped(
+            record,
+            revived,
+          )
+          if (this.core.live.get(sessionId) === revived)
+            this.parts.projectConfig.setProjectConfigSkipped(revived, skipped)
+        }
+        return this.parts.pages.snapshot(sessionId, undefined, images, digest)
+      }
+    }
+    // A removed agent cannot replay a session; show what is stored without entering a retryable
+    // failed state. Similarly, a session whose worktree and branch were both removed stays closed
+    // while viewing history and creates a new worktree only when the user actually sends a message.
+    if (!this.deps.agents.has(record.agentId) || record.worktree?.removed === 'branch') {
+      const hydrated = await this.parts.checkpoints.hydratePage(sessionId, page)
+      await this.parts.botAccess.persistStaleBotTargetCards(record, hydrated?.entries)
+      return this.parts.pages.storedSnapshot(record, hydrated)
+    }
+    if (record.origin === 'subagent' && record.parentId) {
+      // Uncached historical subagents whose harness supports standalone lazy loading (agy, Pi)
+      // replay in isolation without starting or polluting the parent session process.
+      const subagentHarness = harnessOf(record.agentId)
+      if (
+        (subagentHarness === 'antigravity' || subagentHarness === 'pi') &&
+        record.acpSessionId !== ''
+      ) {
+        const standalone = await this.parts.subagents.loadAgySubagentStandalone(
+          record,
+          images,
+          digest,
+          page,
+        )
+        if (standalone) return standalone
+      }
+      // A subagent's thread comes back with its parent's load, which replays the children.
+      await this.open(record.parentId, 'refs', digest)
+      return this.parts.pages.snapshot(sessionId, undefined, images, digest)
+    }
+    const live = this.parts.attach.makeLive(record, true, 'starting')
+    if (page && page.session.config.length > 0) {
+      live.thread.session.config = this.deps.agents.restoreConfig(
+        record.agentId,
+        page.session.config,
+        record,
+      )
+    }
+    await this.runOpening(live)
+    return this.parts.pages.snapshot(sessionId, undefined, images, digest)
+  }
+
+  runOpening(live: Live): Promise<void> {
+    if (live.opening) return live.opening
+    const run = this.reconnect(live)
+      .catch((error: unknown) => {
+        // reconnect() normally moves the session to failed or auth_required; guard any unhandled throw.
+        if (live.thread.session.status === 'starting' && this.core.live.get(live.id) === live) {
+          this.parts.create.failStart(live, error, { action: 'load' })
+        }
+      })
+      .finally(() => {
+        live.opening = null
+        this.parts.release.refreshRelease(live)
+      })
+    live.opening = run
+    return run
+  }
+
+  /**
+   * A session imported from outside Kettu shows the prompt cache its last request there left, since
+   * a replay never says when the latest request was.
+   */
+  private seedCache(live: Live): void {
+    const usage = live.thread.session.usage
+    const cache = live.record.cache
+    if (!usage || usage.pending || !cache) return
+    if (!usage.cache) {
+      this.core.update(live, { usage: { ...usage, cache } })
+      return
+    }
+    // 空闲释放后延迟读回的真实 cache TTL 会落盘到 record.cache，恢复会话时一并补齐。
+    if (
+      usage.cache.ttl === null &&
+      cache.ttl !== null &&
+      usage.cache.lastRequestAt === cache.lastRequestAt
+    ) {
+      this.core.update(live, { usage: { ...usage, cache: { ...usage.cache, ttl: cache.ttl } } })
+    }
+  }
+
+  /**
+   * A session's first attach after it ran outside Kettu takes the model, effort, fast mode and mode
+   * of its last request there, so the prompt cache that request left still matches. Full access is
+   * not taken, which the thread says.
+   */
+  private async takeOutside(live: Live, connection: AgentConnection): Promise<void> {
+    const outside = live.record.outside
+    if (!outside || harnessOf(live.record.agentId) !== 'claude-code') return
+    delete live.record.outside
+    this.core.saveIndex(live.id)
+    const { values, fullAccess } = outsideOptionValues(live.thread.session.config, outside)
+    const config = await this.parts.startOptions.applyStartOptions(live, connection, values, {
+      restore: true,
+      stop: () => live.closing || this.core.live.get(live.id) !== live || connection.isClosed,
+      resend: resentOnResume(live.record.agentId, values),
+    })
+    if (live.saved && !live.closing && this.core.live.get(live.id) === live) this.core.persist(live)
+    if (!fullAccess) return
+    const mode = config.find((option) => option.id === CLAUDE_OPTION_IDS.mode)
+    const name =
+      mode?.choices?.find((choice) => choice.value === mode.value)?.name ??
+      String(mode?.value ?? '')
+    this.core.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.core.nextId(live),
+          severity: 'info',
+          title: t('notice.fullAccessNotCarried.title'),
+          description: t('notice.fullAccessNotCarried.description', { mode: name }),
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+  }
+
+  /** `session/load`, replaying the history, or `session/resume` for an agent without it. */
+  private async reconnect(live: Live): Promise<void> {
+    const own = live.thread.session.config
+    const carry = live.record.carry
+    const takeover = isTakeoverCarry(carry)
+    const hasOutside = Boolean(
+      live.record.outside && harnessOf(live.record.agentId) === 'claude-code',
+    )
+    this.core.update(live, { status: 'starting', error: null })
+    this.core.touch(live.id)
+    let runtime: AgentRuntime
+    try {
+      await this.deps.agentProviders?.ensureAddedAgentConfig?.(live.record.agentId)
+      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
+        live.record.agentId,
+        live.record.provider,
+      )
+      runtime = await this.deps.agents.ensureReady(live.record.agentId)
+    } catch (error) {
+      throw this.parts.create.failStart(live, error, { action: 'load' })
+    }
+    const caps = runtime.init.capabilities
+    const { connection } = runtime
+    const { acpSessionId } = live.record
+    let projectPath: string
+    try {
+      projectPath = await this.parts.worktrees.cwdOf(live)
+    } catch (error) {
+      throw this.parts.create.failStart(live, error, { action: 'load' })
+    }
+    const useLoad = caps.loadSession
+    if (!useLoad && !caps.resumeSession) {
+      throw this.parts.create.failStart(
+        live,
+        new HostError(
+          'agent_unavailable',
+          t('session.cannotLoad', { agent: this.deps.agents.name(live.record.agentId) }),
+        ),
+        { action: 'load' },
+      )
+    }
+    if (acpSessionId !== '') {
+      try {
+        await this.parts.removal.refuseHeld(
+          live.record.agentId,
+          acpSessionId,
+          live.record.configDir ?? null,
+        )
+      } catch (error) {
+        throw this.parts.create.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
+      }
+    }
+    const resumeMode =
+      !takeover && !hasOutside ? this.parts.restoreConfig.savedModeOf(live, own) : undefined
+    const resumeFullAccess =
+      !takeover &&
+      !hasOutside &&
+      !live.startedMode &&
+      live.routineMode === null &&
+      live.routineScope === null &&
+      typeof resumeMode === 'string' &&
+      isFullAccessMode(resumeMode)
+    const isOmp = harnessOf(live.record.agentId) === 'omp'
+    const ompFallbackModel = isOmp
+      ? this.parts.modelFallback.preferredOmpFallbackModel(live, own)
+      : undefined
+    let attachBase: SessionOptions
+    try {
+      attachBase = await this.parts.attach.attachOptions(
+        live.id,
+        live.record,
+        runtime,
+        acpSessionId === '' ? { freshPrefix: true } : undefined,
+      )
+    } catch (error) {
+      throw this.parts.create.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
+    }
+    const afterCleanIdleRelease = this.parts.release.cleanIdleReleased.delete(live.id)
+    const attach: SessionOptions = {
+      ...attachBase,
+      ...(resumeFullAccess ? { fullAccess: true } : {}),
+      ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
+      ...(isOmp
+        ? {
+            allowDetachedModelFallback: true,
+            ...(ompFallbackModel ? { fallbackModel: ompFallbackModel } : {}),
+          }
+        : {}),
+    }
+    // Remember whether this Kettu-created session is still empty before prepareReplay resets it.
+    const canRenewEmpty =
+      !live.record.imported && live.thread.order.length === 0 && (live.setAside ?? []).length === 0
+    // Preserve any already-cached thread entries before prepareReplay resets the live thread so a
+    // detached OMP model-restore fallback can render them instead of leaving an empty replay.
+    const priorEntries: ThreadEntry[] =
+      isOmp && useLoad
+        ? live.thread.order
+            .map((id) => live.thread.byId[id])
+            .filter((entry): entry is ThreadEntry => entry !== undefined)
+        : []
+    // Read before the replay empties the thread, which a write in flight may still be storing.
+    const kept = useLoad && acpSessionId !== '' ? await this.parts.prompts.keptOrigins(live.id) : []
+    let config: ConfigOption[]
+    let modelLevels: Record<string, ConfigOption | null> | undefined
+    let modelSpeeds: Record<string, ConfigOption | null> | undefined
+    let modelFallback: SessionSetup['modelFallback']
+    let resumed = false
+    let renewed = false
+    if (acpSessionId === '') {
+      try {
+        const renewedSetup = await this.renew(live, connection, attach, runtime, projectPath)
+        config = renewedSetup.config
+        modelLevels = renewedSetup.modelLevels
+        modelSpeeds = renewedSetup.modelSpeeds
+        this.parts.providers.adoptBridgeLease(live, attach.providerLaunch)
+        this.parts.attach.attach(live, connection)
+        renewed = true
+      } catch (renewError) {
+        attach.providerLaunch?.bridgeLease?.release()
+        throw this.parts.create.failStart(live, renewError, { action: 'create' })
+      }
+    } else {
+      this.parts.attach.attach(live, connection)
+      const detachFailedLoad = (): void => {
+        if (live.connection === connection) {
+          connection.unregister(acpSessionId, live.target)
+          live.connection = null
+          live.connectionAgentId = null
+          this.parts.release.syncIdleRelease()
+        }
+      }
+      const runLoadOrResume = async (nextAttach: SessionOptions): Promise<SessionSetup> => {
+        if (useLoad) {
+          this.prepareReplay(live, connection)
+          let setup: SessionSetup
+          try {
+            setup = await connection.loadSession(acpSessionId, projectPath, nextAttach)
+          } catch (loadError) {
+            this.finishReplay(live, false, kept)
+            throw loadError
+          }
+          if (setup.modelFallback?.detached) {
+            // Detached OMP fallback did not complete a live agent replay; skip the live empty-cache
+            // warning so finishDetachedOmpModelFallback can restore any cached thread history.
+            this.finishReplay(live, false, kept)
+            return setup
+          }
+          this.finishReplay(live, true, kept)
+          return setup
+        }
+        return connection.resumeSession(acpSessionId, projectPath, nextAttach)
+      }
+      try {
+        const setup = await runLoadOrResume(attach)
+        config = setup.config
+        modelLevels = setup.modelLevels
+        modelSpeeds = setup.modelSpeeds
+        modelFallback = setup.modelFallback
+        resumed = !takeover
+        if (!modelFallback?.detached) {
+          await this.parts.providers.pinCodexProviderFromSetup(live, setup)
+          if (!this.parts.promptPrefixes.hasPromptPrefixFor(live.record, acpSessionId)) {
+            this.parts.promptPrefixes.freezePromptPrefix(
+              live.record,
+              attach,
+              acpSessionId,
+              Boolean(runtime.connection.systemPromptAppend),
+            )
+            this.core.save(live)
+          }
+          this.parts.providers.adoptBridgeLease(live, attach.providerLaunch)
+        }
+      } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
+        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+        if (missingOmpModel) {
+          const probed = await this.parts.modelFallback.probeDetachedOmpFallbackConfig(
+            live,
+            connection,
+            projectPath,
+            runtime,
+            missingOmpModel,
+          )
+          await this.parts.modelFallback.finishDetachedOmpModelFallback(
+            live,
+            connection,
+            attach,
+            probed.config,
+            {
+              missingModel: missingOmpModel,
+              fallbackModel: probed.fallbackModel,
+              detached: true,
+            },
+            undefined,
+            undefined,
+            priorEntries,
+          )
+          return
+        }
+        const codexProviderErr =
+          harnessOf(live.record.agentId) === 'codex' ? parseCodexResumeProviderError(error) : null
+        if (codexProviderErr) {
+          const diskProvider =
+            codexProviderErr.kind === 'missing'
+              ? codexProviderErr.modelProvider
+              : codexProviderErr.from
+          const wantedProvider = live.record.provider
+            ? managedProviderKey(live.record.provider.providerId)
+            : live.record.explicitOfficial === true
+              ? 'openai'
+              : null
+          if (
+            wantedProvider === null ||
+            wantedProvider.toLowerCase() === diskProvider.toLowerCase()
+          ) {
+            if (
+              diskProvider.toLowerCase().startsWith('kettu_') &&
+              attach.providerLaunch?.codexThreadConfig?.modelProvider?.toLowerCase() !==
+                diskProvider.toLowerCase()
+            ) {
+              const prepared = await this.parts.providers
+                .prepareCodexProviderLaunchByKey(live.record, diskProvider, attach.projectTrusted)
+                .catch(() => null)
+              if (prepared) {
+                const retryAttach: SessionOptions = {
+                  ...attach,
+                  providerLaunch: prepared.launch,
+                  codexModelProvider: undefined,
+                  officialProviderIsolation: undefined,
+                }
+                try {
+                  const setup = await runLoadOrResume(retryAttach)
+                  live.record.provider = {
+                    providerId: prepared.providerId,
+                    model: prepared.model,
+                    protocol: prepared.protocol,
+                  }
+                  if (prepared.model) live.record.model = prepared.model
+                  this.core.update(live, { provider: { ...live.record.provider } })
+                  if (!this.parts.promptPrefixes.hasPromptPrefixFor(live.record, acpSessionId)) {
+                    this.parts.promptPrefixes.freezePromptPrefix(
+                      live.record,
+                      retryAttach,
+                      acpSessionId,
+                      Boolean(runtime.connection.systemPromptAppend),
+                    )
+                  }
+                  this.core.save(live)
+                  this.parts.providers.adoptBridgeLease(live, prepared.launch)
+                  config = setup.config
+                  modelLevels = setup.modelLevels
+                  modelSpeeds = setup.modelSpeeds
+                  modelFallback = setup.modelFallback
+                  resumed = !takeover
+                } catch (retryError) {
+                  prepared.launch.bridgeLease?.release()
+                  detachFailedLoad()
+                  throw this.parts.create.failStart(live, retryError, {
+                    action: useLoad ? 'load' : 'resume',
+                  })
+                }
+              } else {
+                detachFailedLoad()
+                throw this.parts.create.failStart(live, error, {
+                  action: useLoad ? 'load' : 'resume',
+                })
+              }
+            } else if (
+              !diskProvider.toLowerCase().startsWith('kettu_') &&
+              codexProviderErr.kind === 'mismatch' &&
+              attach.codexModelProvider !== diskProvider
+            ) {
+              const retryAttach: SessionOptions = {
+                ...attach,
+                providerLaunch: undefined,
+                codexModelProvider: diskProvider,
+                officialProviderIsolation: undefined,
+              }
+              try {
+                const setup = await runLoadOrResume(retryAttach)
+                if (!this.parts.promptPrefixes.hasPromptPrefixFor(live.record, acpSessionId)) {
+                  this.parts.promptPrefixes.freezePromptPrefix(
+                    live.record,
+                    retryAttach,
+                    acpSessionId,
+                    Boolean(runtime.connection.systemPromptAppend),
+                  )
+                  this.core.save(live)
+                }
+                config = setup.config
+                modelLevels = setup.modelLevels
+                modelSpeeds = setup.modelSpeeds
+                modelFallback = setup.modelFallback
+                resumed = !takeover
+              } catch (retryError) {
+                detachFailedLoad()
+                throw this.parts.create.failStart(live, retryError, {
+                  action: useLoad ? 'load' : 'resume',
+                })
+              }
+            } else {
+              detachFailedLoad()
+              throw this.parts.create.failStart(live, error, {
+                action: useLoad ? 'load' : 'resume',
+              })
+            }
+          } else {
+            // Persisted thread uses a different Codex model_provider than the session's target.
+            // Replay uncached history under the original provider when possible, then detach and
+            // carry context into a fresh thread on the next turn under the target provider.
+            let replayedForHandoff = false
+            if (useLoad) {
+              let replayAttach: SessionOptions | null = null
+              let replayPrepared: PreparedSessionProviderLaunch | null = null
+              if (diskProvider.toLowerCase().startsWith('kettu_')) {
+                replayPrepared = await this.parts.providers
+                  .prepareCodexProviderLaunchByKey(live.record, diskProvider, attach.projectTrusted)
+                  .catch(() => null)
+                if (replayPrepared) {
+                  replayAttach = {
+                    ...attach,
+                    providerLaunch: replayPrepared.launch,
+                    codexModelProvider: undefined,
+                    officialProviderIsolation: undefined,
+                  }
+                }
+              } else if (codexProviderErr.kind === 'mismatch') {
+                replayAttach = {
+                  ...attach,
+                  providerLaunch: undefined,
+                  codexModelProvider: diskProvider,
+                  officialProviderIsolation: undefined,
+                }
+              }
+              if (replayAttach) {
+                try {
+                  await runLoadOrResume(replayAttach)
+                  replayedForHandoff = true
+                } catch {
+                  replayedForHandoff = false
+                } finally {
+                  replayPrepared?.launch.bridgeLease?.release()
+                }
+              }
+            }
+            if (replayedForHandoff) {
+              connection.unregister(acpSessionId, live.target)
+              if (caps.closeSession && !connection.isClosed) {
+                await connection.closeSession(acpSessionId).catch(() => {})
+              }
+              live.connection = null
+              live.connectionAgentId = null
+              live.failure = null
+              live.record.acpSessionId = ''
+              this.parts.promptPrefixes.clearPromptPrefix(live.record)
+              if (
+                live.partial ||
+                live.thread.order.some((id) => live.thread.byId[id]?.kind === 'user')
+              ) {
+                live.record.carry = live.record.carry
+                  ? { ...live.record.carry, fromTurn: 1 }
+                  : { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+              }
+              this.core.update(live, {
+                acpSessionId: '',
+                provider: live.record.provider ? { ...live.record.provider } : null,
+                status: 'closed',
+                error: null,
+              })
+              this.core.save(live)
+              this.core.touch(live.id)
+              this.parts.checkpoints.checkpoint(live)
+              return
+            }
+            let freshAttach: SessionOptions | undefined
+            try {
+              connection.unregister(acpSessionId, live.target)
+              if (canRenewEmpty) live.partial = false
+              const freshBase = await this.freshAttachForRenew(live, runtime, attach)
+              freshAttach =
+                !freshBase.providerLaunch && wantedProvider === 'openai'
+                  ? { ...freshBase, codexModelProvider: 'openai' }
+                  : freshBase
+              const renewedSetup = await this.renew(live, connection, freshAttach, runtime)
+              const hasHistory =
+                live.partial ||
+                live.thread.order.some((id) => live.thread.byId[id]?.kind === 'user')
+              if (hasHistory) {
+                live.record.carry = live.record.carry
+                  ? { ...live.record.carry, fromTurn: 1 }
+                  : { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+                this.core.save(live)
+              }
+              config = renewedSetup.config
+              modelLevels = renewedSetup.modelLevels
+              modelSpeeds = renewedSetup.modelSpeeds
+              this.parts.providers.adoptBridgeLease(live, freshAttach.providerLaunch)
+              this.parts.attach.attach(live, connection)
+              renewed = true
+            } catch (renewError) {
+              freshAttach?.providerLaunch?.bridgeLease?.release()
+              detachFailedLoad()
+              throw this.parts.create.failStart(live, renewError, { action: 'create' })
+            }
+          }
+        } else {
+          const checked = this.parts.restoreConfig.otherConfig(live, error)
+          const piResumeExited =
+            harnessOf(live.record.agentId) === 'pi' && isPiResumeStartExit(error)
+          if (
+            canRenewEmpty &&
+            error instanceof AgentRequestError &&
+            (unknownSession(error) || piResumeExited) &&
+            checked === error
+          ) {
+            let freshAttach: SessionOptions | undefined
+            try {
+              connection.unregister(acpSessionId, live.target)
+              live.partial = false
+              freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+                preservePromptPrefix: piResumeExited,
+              })
+              const renewedSetup = await this.renew(live, connection, freshAttach, runtime)
+              config = renewedSetup.config
+              modelLevels = renewedSetup.modelLevels
+              modelSpeeds = renewedSetup.modelSpeeds
+              this.parts.providers.adoptBridgeLease(live, freshAttach.providerLaunch)
+              this.parts.attach.attach(live, connection)
+              renewed = true
+            } catch (renewError) {
+              freshAttach?.providerLaunch?.bridgeLease?.release()
+              detachFailedLoad()
+              const surface =
+                piResumeExited &&
+                !(renewError instanceof AgentRequestError && renewError.kind === 'auth_required')
+                  ? checked
+                  : renewError
+              throw this.parts.create.failStart(live, surface, {
+                action: piResumeExited ? (useLoad ? 'load' : 'resume') : 'create',
+              })
+            }
+          } else {
+            detachFailedLoad()
+            throw this.parts.create.failStart(live, checked, {
+              action: useLoad ? 'load' : 'resume',
+            })
+          }
+        }
+      }
+    }
+    if (modelFallback?.detached) {
+      await this.parts.modelFallback.finishDetachedOmpModelFallback(
+        live,
+        connection,
+        attach,
+        config,
+        modelFallback,
+        modelLevels,
+        modelSpeeds,
+        priorEntries,
+      )
+      return
+    }
+    const gone = (): boolean => live.closing || this.core.live.get(live.id) !== live
+    if (gone()) return
+    let wanted: ConfigOption[] = []
+    if (!hasOutside) {
+      const restored = await this.parts.restoreConfig.restoreAttachedConfig(
+        live,
+        connection,
+        own,
+        config,
+        {
+          takeover,
+          carry,
+          resumed,
+          gone,
+        },
+      )
+      if (gone()) return
+      if (connection.isClosed) {
+        throw this.parts.create.failStart(
+          live,
+          new AgentRequestError('closed', 'The agent connection closed'),
+          {
+            action: useLoad ? 'load' : 'resume',
+          },
+        )
+      }
+      config = restored.config
+      wanted = restored.wanted
+    }
+    this.opened(live, config, modelLevels, modelSpeeds)
+    if (useLoad && !renewed) {
+      this.seedCache(live)
+      await this.parts.release.noteOutsideTail(live.record)
+      await this.takeOutside(live, connection)
+      if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
+        await this.reconcileInterruptedTurn(live, connection)
+      }
+      await this.parts.subagents.reconcileOrphanedSubagents(live, connection, { attachLive: false })
+    } else if (!useLoad && !renewed) {
+      await this.takeOutside(live, connection)
+      if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
+        await this.reconcileInterruptedTurn(live, connection)
+      }
+      if (live.thread.order.length === 0) {
+        this.core.emit(live, [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'notice',
+              id: this.core.nextId(live),
+              severity: 'info',
+              title: t('notice.historyUnavailable.title'),
+              description: t('notice.historyUnavailable.description', {
+                agent: this.deps.agents.name(live.record.agentId),
+              }),
+              after: agentEntryBefore(live.thread),
+            },
+          },
+        ])
+      }
+      await this.parts.subagents.reconcileOrphanedSubagents(live, connection, { attachLive: true })
+    }
+    if (gone()) return
+    live.failure = null
+    if (!live.record.provider) this.deps.agents.signedIn(live.record.agentId)
+    this.core.update(live, { status: 'ready', error: null })
+    if (modelFallback) {
+      this.parts.modelFallback.emitModelFallbackNotice(live, modelFallback, config)
+    }
+    if (!hasOutside && !takeover && wanted.length > 0) {
+      const modes = wanted.filter((option) => option.category === 'mode')
+      if (lostValues(modes, config).length > 0)
+        this.parts.restoreConfig.modeLost(live, lostValues(wanted, config))
+    }
+    this.core.touch(live.id)
+    this.parts.checkpoints.checkpoint(live)
+    if (live.agyPoisonedProcess && !live.turn) {
+      await this.parts.failures.evictPoisonedAgySession(live, 'omitted model restore failed')
+    }
+  }
+
+  /** Resets the parent's thread and every known subagent below it for a replay. */
+  prepareReplay(live: Live, connection: AgentConnection): void {
+    live.replaying = true
+    live.partial = false
+    live.emptyReplay = false
+    live.scope = newTurnScope()
+    this.core.emit(live, [{ op: 'thread.reset' }])
+    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
+    for (const record of this.core.descendants(live.id, 'subagent')) {
+      const existing = this.core.live.get(record.id)
+      // agy 全量回放不再把已完成的历史子代理强行灌回内存或清空其既有缓存，仅处理当前已在内存中的子代理。
+      if (isAgy && !existing) continue
+      const child =
+        existing ?? this.parts.attach.makeLive(record, this.core.records.has(record.id), 'starting')
+      child.replaying = true
+      child.mentioned = false
+      child.scope = newTurnScope()
+      if (!isAgy) this.core.emit(child, [{ op: 'thread.reset' }])
+      this.parts.attach.attach(child, connection)
+    }
+  }
+
+  /**
+   * After a replay, its messages get back the origins Kettu kept for them, and children it did not
+   * mention are marked missing. After a failed one, every child goes back to the index, to come
+   * back with the next attempt.
+   */
+  finishReplay(live: Live, ok: boolean, kept: readonly StoredOrigin[]): void {
+    live.replaying = false
+    live.partial = !ok
+    this.parts.prompts.restoreOrigins(live, kept)
+    this.core.restoreKept(live)
+    if (ok && live.thread.order.length === 0) {
+      live.emptyReplay = true
+      this.deps.diagnostics.log(
+        'warn',
+        `Replay of ${live.record.agentId} session ${live.id} (${live.record.acpSessionId}) returned 0 entries; skipping empty thread cache`,
+      )
+    }
+    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
+    for (const record of this.core.descendants(live.id, 'subagent')) {
+      const child = this.core.live.get(record.id)
+      if (!child) continue
+      child.replaying = false
+      this.core.restoreKept(child)
+      if (ok && child.mentioned) {
+        if (child.thread.session.status === 'starting') this.core.update(child, { status: 'ready' })
+        this.core.touch(child.id)
+        this.parts.checkpoints.checkpoint(child)
+        // 回放结束后，所有 harness 已结束且无人观看的子代理立即排期从宿主内存卸载。
+        this.parts.subagents.scheduleSubagentUnload(child, 0)
+        continue
+      }
+      if (ok && !isAgy) this.parts.summaries.missing.add(child.id)
+      this.parts.attach.dropLive(child)
+      if (this.core.records.has(child.id)) this.core.touch(child.id)
+      else this.parts.removal.forget(child.id)
+    }
+  }
+
+  /** Puts a stored thread, settled, into a session that just went live. */
+  fill(live: Live, stored: StoredThread | StoredWindow): void {
+    const order: string[] = []
+    const byId: Record<string, ThreadEntry> = {}
+    const left = 'left' in stored ? stored.left : []
+    let { entries } = stored
+    let aside = stored.setAside
+    const rewound = live.record.rewound
+    const cutAt = rewound ? entries.findIndex(({ entry }) => entry.id === rewound.entryId) : -1
+    if (cutAt >= 0) {
+      // The cut was not stored before the host stopped, so it is made again.
+      aside = [...entries.slice(cutAt), ...aside].sort((a, b) => a.pos - b.pos)
+      entries = entries.slice(0, cutAt)
+      live.cutAt = aside[0]!.pos
+      live.setAsideDirty = true
+    }
+    // Only a whole thread is numbered afresh; a window's links go when it is read whole.
+    const split = left.length > 0 ? null : splitLinks(entries.map((item) => item.entry))
+    if (split) {
+      // New entries between stored ones: the thread is stored again whole, numbered afresh.
+      entries = split.map((entry, pos) => ({ pos, entry }))
+      aside = aside.map(({ entry }, i) => ({ pos: entries.length + i, entry }))
+      live.rewrite = true
+    }
+    if (rewound) live.setAside = aside
+    // Left by an edit whose next message went before they were dropped.
+    else if (aside.length > 0) live.setAsideDirty = true
+    for (const { pos, entry } of aside) {
+      live.nextPos = Math.max(live.nextPos, pos + 1)
+      live.counter = Math.max(live.counter, idNumber(entry.id))
+    }
+    const now = this.core.now()
+    let settledBotTarget = false
+    for (const { pos, entry } of entries) {
+      const shown = settled(entry, now)
+      if (shown !== entry) {
+        live.dirty.add(entry.id)
+        if (entry.kind === 'bot_target_access') settledBotTarget = true
+      }
+      order.push(entry.id)
+      byId[entry.id] = shown
+      live.positions.set(entry.id, pos)
+      live.nextPos = Math.max(live.nextPos, pos + 1)
+      live.counter = Math.max(live.counter, idNumber(entry.id))
+      if (shown.kind === 'decision' && shown.status === 'waiting' && !shown.blocking) {
+        live.origins.set(`decision:${shown.id}`, shown.id)
+        live.lateCards.add(shown.id)
+        live.waitingSince.set(shown.id, shown.at)
+      }
+    }
+    for (const [id, pos] of left) {
+      live.positions.set(id, pos)
+      live.nextPos = Math.max(live.nextPos, pos + 1)
+      live.counter = Math.max(live.counter, idNumber(id))
+    }
+    live.windowFrom = left.length > 0 ? (stored as StoredWindow).from : 0
+    if (left.length === 0) this.parts.checkpoints.linkless.add(live.id)
+    const {
+      config,
+      commands,
+      usage,
+      context,
+      sideChat,
+      speed,
+      lastRequest,
+      turnCache,
+      subagent,
+      swarm,
+    } = stored.session
+    const isSubagent = live.record.origin === 'subagent'
+    const staleSubagent = !isSubagent && subagent != null
+    live.thread = {
+      session: {
+        ...live.thread.session,
+        config: this.parts.models.mergeDetachedCatalogModels(
+          live.record,
+          this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+        ),
+        commands,
+        usage,
+        subagent: isSubagent ? (subagent ?? live.thread.session.subagent) : null,
+        ...(swarm ? { swarm } : {}),
+        ...storedContext(context),
+        ...storedSide(live.thread.session, sideChat),
+        ...storedMetrics(speed, lastRequest, turnCache),
+      },
+      order,
+      byId,
+    }
+    // Recover a readable fallback title for a Codex session whose stale `root` title was cleared.
+    if (
+      !isSubagent &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      live.record.customTitle === undefined &&
+      live.record.titleSource === undefined &&
+      live.thread.session.title === null
+    ) {
+      const recovered = this.parts.effects.firstUserText(live)
+      if (recovered && !isIgnoredCodexTitle(live.record.agentId, recovered)) {
+        live.thread.session.title = recovered
+        live.record.title = recovered
+        if (live.saved) this.core.saveIndex(live.id)
+      }
+    }
+    if (staleSubagent) live.sessionDirty = true
+    live.planProgressDirty = true
+    live.lastCompletedRequest = lastRequest
+    // Flush settled bot_target_access cards or cleared stale subagent metadata immediately.
+    if (settledBotTarget || staleSubagent) this.parts.checkpoints.checkpoint(live)
+    else this.parts.checkpoints.scheduleCheckpoint(live)
+  }
+
+  /**
+   * Attaches a session that came back from its stored thread to its agent, shared by every caller
+   * until it settles. The session keeps its status; the caller sets the next one.
+   */
+  connect(
+    live: Live,
+    targetMode?: string,
+    options?: {
+      recoverMissingHistory?: boolean
+      recoverGoneWorktree?: boolean
+      worktreeHintText?: string
+    },
+  ): Promise<AgentConnection> {
+    if (live.record.origin === 'subagent') {
+      live.attaching ??= (async () => {
+        if (live.detaching) await live.detaching.catch(() => {})
+        return this.parts.subagents.attachSwarmWorker(live)
+      })().finally(() => {
+        live.attaching = null
+      })
+      return live.attaching
+    }
+    if (live.connection && !live.connection.isClosed) {
+      const runtimeConnection = this.deps.agents.runtime(live.record.agentId)?.connection
+      const agentMatches =
+        (live.connectionAgentId === undefined ||
+          live.connectionAgentId === null ||
+          live.connectionAgentId === live.record.agentId) &&
+        (runtimeConnection === undefined || runtimeConnection === live.connection)
+      if (agentMatches && live.record.acpSessionId !== '') {
+        return Promise.resolve(live.connection)
+      }
+      if (live.record.acpSessionId !== '') {
+        live.connection.unregister(live.record.acpSessionId, live.target)
+      }
+      live.connection = null
+      live.connectionAgentId = null
+      this.parts.providers.releaseLiveBridgeLease(live)
+      this.parts.release.syncIdleRelease()
+    }
+    if (live.connection?.isClosed) {
+      live.connection = null
+      live.connectionAgentId = null
+      this.parts.providers.releaseLiveBridgeLease(live)
+      this.parts.release.syncIdleRelease()
+    }
+    if (!live.attaching) {
+      const attachAgentId = live.record.agentId
+      const attachGeneration = live.handoffGeneration ?? 0
+      const abort = new AbortController()
+      live.attachAbort = abort
+      const run = (async () => {
+        if (live.detaching) await live.detaching.catch(() => {})
+        abort.signal.throwIfAborted()
+        const conn = await this.attachStored(live, targetMode, { ...options, signal: abort.signal })
+        if (
+          live.closing ||
+          live.removing ||
+          this.core.live.get(live.id) !== live ||
+          live.record.agentId !== attachAgentId ||
+          (live.handoffGeneration ?? 0) !== attachGeneration
+        ) {
+          throw new HostError('busy', t('session.openFirst'))
+        }
+        if (live.connection === conn) live.connectionAgentId = attachAgentId
+        return conn
+      })().finally(() => {
+        if (live.attaching === run) live.attaching = null
+        if (live.attachAbort === abort) live.attachAbort = null
+        // A turn that ended while it attached, cancelled or held back, armed no release.
+        this.parts.release.refreshRelease(live)
+      })
+      live.attaching = run
+    }
+    return live.attaching
+  }
+
+  /**
+   * `session/resume`, or a `session/load` whose replay is set aside for an agent without it. Then
+   * the session's own values go out again, since not every agent opens a session at the values it
+   * had, and only then does the session take its connection, so nothing else reaches the agent
+   * first: a prompt waits for them, and a cancel ends a turn that was never sent.
+   */
+  private async attachStored(
+    live: Live,
+    targetMode?: string,
+    options?: {
+      recoverMissingHistory?: boolean
+      recoverGoneWorktree?: boolean
+      worktreeHintText?: string
+      signal?: AbortSignal
+    },
+  ): Promise<AgentConnection> {
+    const { record } = live
+    const expectedAgentId = record.agentId
+    const expectedGeneration = live.handoffGeneration ?? 0
+    let own = live.thread.session.config
+    await this.deps.agentProviders?.ensureAddedAgentConfig?.(record.agentId)
+    await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(record.agentId, record.provider)
+    const runtime = await this.deps.agents.ensureReady(record.agentId)
+    const caps = runtime.init.capabilities
+    const { connection } = runtime
+    // 先校验并按需重建工作树（用户主动续聊已删分支工作树时会在此基于最新默认分支新建工作树并置空旧 acpSessionId）。
+    const resolvedCwd = record.worktree
+      ? await this.parts.worktrees.cwdOf(
+          live,
+          options?.recoverGoneWorktree
+            ? { recoverGone: true, hintText: options.worktreeHintText }
+            : undefined,
+        )
+      : undefined
+    // A takeover's agent opens its own session at the values chosen for it, not the session's.
+    const carry = record.carry
+    const takeover = isTakeoverCarry(carry)
+    // 若已关闭的会话原本或即将处于完全访问模式，恢复时直接带上启动参数，避免先普通启动再二次重启。
+    const resumeMode =
+      !takeover && targetMode !== undefined
+        ? targetMode
+        : this.parts.restoreConfig.savedModeOf(live, own)
+    const resumeFullAccess =
+      !takeover &&
+      !live.startedMode &&
+      live.routineMode === null &&
+      live.routineScope === null &&
+      typeof resumeMode === 'string' &&
+      isFullAccessMode(resumeMode)
+    // A released session is marked closed on the connection; what the agent sends before the
+    // session attaches waits for it instead of being dropped.
+    if (record.acpSessionId !== '') connection.reopen(record.acpSessionId)
+    await this.parts.removal.refuseHeld(
+      record.agentId,
+      record.acpSessionId,
+      record.configDir ?? null,
+    )
+    let config: ConfigOption[]
+    let modelLevels: Record<string, ConfigOption | null> | undefined
+    let modelSpeeds: Record<string, ConfigOption | null> | undefined
+    let modelFallback: SessionSetup['modelFallback']
+    let version: string | undefined
+    let resumed = false
+    const afterCleanIdleRelease = this.parts.release.cleanIdleReleased.delete(live.id)
+    if (record.acpSessionId === '') {
+      // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
+      let attach = await this.parts.attach.attachOptions(live.id, record, runtime, {
+        freshPrefix: true,
+      })
+      if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      if (options?.signal) attach = { ...attach, signal: options.signal }
+      try {
+        const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
+        this.parts.providers.adoptBridgeLease(live, attach.providerLaunch)
+        config = renewedSetup.config
+        modelLevels = renewedSetup.modelLevels
+        modelSpeeds = renewedSetup.modelSpeeds
+      } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
+        throw error
+      }
+      this.deps.options?.started(
+        record.agentId,
+        config,
+        pathKey(record.projectPath, this.deps.platform),
+        modelLevels,
+        modelSpeeds,
+      )
+      if (config.length > 0) {
+        void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+      }
+    } else if (caps.resumeSession) {
+      const isOmp = harnessOf(record.agentId) === 'omp'
+      const ompFallbackModel = isOmp
+        ? this.parts.modelFallback.preferredOmpFallbackModel(live, own)
+        : undefined
+      let attach = await this.parts.attach.attachOptions(live.id, record, runtime)
+      if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
+      if (options?.signal) attach = { ...attach, signal: options.signal }
+      try {
+        const setup = await connection.resumeSession(
+          record.acpSessionId,
+          resolvedCwd ?? (await this.parts.worktrees.cwdOf(live)),
+          attach,
+        )
+        if (isOmp && setup.modelFallback?.detached) {
+          attach.providerLaunch?.bridgeLease?.release()
+          const recoveredOmp = await this.parts.modelFallback.recoverOmpAttachModelRestore({
+            live,
+            runtime,
+            connection,
+            attach,
+            own,
+            missingModel: setup.modelFallback.missingModel,
+            resolvedCwd,
+            recoverMissingHistory: options?.recoverMissingHistory,
+          })
+          this.parts.providers.adoptBridgeLease(live, recoveredOmp.providerLaunch)
+          config = recoveredOmp.setup.config
+          modelLevels = recoveredOmp.setup.modelLevels
+          modelSpeeds = recoveredOmp.setup.modelSpeeds
+          modelFallback = recoveredOmp.modelFallback
+          own = recoveredOmp.own
+        } else {
+          this.parts.providers.adoptBridgeLease(live, attach.providerLaunch)
+          await this.parts.providers.pinCodexProviderFromSetup(live, setup)
+          config = setup.config
+          modelLevels = setup.modelLevels
+          modelSpeeds = setup.modelSpeeds
+          modelFallback = setup.modelFallback
+          version = setup.harnessVersion
+          resumed = !takeover
+          if (!this.parts.promptPrefixes.hasPromptPrefixFor(record, record.acpSessionId)) {
+            this.parts.promptPrefixes.freezePromptPrefix(
+              record,
+              attach,
+              record.acpSessionId,
+              Boolean(runtime.connection.systemPromptAppend),
+            )
+            this.core.save(live)
+          }
+        }
+      } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
+        if (options?.signal?.aborted) throw error
+        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+        if (carry) {
+          // The session it had is gone, so it starts over with the whole conversation.
+          carry.fromTurn = 1
+          const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
+          try {
+            const renewedSetup = await this.renew(
+              live,
+              connection,
+              freshAttach,
+              runtime,
+              resolvedCwd,
+            )
+            this.parts.providers.adoptBridgeLease(live, freshAttach.providerLaunch)
+            config = renewedSetup.config
+            modelLevels = renewedSetup.modelLevels
+            modelSpeeds = renewedSetup.modelSpeeds
+            if (missingOmpModel) {
+              own = own.filter(
+                (option) => !(option.category === 'model' && option.value === missingOmpModel),
+              )
+              this.parts.modelFallback.replaceMissingOmpModelInRecord(
+                record,
+                missingOmpModel,
+                modelOf(config),
+              )
+            }
+          } catch (renewErr) {
+            freshAttach.providerLaunch?.bridgeLease?.release()
+            throw renewErr
+          }
+          if (takeover) {
+            this.deps.options?.started(
+              record.agentId,
+              config,
+              pathKey(record.projectPath, this.deps.platform),
+              modelLevels,
+              modelSpeeds,
+            )
+            if (config.length > 0) {
+              void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+            }
+          }
+        } else if (missingOmpModel) {
+          const recoveredOmp = await this.parts.modelFallback.recoverOmpAttachModelRestore({
+            live,
+            runtime,
+            connection,
+            attach,
+            own,
+            missingModel: missingOmpModel,
+            resolvedCwd,
+            error,
+            recoverMissingHistory: options?.recoverMissingHistory,
+          })
+          this.parts.providers.adoptBridgeLease(live, recoveredOmp.providerLaunch)
+          config = recoveredOmp.setup.config
+          modelLevels = recoveredOmp.setup.modelLevels
+          modelSpeeds = recoveredOmp.setup.modelSpeeds
+          modelFallback = recoveredOmp.modelFallback
+          own = recoveredOmp.own
+        } else {
+          const recovered = await this.parts.providers.recoverCodexAttachProviderError({
+            live,
+            runtime,
+            connection,
+            attach,
+            error,
+            resolvedCwd,
+            useLoad: false,
+          })
+          if (recovered) {
+            this.parts.providers.adoptBridgeLease(live, recovered.providerLaunch)
+            config = recovered.setup.config
+            modelLevels = recovered.setup.modelLevels
+            modelSpeeds = recovered.setup.modelSpeeds
+            modelFallback = recovered.setup.modelFallback
+            version = recovered.setup.harnessVersion
+            resumed = !recovered.renewed && !takeover
+            if (
+              !recovered.renewed &&
+              !this.parts.promptPrefixes.hasPromptPrefixFor(record, record.acpSessionId)
+            ) {
+              this.parts.promptPrefixes.freezePromptPrefix(
+                record,
+                recovered.attach,
+                record.acpSessionId,
+                Boolean(runtime.connection.systemPromptAppend),
+              )
+              this.core.save(live)
+            }
+          } else if (error instanceof AgentRequestError && unknownSession(error)) {
+            const checked = this.parts.restoreConfig.otherConfig(live, error)
+            if (checked !== error) throw checked
+            const unanswered = this.neverAnswered(live, error)
+            if (!unanswered && options?.recoverMissingHistory === false) throw error
+            const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
+            try {
+              const renewedSetup = await this.renew(
+                live,
+                connection,
+                freshAttach,
+                runtime,
+                resolvedCwd,
+              )
+              this.parts.providers.adoptBridgeLease(live, freshAttach.providerLaunch)
+              config = renewedSetup.config
+              modelLevels = renewedSetup.modelLevels
+              modelSpeeds = renewedSetup.modelSpeeds
+            } catch (renewErr) {
+              freshAttach.providerLaunch?.bridgeLease?.release()
+              throw renewErr
+            }
+            if (!unanswered) {
+              // The agent no longer has this session's transcript in the same config folder (for
+              // example, a turn hung and was stopped before Claude Code flushed its history). Renew
+              // and carry Kettu's locally stored conversation into the next prompt instead of
+              // stranding the session.
+              record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+              this.core.save(live)
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} (${record.agentId}): history missing on resume; renewed with carried context`,
+              )
+            }
+          } else if (harnessOf(record.agentId) === 'pi' && isPiResumeStartExit(error)) {
+            const unanswered = this.parts.failures.hasNeverAnswered(live)
+            if (!unanswered && options?.recoverMissingHistory === false) throw error
+            const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+              preservePromptPrefix: true,
+            })
+            try {
+              const renewedSetup = await this.renew(
+                live,
+                connection,
+                freshAttach,
+                runtime,
+                resolvedCwd,
+              )
+              this.parts.providers.adoptBridgeLease(live, freshAttach.providerLaunch)
+              config = renewedSetup.config
+              modelLevels = renewedSetup.modelLevels
+              modelSpeeds = renewedSetup.modelSpeeds
+            } catch (renewErr) {
+              freshAttach.providerLaunch?.bridgeLease?.release()
+              throw renewErr instanceof AgentRequestError && renewErr.kind === 'auth_required'
+                ? renewErr
+                : error
+            }
+            if (!unanswered) {
+              // Resuming Pi on its previous session file or id exited before answering (for
+              // example, a corrupted session file or a session-scoped extension restore failure).
+              // Start a clean Pi session and carry Kettu's stored conversation into the next turn.
+              record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+              this.core.save(live)
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} (${record.agentId}): Pi exited before replying on resume; renewed with carried context`,
+              )
+            }
+          } else {
+            throw error
+          }
+        }
+      }
+    } else if (caps.loadSession) {
+      const isOmp = harnessOf(record.agentId) === 'omp'
+      const ompFallbackModel = isOmp
+        ? this.parts.modelFallback.preferredOmpFallbackModel(live, own)
+        : undefined
+      let attach = await this.parts.attach.attachOptions(live.id, record, runtime)
+      if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
+      if (options?.signal) attach = { ...attach, signal: options.signal }
+      try {
+        const loaded = await this.loadQuietly(live, connection, attach)
+        if (isOmp && loaded.modelFallback?.detached) {
+          attach.providerLaunch?.bridgeLease?.release()
+          const recoveredOmp = await this.parts.modelFallback.recoverOmpAttachModelRestore({
+            live,
+            runtime,
+            connection,
+            attach,
+            own,
+            missingModel: loaded.modelFallback.missingModel,
+            resolvedCwd,
+            recoverMissingHistory: options?.recoverMissingHistory,
+          })
+          this.parts.providers.adoptBridgeLease(live, recoveredOmp.providerLaunch)
+          config = recoveredOmp.setup.config
+          modelLevels = recoveredOmp.setup.modelLevels
+          modelSpeeds = recoveredOmp.setup.modelSpeeds
+          modelFallback = recoveredOmp.modelFallback
+          own = recoveredOmp.own
+        } else {
+          this.parts.providers.adoptBridgeLease(live, attach.providerLaunch)
+          await this.parts.providers.pinCodexProviderFromSetup(live, loaded)
+          config = loaded.config
+          modelLevels = loaded.modelLevels
+          modelSpeeds = loaded.modelSpeeds
+          modelFallback = loaded.modelFallback
+          resumed = !takeover
+          if (!this.parts.promptPrefixes.hasPromptPrefixFor(record, record.acpSessionId)) {
+            this.parts.promptPrefixes.freezePromptPrefix(
+              record,
+              attach,
+              record.acpSessionId,
+              Boolean(runtime.connection.systemPromptAppend),
+            )
+            this.core.save(live)
+          }
+        }
+      } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
+        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+        if (missingOmpModel) {
+          const recoveredOmp = await this.parts.modelFallback.recoverOmpAttachModelRestore({
+            live,
+            runtime,
+            connection,
+            attach,
+            own,
+            missingModel: missingOmpModel,
+            resolvedCwd,
+            error,
+            recoverMissingHistory: options?.recoverMissingHistory,
+          })
+          this.parts.providers.adoptBridgeLease(live, recoveredOmp.providerLaunch)
+          config = recoveredOmp.setup.config
+          modelLevels = recoveredOmp.setup.modelLevels
+          modelSpeeds = recoveredOmp.setup.modelSpeeds
+          modelFallback = recoveredOmp.modelFallback
+          own = recoveredOmp.own
+        } else {
+          const recovered = await this.parts.providers.recoverCodexAttachProviderError({
+            live,
+            runtime,
+            connection,
+            attach,
+            error,
+            resolvedCwd,
+            useLoad: true,
+          })
+          if (recovered) {
+            this.parts.providers.adoptBridgeLease(live, recovered.providerLaunch)
+            config = recovered.setup.config
+            modelLevels = recovered.setup.modelLevels
+            modelSpeeds = recovered.setup.modelSpeeds
+            modelFallback = recovered.setup.modelFallback
+            version = recovered.setup.harnessVersion
+            resumed = !recovered.renewed && !takeover
+            if (
+              !recovered.renewed &&
+              !this.parts.promptPrefixes.hasPromptPrefixFor(record, record.acpSessionId)
+            ) {
+              this.parts.promptPrefixes.freezePromptPrefix(
+                record,
+                recovered.attach,
+                record.acpSessionId,
+                Boolean(runtime.connection.systemPromptAppend),
+              )
+              this.core.save(live)
+            }
+          } else {
+            throw this.parts.restoreConfig.otherConfig(live, error)
+          }
+        }
+      }
+    } else {
+      throw new HostError(
+        'agent_unavailable',
+        t('session.cannotLoad', { agent: this.deps.agents.name(record.agentId) }),
+      )
+    }
+    const gone = (): boolean =>
+      live.closing ||
+      live.removing ||
+      this.core.live.get(live.id) !== live ||
+      live.record.agentId !== expectedAgentId ||
+      (live.handoffGeneration ?? 0) !== expectedGeneration
+    const aborted = (): boolean => Boolean(options?.signal?.aborted)
+    const restored = await this.parts.restoreConfig.restoreAttachedConfig(
+      live,
+      connection,
+      own,
+      config,
+      {
+        takeover,
+        carry,
+        resumed,
+        targetMode,
+        gone: () => gone() || aborted(),
+      },
+    )
+    config = restored.config
+    const wanted = restored.wanted
+    if (gone() || aborted()) {
+      const replacedByNextAttach =
+        !gone() && aborted() && (live.attaching !== null || live.connection !== null)
+      if (!replacedByNextAttach) {
+        await this.closeUnseen(live, runtime)
+      }
+      if (aborted()) throw options!.signal!.reason ?? new Error('Aborted')
+      throw new HostError('busy', t('session.openFirst'))
+    }
+    if (connection.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+    this.parts.attach.attach(live, connection)
+    this.parts.release.attachedOn(live, version, resumed)
+    this.parts.rewind.checkRewind(live, connection)
+    this.opened(live, config, modelLevels, modelSpeeds)
+    if (modelFallback && !modelFallback.detached) {
+      this.parts.modelFallback.emitModelFallbackNotice(
+        live,
+        { ...modelFallback, fallbackModel: modelOf(config) ?? modelFallback.fallbackModel },
+        config,
+      )
+    }
+    await this.takeOutside(live, connection)
+    if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
+      await this.reconcileInterruptedTurn(live, connection)
+    }
+    await this.parts.subagents.reconcileOrphanedSubagents(live, connection, { attachLive: true })
+    if (gone() || aborted()) {
+      return connection
+    }
+    if (!record.provider) this.deps.agents.signedIn(record.agentId)
+    // The mode decides what the agent may do unasked, so the session must not run in another
+    // one unseen.
+    const modes = wanted.filter((option) => option.category === 'mode')
+    if (lostValues(modes, config).length > 0)
+      this.parts.restoreConfig.modeLost(live, lostValues(wanted, config))
+    return connection
+  }
+
+  /**
+   * Reconciles a turn that ended with `agent_stopped` on resume when the agent persisted assistant
+   * reply text that never reached Kettu before the process exited abruptly. Inserts missing reply
+   * entries right before the `agent_stopped` notice (or completes a truncated partial entry) and
+   * flushes durably to `threads.db` without disturbing the newly starting turn's output tracking.
+   */
+  private async reconcileInterruptedTurn(live: Live, connection: AgentConnection): Promise<void> {
+    if (
+      !connection.readLatestTurnReplies ||
+      live.closing ||
+      this.core.live.get(live.id) !== live ||
+      !live.record.acpSessionId
+    ) {
+      return
+    }
+    const { order, byId } = live.thread
+    let lastIdx = order.length - 1
+    if (
+      lastIdx >= 0 &&
+      live.turn &&
+      !live.turn.ended &&
+      live.turn.entryId !== null &&
+      order[lastIdx] === live.turn.entryId
+    ) {
+      lastIdx--
+    }
+    if (lastIdx < 0) return
+    const trailing = byId[order[lastIdx]!]
+    if (trailing?.kind !== 'notice' || trailing.cause !== 'agent_stopped') return
+
+    let turnStartIdx = -1
+    for (let i = lastIdx - 1; i >= 0; i--) {
+      const candidate = byId[order[i]!]
+      if (candidate?.kind === 'user' && !candidate.steered) {
+        turnStartIdx = i
+        break
+      }
+    }
+    const turnStartPos =
+      turnStartIdx >= 0 ? (live.positions.get(order[turnStartIdx]!) ?? 0) : live.windowFrom
+    const openingUser = turnStartIdx >= 0 ? byId[order[turnStartIdx]!] : undefined
+    const turnUserText =
+      openingUser?.kind === 'user'
+        ? openingUser.content
+            .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+            .join('\n')
+            .trim()
+        : ''
+
+    const replies = await connection
+      .readLatestTurnReplies(live.record.acpSessionId)
+      .catch(() => null)
+    if (!replies || replies.length === 0) return
+    if (live.closing || this.core.live.get(live.id) !== live) return
+
+    const noticeId = trailing.id
+    const currentNoticeIdx = live.thread.order.indexOf(noticeId)
+    if (currentNoticeIdx < 0) return
+
+    // Guard against matching an older turn if the interrupted prompt never reached the agent.
+    for (const reply of replies) {
+      if (!reply.messageKey) continue
+      for (const candidateId of [`m:${reply.messageKey}`, `m:${reply.messageKey}#agent`]) {
+        const pos = live.positions.get(candidateId)
+        if (pos !== undefined && pos < turnStartPos) return
+      }
+    }
+    const remotePrompt = replies[0]?.promptText?.trim() ?? ''
+    if (
+      remotePrompt !== '' &&
+      turnUserText !== '' &&
+      !remotePrompt.includes(turnUserText) &&
+      !turnUserText.includes(remotePrompt)
+    ) {
+      return
+    }
+
+    const sliceStart = turnStartIdx >= 0 ? turnStartIdx + 1 : 0
+    const existingAgents: Extract<ThreadEntry, { kind: 'agent' }>[] = []
+    for (let i = sliceStart; i < currentNoticeIdx; i++) {
+      const entry = live.thread.byId[live.thread.order[i]!]
+      if (entry?.kind === 'agent') existingAgents.push(entry)
+    }
+
+    const matchedIds = new Set<string>()
+    const claimedIds = new Set<string>()
+    const updatePatches: Patch[] = []
+    const missingEntries: Extract<ThreadEntry, { kind: 'agent' }>[] = []
+
+    for (const reply of replies) {
+      const trimmedReply = reply.markdown.trim()
+      if (!trimmedReply) continue
+
+      const keyIds = reply.messageKey
+        ? [`m:${reply.messageKey}`, `m:${reply.messageKey}#agent`]
+        : []
+      let matched = existingAgents.find(
+        (entry) =>
+          !matchedIds.has(entry.id) &&
+          (keyIds.includes(entry.id) || entry.markdown.trim() === trimmedReply),
+      )
+      if (!matched) {
+        matched = existingAgents.find(
+          (entry) =>
+            !matchedIds.has(entry.id) &&
+            entry.markdown.trim() !== '' &&
+            reply.markdown.startsWith(entry.markdown),
+        )
+      }
+      if (matched) {
+        matchedIds.add(matched.id)
+        const changes: Record<string, unknown> = {}
+        if (reply.markdown.length > matched.markdown.length) {
+          changes.markdown = reply.markdown
+        }
+        if (matched.streaming) changes.streaming = false
+        if (Object.keys(changes).length > 0) {
+          updatePatches.push({ op: 'entry.update', id: matched.id, changes })
+        }
+        continue
+      }
+
+      const preferredId = reply.messageKey ? `m:${reply.messageKey}` : null
+      const entryId =
+        preferredId &&
+        !live.positions.has(preferredId) &&
+        !(preferredId in live.thread.byId) &&
+        !claimedIds.has(preferredId)
+          ? preferredId
+          : this.core.nextId(live)
+      claimedIds.add(entryId)
+      missingEntries.push({
+        kind: 'agent',
+        id: entryId,
+        markdown: reply.markdown,
+        attachments: [],
+        streaming: false,
+        at: reply.at ?? this.core.now(),
+      })
+    }
+
+    if (updatePatches.length === 0 && missingEntries.length === 0) return
+
+    const hadOutputBefore = live.turn?.hadOutput ?? false
+    if (updatePatches.length > 0) {
+      this.core.emit(live, updatePatches)
+    }
+    if (missingEntries.length > 0) {
+      const cutPos = live.positions.get(noticeId)
+      const tailEntries = live.thread.order
+        .slice(currentNoticeIdx)
+        .map((id) => live.thread.byId[id])
+        .filter((entry): entry is ThreadEntry => entry !== undefined)
+      this.core.emit(live, [
+        { op: 'thread.truncate', id: noticeId },
+        ...missingEntries.map((entry) => ({ op: 'entry.add' as const, entry })),
+        ...tailEntries.map((entry) => ({ op: 'entry.add' as const, entry })),
+      ])
+      if (cutPos !== undefined) this.parts.checkpoints.rewriteFrom(live, cutPos)
+    }
+    if (live.turn && !hadOutputBefore) {
+      live.turn.hadOutput = false
+    }
+    this.parts.checkpoints.checkpoint(live, { final: true })
+    this.core.flushPatches(live)
+  }
+
+  /**
+   * A session closed or deleted while it attached or started, before it took its connection: the
+   * agent's session closes rather than stay open unseen, unless the session went live again
+   * meanwhile and its own attach holds that session now.
+   */
+  async closeUnseen(live: Live, runtime: AgentRuntime): Promise<void> {
+    const next = this.core.live.get(live.id)
+    if (next && next !== live && (next.attaching || next.connection)) return
+    // Its token was made for this attach, which may have outlived the session's going.
+    if (next !== live) this.deps.mcp?.detached(live.id)
+    const { connection } = runtime
+    const { acpSessionId } = live.record
+    connection.unregister(acpSessionId)
+    if (runtime.init.capabilities.closeSession && !connection.isClosed) {
+      await connection.closeSession(acpSessionId).catch(() => {})
+    }
+  }
+
+  /** A loaded or resumed session's options, which New session also learns from. */
+  opened(
+    live: Live,
+    config: ConfigOption[],
+    modelLevels?: Record<string, ConfigOption | null>,
+    modelSpeeds?: Record<string, ConfigOption | null>,
+  ): void {
+    const { agentId } = live.record
+    live.refreshedModels.clear()
+    this.core.update(live, {
+      config,
+      provider: live.record.provider ? { ...live.record.provider } : null,
+    })
+    if (live.saved) this.core.persist(live)
+    this.deps.options?.opened(agentId, config, modelLevels, modelSpeeds)
+  }
+
+  /** Attaches a closed session for something only its agent can do, such as a setting or a fork. */
+  async attachClosed(
+    live: Live,
+    targetMode?: string,
+    options?: { recoverMissingHistory?: boolean },
+  ): Promise<AgentConnection> {
+    const connection = await this.connect(live, targetMode, options)
+    if (
+      !live.closing &&
+      !live.removing &&
+      !this.parts.switching.hasActiveTransition(live) &&
+      !this.parts.switching.isTeardownPending(live.id) &&
+      live.thread.session.status === 'closed'
+    ) {
+      this.core.update(live, { status: 'ready' })
+      this.core.touch(live.id)
+    }
+    return connection
+  }
+
+  /**
+   * Claude Code and Codex keep no history for a session nothing was sent to, so they cannot resume
+   * one: an agent that never answered loses nothing when the session starts over.
+   */
+  private neverAnswered(live: Live, error: unknown): boolean {
+    if (!(error instanceof AgentRequestError) || !unknownSession(error)) return false
+    return this.parts.failures.hasNeverAnswered(live)
+  }
+
+  /** Drops any frozen prefix before renewing an underlying session and builds fresh attach options. */
+  async freshAttachForRenew(
+    live: Live,
+    runtime: AgentRuntime,
+    previous: SessionOptions,
+    options?: { preservePromptPrefix?: boolean },
+  ): Promise<SessionOptions> {
+    if (
+      !options?.preservePromptPrefix &&
+      this.parts.promptPrefixes.clearPromptPrefix(live.record) &&
+      this.core.records.get(live.id) === live.record
+    ) {
+      this.core.saveIndex(live.id)
+    }
+    const fresh = await this.parts.attach.attachOptions(live.id, live.record, runtime, {
+      freshPrefix: true,
+    })
+    return {
+      ...fresh,
+      ...(previous.fullAccess ? { fullAccess: true } : {}),
+      ...(previous.afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
+      ...(previous.signal ? { signal: previous.signal } : {}),
+    }
+  }
+
+  /** Notes that the agent's new session got Kettu's guide and memory in its system prompt. */
+  noteSystemPrompt(
+    record: SessionRecord,
+    attach: SessionOptions,
+    sessionId: string,
+    runtime?: AgentRuntime | null,
+  ): void {
+    if (attach.systemPromptAppend) record.systemPromptSentTo = sessionId
+    this.parts.promptPrefixes.freezePromptPrefix(
+      record,
+      attach,
+      sessionId,
+      Boolean(runtime?.connection.systemPromptAppend || attach.systemPromptAppend !== undefined),
+    )
+    if (
+      harnessOf(record.agentId) === 'antigravity' &&
+      record.origin !== 'subagent' &&
+      attach.agySuggestRoute !== undefined
+    ) {
+      record.suggestRoute = attach.agySuggestRoute
+    }
+  }
+
+  /** Notes the configuration folder picked for the agent a session was just made in. */
+  stampConfig(record: SessionRecord): void {
+    const chosen = this.deps.agents.runningConfig(record.agentId)?.chosen ?? null
+    if (chosen) record.configDir = chosen
+    else delete record.configDir
+  }
+
+  async renew(
+    live: Live,
+    connection: AgentConnection,
+    attach: SessionOptions,
+    runtime?: AgentRuntime | null,
+    cwd?: string,
+  ): Promise<{
+    config: ConfigOption[]
+    modelLevels?: Record<string, ConfigOption | null>
+    modelSpeeds?: Record<string, ConfigOption | null>
+    modelProvider?: string
+  }> {
+    const setup = await connection.newSession(
+      cwd ?? (await this.parts.worktrees.cwdOf(live)),
+      attach,
+    )
+    if (
+      this.parts.promptPrefixes.clearPromptPrefix(live.record) &&
+      this.core.records.get(live.id) === live.record
+    ) {
+      this.core.saveIndex(live.id)
+    }
+    live.record.acpSessionId = setup.sessionId
+    live.scope = newTurnScope()
+    this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
+    this.stampConfig(live.record)
+    await this.parts.providers.pinCodexProviderFromSetup(live, setup)
+    // Every write stores the head, so the next one takes it; the entries stay as stored.
+    live.sessionDirty = true
+    this.core.update(live, {
+      acpSessionId: setup.sessionId,
+      provider: live.record.provider ? { ...live.record.provider } : null,
+    })
+    this.core.save(live)
+    return {
+      config: setup.config,
+      ...(setup.modelProvider ? { modelProvider: setup.modelProvider } : {}),
+      ...(setup.modelLevels ? { modelLevels: setup.modelLevels } : {}),
+      ...(setup.modelSpeeds ? { modelSpeeds: setup.modelSpeeds } : {}),
+    }
+  }
+
+  /** `session/load` with its replay going nowhere, since the thread is already here. */
+  async loadQuietly(
+    live: Live,
+    connection: AgentConnection,
+    attach: SessionOptions,
+  ): Promise<SessionSetup> {
+    const { record } = live
+    const scratch = threadFromSnapshot({ session: live.thread.session, entries: [], seq: 0 })
+    let counter = 0
+    const quiet: SessionTarget = {
+      context: () => ({
+        thread: scratch,
+        hasEntry: (id) => id in scratch.byId,
+        replaying: true,
+        cancelling: false,
+        scope: newTurnScope(),
+        now: this.core.now(),
+        nextId: () => `q:${++counter}`,
+        sessionIdFor: () => null,
+      }),
+      apply: () => {},
+      requestPermission: () => Promise.resolve('cancelled'),
+      send: () => {},
+      startMode: () => null,
+    }
+    connection.register(record.acpSessionId, quiet)
+    try {
+      return await connection.loadSession(record.acpSessionId, workDir(record), attach)
+    } finally {
+      connection.unregister(record.acpSessionId, quiet)
+      // Updates after the replay wait for the session, which attaches once its values are set.
+      connection.reopen(record.acpSessionId)
+    }
+  }
+
+  /**
+   * The user started typing in the session: a Claude Code session whose agent was let go attaches
+   * now, as a send would, so the message need not wait for the agent to start. Nothing is sent and
+   * the session stays unused, so its agent is let go again when no message follows.
+   */
+  async attachEarly(sessionId: string): Promise<void> {
+    const record = this.core.recordOf(sessionId)
+    if (this.core.stopped || record.origin === 'subagent' || this.core.isArchived(record)) return
+    if (harnessOf(record.agentId) !== 'claude-code') return
+    // An edit waiting to be sent may carry on in another session of the agent's.
+    if (record.rewound) return
+    // A worktree that is not there yet, or no longer, is the send's to make or refuse.
+    if (record.worktree && this.parts.worktrees.worktreeSummary(record.worktree).state !== 'ready')
+      return
+    if (!this.attachable(this.core.live.get(sessionId))) return
+    this.parts.prompts.assertRegistered(sessionId)
+    const live = await this.parts.release.revive(sessionId)
+    // A send or a setting got to it first and attaches it itself.
+    if (!this.attachable(live)) return
+    live.typed = true
+    try {
+      await this.attachClosed(live)
+    } catch (error) {
+      throw agentError(error)
+    }
+  }
+
+  /** Whether a session is let go, or live without its agent, and no attach of it runs. */
+  private attachable(live: Live | undefined): boolean {
+    if (!live) return true
+    if (
+      live.prepared ||
+      live.closing ||
+      live.connection ||
+      live.attaching ||
+      live.opening ||
+      this.parts.switching.hasActiveTransition(live) ||
+      this.parts.switching.isTeardownPending(live.id)
+    ) {
+      return false
+    }
+    return live.thread.session.status === 'closed'
+  }
+
+  /** Whether `value` is a model that a read again added to what the session's process listed. */
+  listedAfterAttach(live: Live, option: ConfigOption, value: string | boolean): boolean {
+    if (option.category !== 'model' || typeof value !== 'string') return false
+    // Letting the agent go ends a session that was never saved, and a turn's work with it.
+    return (
+      live.refreshedModels.has(value) && live.saved && this.parts.release.holdReason(live) === null
+    )
+  }
+
+  /** Lets the session's agent go and attaches it again, which then lists what it offers now. */
+  async attachAgain(live: Live, why = 'models listed again'): Promise<Live> {
+    this.parts.release.release(live, why)
+    await this.parts.release.releasing.get(live.id)
+    const again = await this.parts.release.revive(live.id)
+    await this.attachClosed(again)
+    return again
+  }
+}

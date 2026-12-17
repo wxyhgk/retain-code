@@ -1,0 +1,548 @@
+// Turns that wait: for background work to finish, or for an agent that has gone silent.
+
+import type { StopReason } from '@shared/thread'
+import { agentEntryBefore } from '../artifacts/entries'
+import { changedFiles, replySummary, turnEndedSoundScenario } from '../attention'
+import type { AgentConnection, PromptResult } from '../connection'
+import { isCompactCommand, isContextOverflowError, isContextWindowFull } from '../context-overflow'
+import { t } from '../i18n'
+import { isSleepToolEntry } from '../interruptible-wait'
+import type { SessionManagerDeps } from './deps'
+import type { Live, SilentStallState, Turn } from './live'
+import { canSend } from './records'
+import { callsRunningOn, knownUsed } from './thread-entries'
+import { BotReportStallError } from './turn-errors'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
+
+function turnEndText(stopReason: StopReason): string {
+  return t(`attention.turnEnd.${stopReason}`)
+}
+
+export class SessionWaits {
+  constructor(
+    private readonly deps: Pick<SessionManagerDeps, 'agents' | 'cards' | 'diagnostics' | 'events'>,
+    private readonly core: SessionCore,
+    private readonly parts: Pick<
+      SessionParts,
+      | 'activity'
+      | 'botAccess'
+      | 'compact'
+      | 'failures'
+      | 'interSession'
+      | 'queue'
+      | 'recovery'
+      | 'subagents'
+      | 'turns'
+      | 'viewers'
+    >,
+  ) {}
+
+  /**
+   * 判断当前回合是否属于 Bot 主会话（含其下各对话）由工作汇报/系统唤醒触发的执行回合。
+   * 仅在此类自动唤醒路径启用保守型静默超时探测，不影响普通用户手动消息与系统压缩回合。
+   */
+  isBotWakeupTurn(
+    live: Live,
+    turn: Pick<Turn, 'entryId' | 'interSession' | 'byAgent' | 'autoCompact'>,
+  ): boolean {
+    if (live.record.origin !== 'bot_main') return false
+    if (turn.byAgent || turn.autoCompact !== undefined) return false
+    if (turn.interSession) return true
+    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+    return entry?.kind === 'user' && (entry.from !== undefined || entry.kettu === true)
+  }
+
+  /** 判断当前会话是否正处于合法的交互审批、后台等待或工具/子代理运行中，命中时绝不判定为静默卡死。 */
+  private hasSilentStallBlockingActivity(live: Live): boolean {
+    return (
+      live.thread.session.status === 'awaiting_permission' ||
+      live.thread.session.waitingBackground === true ||
+      live.permissions.size > 0 ||
+      live.origins.size > 0 ||
+      live.apps.size > 0 ||
+      live.setups.size > 0 ||
+      live.fileAccessRequests.size > 0 ||
+      live.ask !== null ||
+      live.workRequests.size > 0 ||
+      live.activity.current(live.thread) !== null ||
+      this.parts.activity.workingSubagents(live).length > 0
+    )
+  }
+
+  /** 武装保守型静默超时计时器；仅在超时全过程保持零流式/工具/交互活动时触发唤醒回调。 */
+  armSilentStall(
+    live: Live,
+    turn: Turn,
+    onStall?: () => void,
+    options?: { resetRetries?: boolean },
+  ): void {
+    const existing = turn.silentStall
+    const callback = onStall ?? existing?.onStall ?? null
+    if (existing?.timer) {
+      clearTimeout(existing.timer)
+      existing.timer = null
+    }
+    const state: SilentStallState = {
+      timer: null,
+      active: false,
+      retries: options?.resetRetries ? 0 : (existing?.retries ?? 0),
+      onStall: callback,
+    }
+    turn.silentStall = state
+    const timeoutMs = this.core.timings.botReportSilentStallMs
+    if (!callback || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return
+    const timer = setTimeout(() => {
+      if (state.timer !== timer) return
+      state.timer = null
+      if (
+        this.core.stopped ||
+        live.closing ||
+        live.removing ||
+        turn.ended ||
+        live.turn !== turn ||
+        turn.cancelRequested ||
+        state.active
+      ) {
+        return
+      }
+      if (this.hasSilentStallBlockingActivity(live)) {
+        state.active = true
+        return
+      }
+      state.onStall?.()
+    }, timeoutMs)
+    timer.unref?.()
+    state.timer = timer
+  }
+
+  /** 记录当前回合已产生真实流式输出、工具调用或交互审批活动，并立即解除静默超时监控。 */
+  noteTurnStreamActivity(turn: Turn | null): void {
+    const state = turn?.silentStall
+    if (!state) return
+    state.active = true
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+  }
+
+  /** 清理静默超时计时器（保留 `retries` 与状态，供回合内切换尝试或收尾使用）。 */
+  disarmSilentStallTimer(turn: Turn): void {
+    const state = turn.silentStall
+    if (!state?.timer) return
+    clearTimeout(state.timer)
+    state.timer = null
+  }
+
+  /** 彻底解除当前回合的静默超时监控并清理计时器，防止取消/关闭/用户接管后残留触发。 */
+  disarmSilentStall(turn: Turn): void {
+    const state = turn.silentStall
+    if (!state) return
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+    state.active = true
+    state.onStall = null
+  }
+
+  /** 构造 Bot 工作汇报静默超时并重试失败后的标准化可重试错误。 */
+  botReportStallError(live: Live): BotReportStallError {
+    const agent = this.deps.agents.name(live.record.agentId)
+    return new BotReportStallError(
+      t('notice.botReportStalled.title', { agent }),
+      t('notice.botReportStalled.description'),
+    )
+  }
+
+  /**
+   * 取消已命中静默超时的底层请求并在支持时释放僵死会话连接，确保不留幽灵事件或重复通知。
+   * 若会话仍有后台工作或不支持 `closeSession`/`resume`，则仅取消当前请求并按需登记 `unansweredCancel`。
+   */
+  async abortStalledAttempt(
+    live: Live,
+    turn: Turn,
+    connection: AgentConnection,
+    sending: Promise<PromptResult>,
+  ): Promise<{ settled: boolean; detached: boolean }> {
+    const sendingSettled = sending.then(
+      () => true,
+      () => true,
+    )
+    let settled = false
+    if (live.connection === connection && !connection.isClosed) {
+      void connection.cancel(live.record.acpSessionId).catch(() => {})
+      let cancelTimer: ReturnType<typeof setTimeout> | null = null
+      let onTurnEnded: (() => void) | null = null
+      try {
+        const waitEnded = new Promise<boolean>((resolve) => {
+          onTurnEnded = () => resolve(false)
+          turn.ends.push(onTurnEnded)
+        })
+        const waitTimeout = new Promise<boolean>((resolve) => {
+          cancelTimer = setTimeout(() => resolve(false), this.core.timings.cancelFallbackMs)
+          cancelTimer.unref?.()
+        })
+        settled = await Promise.race([sendingSettled, waitEnded, waitTimeout])
+      } finally {
+        if (cancelTimer) clearTimeout(cancelTimer)
+        if (onTurnEnded) {
+          const idx = turn.ends.indexOf(onTurnEnded)
+          if (idx >= 0) turn.ends.splice(idx, 1)
+        }
+      }
+    }
+    if (turn.ended || live.turn !== turn || live.closing || live.removing || turn.cancelRequested) {
+      return { settled, detached: live.connection === null }
+    }
+    const runtime = this.deps.agents.runtime(live.record.agentId)
+    const canDetach =
+      live.connection === connection &&
+      runtime?.init.capabilities.closeSession === true &&
+      this.parts.failures.canReopen(live) &&
+      !live.background &&
+      live.scheduled === 0 &&
+      this.parts.activity.workingSubagents(live).length === 0
+    if (canDetach) {
+      await this.parts.failures.detachStale(live)
+      return { settled, detached: true }
+    }
+    if (!settled) {
+      live.unansweredCancel = turn
+    }
+    return { settled, detached: false }
+  }
+
+  /** Whether the session has active background commands, timers, or running subagents. */
+  hasRealBackgroundWork(live: Live): boolean {
+    return (
+      live.background ||
+      live.scheduled > 0 ||
+      this.parts.activity.workingSubagents(live).length > 0 ||
+      (live.thread.session.background?.some((task) => task.status === 'running') ?? false)
+    )
+  }
+
+  /**
+   * Whether the active turn currently has non-sleep tool calls or compaction in flight, which must
+   * not be interrupted to deliver a queued workflow handoff.
+   */
+  private hasActiveNonSleepWork(live: Live): boolean {
+    if (!live.turn || live.turn.ended) return false
+    const runningOn = callsRunningOn(live.thread.session)
+    for (const entry of this.parts.turns.turnEntries(live, live.turn)) {
+      if (entry.kind === 'compaction' && entry.status === 'in_progress') return true
+      if (
+        entry.kind === 'tool' &&
+        (entry.status === 'pending' || entry.status === 'in_progress') &&
+        !runningOn.has(entry.id) &&
+        !live.interruptibleWaits.has(entry.id) &&
+        !isSleepToolEntry(entry) &&
+        // An answered user-input question keeps `status: 'pending'` until turn end because Codex
+        // sends no item/completed for it; once settled it is no longer active tool work.
+        !(
+          entry.question !== undefined &&
+          entry.permission === null &&
+          entry.permissionResult !== null
+        )
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** Whether the running turn is in an interruptible wait (sleep tool or background wait). */
+  private hasInterruptibleWait(live: Live): boolean {
+    if (live.thread.session.waitingBackground === true) return true
+    if (live.interruptibleWaits.size > 0) return true
+    if (!live.turn || live.turn.ended) return false
+    return this.parts.turns.turnEntries(live, live.turn).some((entry) => isSleepToolEntry(entry))
+  }
+
+  /**
+   * Whether a workflow handoff may wake the running turn now: the turn is active, no blocking user
+   * card is open, an interruptible wait is active, and no non-sleep work runs alongside it.
+   */
+  canWakeInterruptible(live: Live): boolean {
+    return (
+      !live.autoSteering &&
+      !live.wakingInterruptible &&
+      !live.deliveringInterSession &&
+      live.thread.session.status === 'running' &&
+      live.turn !== null &&
+      !live.turn.ended &&
+      live.connection !== null &&
+      this.parts.compact.blockingWaitingCount(live) === 0 &&
+      this.hasInterruptibleWait(live) &&
+      !this.hasActiveNonSleepWork(live)
+    )
+  }
+
+  /** Closes the active reply segment with an `end_turn` marker before idling on background work. */
+  emitWaitingTurnEnd(live: Live, turn: Turn, now: number): void {
+    if (turn.settledByWait) return
+    turn.settledByWait = true
+    const id = this.core.nextId(live)
+    turn.waitingTurnEndId = id
+    const currentUsage = live.thread.session.usage
+    const used = currentUsage && !currentUsage.pending ? currentUsage.used : undefined
+    this.core.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'turn_end',
+          id,
+          stopReason: 'end_turn',
+          durationMs: Math.max(0, now - turn.segmentStartedAt),
+          after: agentEntryBefore(live.thread),
+          ...(used ? { used } : {}),
+        },
+      },
+    ])
+  }
+
+  /**
+   * Whether `live` still has actively working Swarm workers, running subagents, or non-daemon
+   * background tasks expected to finish and report back before the user reviews the reply.
+   */
+  private hasActiveBackgroundWorkForWait(live: Live): boolean {
+    const hasSwarm = Boolean(live.thread.session.swarm)
+    if (
+      live.thread.session.swarm?.members.some(
+        (member) => member.role !== 'coordinator' && member.state === 'working',
+      )
+    ) {
+      return true
+    }
+    if (this.parts.activity.workingSubagents(live).length > 0) return true
+    let listedDaemonScheduled = 0
+    for (const task of live.thread.session.background ?? []) {
+      if (task.status !== 'running') continue
+      if (task.daemon === true || task.schedule?.daemon === true) {
+        if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') {
+          listedDaemonScheduled++
+        }
+        continue
+      }
+      // Once all Swarm workers are idle, an unscheduled shell process (such as a preview dev server)
+      // should not suppress the coordinator's delivery notification.
+      if (hasSwarm && task.kind === 'shell' && !task.schedule) continue
+      return true
+    }
+    return live.scheduled > listedDaemonScheduled
+  }
+
+  /** Emits the `turn-ended` attention event matching `endTurn` formatting and sound routing. */
+  emitTurnEndedAttention(
+    live: Live,
+    stopReason: StopReason,
+    reply: string | null,
+    changed: number,
+  ): void {
+    const text = reply ?? turnEndText(stopReason)
+    const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
+    const attentionMeta =
+      changed > 0 || soundScenario
+        ? {
+            ...(changed > 0 ? { changedFiles: changed } : {}),
+            ...(soundScenario ? { soundScenario } : {}),
+          }
+        : undefined
+    this.deps.events.attention(
+      live.id,
+      'turn-ended',
+      stopReason === 'end_turn'
+        ? t('attention.done', { title: this.core.titleOf(live) })
+        : this.core.titleOf(live),
+      changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
+      undefined,
+      undefined,
+      attentionMeta,
+    )
+  }
+
+  /** Updates whether this running turn is idle waiting on background tasks, sub-agents, or timers. */
+  setWaitingBackground(live: Live, waiting: boolean): void {
+    if (waiting) {
+      if (
+        !live.turn ||
+        live.turn.ended ||
+        live.thread.session.status !== 'running' ||
+        this.parts.compact.blockingWaitingCount(live) > 0
+      ) {
+        return
+      }
+      this.parts.turns.closeStreamingEntries(live)
+    }
+    if ((live.thread.session.waitingBackground === true) === waiting) return
+    const now = this.core.now()
+    if (waiting) {
+      const turn = live.turn && !live.turn.ended ? live.turn : null
+      const hadSegmentOutput = turn?.hadOutput === true
+      const hadAutoCompact = turn?.autoCompact !== undefined
+      if (turn) {
+        this.emitWaitingTurnEnd(live, turn, now)
+        if (turn.autoCompact) turn.autoCompact = undefined
+      }
+      this.core.update(live, {
+        waitingBackground: true,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        updatedAt: now,
+      })
+      const hasImmediateFollowUp =
+        live.pendingInterSession.length > 0 ||
+        (!live.thread.session.queuePaused &&
+          live.thread.session.queue.length > 0 &&
+          this.parts.compact.canAutoSteer(live))
+      const reply =
+        turn !== null &&
+        !turn.notifiedByWait &&
+        hadSegmentOutput &&
+        !hadAutoCompact &&
+        !hasImmediateFollowUp &&
+        live.record.origin !== 'subagent' &&
+        live.record.origin !== 'routine' &&
+        live.record.origin !== 'task' &&
+        !this.hasActiveBackgroundWorkForWait(live)
+          ? replySummary(live.thread)
+          : null
+      let suppressTurnEndUnread = false
+      if (reply !== null && turn !== null) {
+        turn.notifiedByWait = true
+        const nowWaiting =
+          this.parts.botAccess.waitingCountOf(live, now) +
+            (this.deps.cards?.waiting(live.id) ?? 0) >
+          0
+        suppressTurnEndUnread =
+          turn.markReadOnEnd === true &&
+          !nowWaiting &&
+          !live.thread.session.error &&
+          live.thread.session.status !== 'failed'
+        if (this.parts.viewers.inFrontForUnread(live.id, live.sender) || suppressTurnEndUnread) {
+          live.record.lastViewedAt = Math.max(
+            now,
+            live.thread.session.updatedAt,
+            live.record.updatedAt,
+          )
+          live.unread = false
+        } else if (live.record.origin !== 'bot_work') {
+          live.unread = true
+        }
+      }
+      this.core.persist(live)
+      this.core.touch(live.id)
+      this.parts.recovery.syncRunningSnapshot()
+      this.deps.agents.sessionActivityChanged?.(live.record.agentId)
+      if (reply !== null) {
+        if (suppressTurnEndUnread) this.deps.events.seen(live.id)
+        else this.emitTurnEndedAttention(live, 'end_turn', reply, changedFiles(live.thread))
+      }
+      if (this.parts.interSession.shouldPrioritizeUserQueueOverInterSession(live)) {
+        void this.drainWaitingQueue(live)
+      } else if (live.pendingInterSession.length > 0) {
+        this.parts.interSession.scheduleInterSessionDelivery(live, true)
+      } else {
+        void this.drainWaitingQueue(live)
+      }
+      return
+    }
+    // While auto-steering a follow-up out of waitingBackground, let `tryAutoSteer` / `steerItem`
+    // emit the new user entry and clear `waitingBackground` in the same patch batch so clients
+    // never see a running frame before the user message arrives.
+    if (live.autoSteering || live.deliveringInterSession) return
+    const activeTurn = live.turn !== null && !live.turn.ended
+    if (activeTurn && live.turn) {
+      live.turn.segmentStartedAt = now
+      live.turn.settledByWait = false
+      live.turn.notifiedByWait = false
+      live.turn.waitingTurnEndId = null
+      live.turn.hadOutput = false
+    }
+    this.core.update(live, {
+      waitingBackground: false,
+      turnStartedAt: activeTurn ? now : null,
+      turnStartUsed: activeTurn ? knownUsed(live.thread.session.usage) : null,
+      updatedAt: now,
+    })
+    if (!activeTurn) {
+      for (const desc of this.core.descendants(live.id, 'subagent')) {
+        const child = this.core.live.get(desc.id)
+        if (child) this.parts.subagents.scheduleSubagentUnload(child)
+      }
+    }
+    this.core.touch(live.id)
+    this.parts.recovery.syncRunningSnapshot()
+  }
+
+  /**
+   * Steers the oldest queued message into a turn that is idle waiting on background work so
+   * follow-ups are not trapped behind an open prompt.
+   */
+  async drainWaitingQueue(live: Live): Promise<void> {
+    if (live.autoSteering || !this.parts.compact.canAutoSteer(live)) return
+    const { queue, queuePaused } = live.thread.session
+    if (queuePaused || queue.length === 0) return
+    // Drop Kettu's own messages that are no longer due, mirroring drainQueue.
+    this.parts.queue.dropStaleKettuPrefix(live)
+    const next = live.thread.session.queue[0]
+    if (!next) return
+    if (!isCompactCommand(next.content) && isContextWindowFull(live.thread.session.usage)) {
+      if (this.parts.compact.canAutoCompact(live)) {
+        live.autoSteering = true
+        try {
+          const outcome = await this.parts.compact.steerAutoCompact(live)
+          if (outcome === 'promptRequired' && canSend(live.thread.session.status)) {
+            this.parts.compact.startAutoCompact(live)
+          }
+        } catch (error) {
+          this.parts.compact.settleWedgedOverflowWait(live, error, true)
+        } finally {
+          live.autoSteering = false
+          this.parts.interSession.maybeResumeInterSessionDelivery(live)
+        }
+        return
+      }
+      if (!this.hasRealBackgroundWork(live)) {
+        this.parts.compact.settleWedgedOverflowWait(live, null, live.contextOverflowCompactTried)
+      } else {
+        this.parts.queue.pauseQueue(live)
+        this.parts.compact.emitContextOverflowNotice(live, {
+          compactFailed: live.contextOverflowCompactTried,
+        })
+        this.core.persist(live)
+        this.core.touch(live.id)
+      }
+      return
+    }
+    live.autoSteering = true
+    try {
+      await this.parts.queue.steerItem(live, next.id)
+    } catch (error) {
+      if (isContextOverflowError(error)) {
+        if (this.parts.compact.canAutoCompact(live)) {
+          try {
+            const outcome = await this.parts.compact.steerAutoCompact(live)
+            if (outcome === 'promptRequired' && canSend(live.thread.session.status)) {
+              this.parts.compact.startAutoCompact(live)
+            }
+          } catch (compactError) {
+            this.parts.compact.settleWedgedOverflowWait(live, compactError, true)
+          }
+        } else {
+          this.parts.compact.settleWedgedOverflowWait(live, error, live.contextOverflowCompactTried)
+        }
+        return
+      }
+      this.deps.diagnostics.log(
+        'warn',
+        `Session ${live.id} kept queued message while waiting on background work: ${String(error)}`,
+      )
+    } finally {
+      live.autoSteering = false
+      this.parts.interSession.maybeResumeInterSessionDelivery(live)
+    }
+  }
+}

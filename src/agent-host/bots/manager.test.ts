@@ -1,6 +1,6 @@
 // Unit tests for BotManager sibling conversation splitting (`open_bot_chat`),
 // anti-loop / anti-spam guardrails, brief seeding, work routing isolation, and
-// SessionManager.isUserBotMainTurn gating.
+// BotSessions.isUserBotMainTurn gating.
 
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -13,7 +13,7 @@ import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromChannel, FromSession, UserContent } from '@shared/thread'
 import type { InstalledBotChannel } from '../plugins/service'
-import { SessionManager } from '../sessions'
+import { BotSessions } from '../sessions/bot-sessions'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
 
 const TG_PLUGIN = 'p111111111111'
@@ -618,7 +618,7 @@ describe('BotManager openSiblingChat (open_bot_chat)', () => {
   })
 })
 
-describe('SessionManager.isUserBotMainTurn', () => {
+describe('BotSessions.isUserBotMainTurn', () => {
   function check(liveEntry: {
     userTurn: boolean
     channelTurn: boolean
@@ -640,7 +640,7 @@ describe('SessionManager.isUserBotMainTurn', () => {
         ],
       ]),
     }
-    return SessionManager.prototype.isUserBotMainTurn.call(fake, 'sess-1')
+    return BotSessions.prototype.isUserBotMainTurn.call({ core: fake }, 'sess-1')
   }
 
   it('allows only personal bot_main turns initiated directly by the user', () => {

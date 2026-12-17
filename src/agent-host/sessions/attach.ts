@@ -1,0 +1,840 @@
+// A live session in memory, and what its agent is told when it attaches.
+
+import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
+import { piPermissionModesEnabled } from '@shared/settings'
+import {
+  harnessOf,
+  threadFromSnapshot,
+  type SessionStatus,
+  type SessionView,
+  type UserContent,
+} from '@shared/thread'
+import { pathKey } from '../../node/paths'
+import { startModeIn, stripKettuToolSkills } from '../agent-options'
+import type { AgentRuntime } from '../agents'
+import type {
+  AgentConnection,
+  McpServer,
+  SessionMemory,
+  SessionOptions,
+  SessionTarget,
+} from '../connection'
+import { usesBuiltInPlan } from '../plan-tool'
+import type { FolderServer } from '../project-settings'
+import { roleBlock } from '../roles/format'
+import { SERVICE_NAME } from '../service-name'
+import { ToolActivity } from '../session-activity'
+import { sanitizedTitle } from '../session-titles'
+import { newTurnScope } from '../session-updates'
+import { sessionWorkspace } from '../session-workspace'
+import {
+  defaultMode,
+  inheritedMode,
+  isRanked,
+  modeRank,
+  startedCeiling,
+  startedMode,
+} from '../started-mode'
+import type { SessionRecord } from '../storage'
+import type { SessionManagerDeps } from './deps'
+import type { Live, TaskConnection } from './live'
+import { kettuAhead, modeOptionId } from './option-values'
+import { isExternalBotSource } from './records'
+import { newTitleState } from './titles'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
+
+/**
+ * Asks a Bot work session to save what it learned in the turn that finishes its work, so it costs
+ * no extra turn. When bound to a registered project, routes project-specific facts to
+ * `layer: "project"` and keeps only cross-project Bot preferences, responsibilities, and user
+ * communication habits in `layer: "bot"`; otherwise keeps the default `layer: "bot"` guidance.
+ * Outside work read other people's text, so its `layer: "bot"` writes wait for the user's card.
+ */
+export function botMemoryOnFinish(external: boolean, hasProject: boolean): string {
+  if (!hasProject) {
+    return (
+      'When this work is done, in the same last turn, save what you learned that will help this ' +
+      "Bot's later work (where things are, what worked, what to avoid) with `remember` at layer " +
+      'bot, or update the entry that already covers it; skip it when nothing new was learned, and ' +
+      'never save secrets or the details of this one job. ' +
+      (external
+        ? 'This work came from outside, so each write is shown to the user as a card and saved only once they accept.'
+        : 'The write is saved at once; the user sees it in the thread and can undo it.')
+    )
+  }
+  return (
+    'When this work is done, in the same last turn, save what you learned with `remember` (or ' +
+    'update the entry that already covers it), routing each fact by scope: write facts specific ' +
+    'to this project (architecture, where things are, build/test paths, code conventions, what ' +
+    'worked or to avoid here) to layer "project"; write to layer "bot" only cross-project ' +
+    "collaboration preferences, this Bot's responsibilities and workflows, or the user's " +
+    'communication habits. Skip it when nothing new was learned, and never save secrets or the ' +
+    'details of this one job. ' +
+    (external
+      ? 'This work came from outside, so each write to layer "bot" is shown to the user as a card ' +
+        'and saved only once they accept; writes to layer "project" are saved at once and can be ' +
+        'undone from the thread.'
+      : 'The write is saved at once; the user sees it in the thread and can undo it.')
+  )
+}
+
+function reportsTasks(connection: AgentConnection): connection is TaskConnection {
+  return connection.stopTask !== undefined && connection.taskOutput !== undefined
+}
+
+export class SessionAttach {
+  /** The last `seq` of sessions that are not live, so a reopened session continues it. */
+  readonly seqs = new Map<string, number>()
+
+  constructor(
+    private readonly deps: Pick<
+      SessionManagerDeps,
+      | 'agentFile'
+      | 'agentProviders'
+      | 'agents'
+      | 'botMainScope'
+      | 'computerUseEnabled'
+      | 'diagnostics'
+      | 'mcp'
+      | 'memory'
+      | 'options'
+      | 'platform'
+      | 'plugins'
+      | 'projectFile'
+      | 'projects'
+      | 'settings'
+      | 'skills'
+      | 'toolSkills'
+    >,
+    private readonly core: SessionCore,
+    private readonly parts: Pick<
+      SessionParts,
+      | 'activity'
+      | 'botAccess'
+      | 'botContext'
+      | 'botSessions'
+      | 'context'
+      | 'effects'
+      | 'interSession'
+      | 'permissions'
+      | 'projectConfig'
+      | 'projects'
+      | 'promptPrefixes'
+      | 'providers'
+      | 'queue'
+      | 'release'
+      | 'sideChat'
+      | 'startOptions'
+      | 'subagents'
+      | 'suggestions'
+      | 'summaries'
+      | 'titles'
+      | 'viewers'
+      | 'waits'
+    >,
+  ) {}
+
+  closedView(record: SessionRecord): SessionView {
+    const pendingInterSession = this.parts.interSession.pendingInterSessionTasksFor(
+      record.pendingInterSession,
+    )
+    return {
+      id: record.id,
+      agentId: record.agentId,
+      projectPath: record.projectPath,
+      acpSessionId: record.acpSessionId || null,
+      status: 'closed',
+      title: sanitizedTitle(record.title),
+      role: record.role ? { name: record.role.name, title: record.role.title } : null,
+      provider: record.provider ? { ...record.provider } : null,
+      config: [],
+      commands: [],
+      usage: null,
+      error: null,
+      turnStartedAt: null,
+      turnStartUsed: null,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      parentId: record.parentId,
+      origin: record.origin,
+      routine: record.routine ?? null,
+      bot: record.bot ?? null,
+      subagent:
+        record.origin === 'subagent'
+          ? {
+              description: record.description,
+              canCancel: false,
+              stateKnown: false,
+              stopReason: null,
+            }
+          : null,
+      queue: record.queue ?? [],
+      // A queue from before a close or a restart waits until the user resumes it.
+      queuePaused: (record.queue?.length ?? 0) > 0,
+      ...(pendingInterSession.length > 0 ? { pendingInterSession } : {}),
+      ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
+      ...(record.noRewind ? { noRewind: true } : {}),
+      ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
+      ...(record.origin === 'subagent'
+        ? {}
+        : {
+            sideChat: {
+              route: this.parts.sideChat.sideRouteOf(record.agentId),
+              answerAgent: null,
+              entries: [],
+            },
+          }),
+    }
+  }
+
+  makeLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
+    const view: SessionView = { ...this.closedView(record), status }
+    const seq = this.seqs.get(record.id) ?? 0
+    const target: SessionTarget = {
+      context: () => ({
+        thread: live.thread,
+        hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
+        replaying: live.replaying,
+        cancelling: live.turn ? live.turn.cancelRequested : live.unansweredCancel !== null,
+        scope: live.scope,
+        now: this.core.now(),
+        nextId: () => this.core.nextId(live),
+        sessionIdFor: (acpSessionId) =>
+          this.core.findByAcp(record.agentId, acpSessionId)?.id ?? null,
+      }),
+      apply: (output) => this.parts.effects.applyOutput(live, output),
+      requestPermission: (request, signal) =>
+        this.parts.permissions.requestPermission(live, request, signal),
+      hasPermissionPlugins: () =>
+        Boolean(
+          this.deps.plugins?.wants('session.permissionRequested') && live.record.origin === 'user',
+        ),
+      checkPermissionPlugin: (request, signal) =>
+        this.parts.permissions.checkPermissionPlugin(live, request, signal),
+      send: (text, options) => this.parts.permissions.sendForUser(live, text, options),
+      requeue: (items) => this.parts.queue.requeue(live, items),
+      startMode: () => startModeIn(this.deps.settings(), record.agentId) ?? null,
+      readAgentFile: (file) => this.deps.agentFile?.(record.id, file) ?? Promise.resolve(null),
+      readProjectFile: (file) => this.deps.projectFile?.(record.id, file) ?? Promise.resolve(null),
+      hasSubagent: (acpSessionId) =>
+        this.parts.subagents.hasStoredSubagent(record.agentId, acpSessionId),
+      prepareSubagent: (acpSessionId) =>
+        this.parts.subagents.prepareSubagentLive(live, acpSessionId),
+    }
+    const live: Live = {
+      id: record.id,
+      record,
+      saved,
+      thread: threadFromSnapshot({ session: view, entries: [], seq }),
+      seq,
+      queue: [],
+      timer: null,
+      timerMode: null,
+      streamOnlyUpTo: 0,
+      lastFlushAt: 0,
+      counter: 0,
+      scope: newTurnScope(),
+      replaying: false,
+      turn: null,
+      childRunning: false,
+      childStartedAt: null,
+      mentioned: false,
+      permissions: new Map(),
+      workRequests: new Map(),
+      answered: new Map(),
+      origins: new Map(),
+      lateCards: new Set(),
+      originsAnswered: new Map(),
+      apps: new Map(),
+      appsAnswered: new Map(),
+      setups: new Map(),
+      fileAccessRequests: new Map(),
+      ask: null,
+      asksAnswered: new Map(),
+      waitingSince: new Map(),
+      activity: new ToolActivity(),
+      sender: null,
+      failure: null,
+      signInNotices: [],
+      unread: this.parts.summaries.persistedUnread(record),
+      errorSeen: false,
+      connection: null,
+      connectionAgentId: null,
+      bridgeLease: null,
+      lastBridgeToken: null,
+      target,
+      opening: null,
+      attaching: null,
+      attachAbort: null,
+      detaching: null,
+      handoff: null,
+      handoffGeneration: 0,
+      historyGeneration: 0,
+      closing: false,
+      removing: false,
+      positions: new Map(),
+      windowFrom: 0,
+      wholeLoading: null,
+      wholeUntil: 0,
+      lateLoads: new Map(),
+      nextPos: 0,
+      dirty: new Set(),
+      sessionDirty: false,
+      rewrite: false,
+      writes: 0,
+      inFlightWrites: 0,
+      checkpointPending: false,
+      lastWrite: Promise.resolve(true),
+      writeFailures: 0,
+      retryAt: 0,
+      fullNoticed: false,
+      cutNoticeId: null,
+      partial: false,
+      emptyReplay: false,
+      blobs: new Map(),
+      keeper: null,
+      pendingWorkflowResults: [],
+      replayWorkflowResults: null,
+      replayPlanItems: null,
+      checkpointTimer: null,
+      used: false,
+      typed: false,
+      first: null,
+      heldFirst: null,
+      promptSubmitHolds: 0,
+      queuedBy: new Map(),
+      queuedLanguages: new Map(),
+      kettuQueued: new Map(),
+      steeringInFlight: new Map(),
+      interruptibleWaits: new Set(),
+      wakingInterruptible: false,
+      userTurn: false,
+      channelTurn: false,
+      ...newTitleState(),
+      startValues: {},
+      unansweredCancel: null,
+      background: false,
+      backgroundListed: false,
+      stillShown: null,
+      planProgressDirty: true,
+      cachedPlanProgress: null,
+      scheduled: 0,
+      held: null,
+      agentTurn: false,
+      autoSteering: false,
+      prepared: null,
+      routineMode: null,
+      routineScope:
+        record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
+          ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+          : null,
+      routineReadRoots: [],
+      routineTurnStarted: false,
+      routineTurnEnded: false,
+      botTurn: false,
+      startedMode: null,
+      taskPermission: record.permissionPolicy ? { ...record.permissionPolicy } : null,
+      stepStructuredReport: false,
+      stepFallbackPrompt: null,
+      sessionAlwaysAllow: record.sessionAlwaysAllow === true,
+      idleSince: null,
+      hiddenSince: this.parts.viewers.inFront(record.id) ? null : this.core.now(),
+      releaseTimer: null,
+      unloadTimer: null,
+      agyCompletedSubagentIds: new Set(),
+      releaseAfterIdle: null,
+      agyPoisonedProcess: false,
+      harnessVersion: null,
+      resumeRead: null,
+      lastCacheSample: null,
+      compactedSinceBaseline: false,
+      contextOverflowCompactTried: false,
+      contextOverflowNoticeShown: false,
+      modelsReadAt: null,
+      modelsRead: null,
+      refreshedModels: new Set(),
+      contextTimer: null,
+      contextDueAt: 0,
+      contextDirty: false,
+      contextOwed: false,
+      contextRevision: 0,
+      contextFailures: 0,
+      contextReadAt: 0,
+      usageVersion: 0,
+      contextUsageVersion: 0,
+      lastBreakdown: null,
+      lastCompletedRequest: null,
+      archiveAfterTurn: null,
+      sendNext: false,
+      sendNextInterSession: false,
+      pendingInterSession: record.pendingInterSession ? [...record.pendingInterSession] : [],
+      interSessionTimer: null,
+      deliveringInterSession: false,
+      setAside: null,
+      setAsideDirty: false,
+      cutAt: null,
+      rewinding: null,
+      pendingModelSwitch: null,
+      pendingProviderSwitch: null,
+      applyingPendingSwitch: null,
+      skippedClaudeHooks: false,
+      commandsObserved: false,
+      unreadSuggestTurnId: null,
+    }
+    this.core.live.set(record.id, live)
+    this.core.indexRecordLinks(record)
+    this.deps.agents.sessionsChanged(record.agentId)
+    return live
+  }
+
+  attach(live: Live, connection: AgentConnection): void {
+    if (live.connection && live.connection !== connection) {
+      live.connection.unregister(live.record.acpSessionId, live.target)
+    }
+    live.connection = connection
+    live.connectionAgentId = live.record.agentId
+    this.parts.release.syncIdleRelease()
+    connection.register(live.record.acpSessionId, live.target)
+    this.parts.suggestions.syncPromptSuggestionsPaused(live)
+    // An agent that reports background tasks says so with a list, empty until it has any.
+    if (
+      reportsTasks(connection) &&
+      live.record.origin !== 'subagent' &&
+      live.thread.session.background === undefined
+    ) {
+      this.core.update(live, { background: [] })
+    }
+    // Seed cached agent commands for prepared sessions whose harness emits `available_commands_update`
+    // lazily (after turn 1), and always merge Kettu's `read_skill` tool skills without duplicates.
+    if (live.record.origin !== 'subagent') {
+      const current = live.thread.session.commands
+      let base = stripKettuToolSkills(current)
+      if (
+        live.prepared &&
+        !live.commandsObserved &&
+        base.length === 0 &&
+        !live.thread.session.projectConfigSkipped?.settings
+      ) {
+        const folderKey = live.record.scratch
+          ? undefined
+          : pathKey(live.record.projectPath, this.deps.platform)
+        const cached = this.parts.effects.cachedCommandsOf(live.record.agentId, folderKey)
+        if (cached && cached.length > 0) base = cached
+      }
+      const next = this.deps.toolSkills ? this.parts.effects.withToolSkills(live, base) : base
+      if (
+        next.length !== current.length ||
+        next.some(
+          (command, index) =>
+            command.name !== current[index]!.name ||
+            command.description !== current[index]!.description ||
+            command.inputHint !== current[index]!.inputHint ||
+            command.kind !== current[index]!.kind ||
+            command.source?.kind !== current[index]!.source?.kind,
+        )
+      ) {
+        this.core.update(live, { commands: next })
+      }
+    }
+  }
+
+  /**
+   * What an attach of the session hands its agent: the Marketplace's skills, Kettu's own with them
+   * while the session reaches Kettu's server, the MCP servers, the artifacts service to an agent
+   * that takes MCP over HTTP while Kettu's server is on for it, then the Marketplace's servers
+   * meant for its agent, and Kettu's memory while it is on. An agent that adds to its system
+   * prompt when a session starts gets the guide, memory and role as one text.
+   */
+  async attachOptions(
+    sessionId: string,
+    record: SessionRecord,
+    runtime: AgentRuntime | null | undefined,
+    options?: { freshPrefix?: boolean },
+  ): Promise<SessionOptions> {
+    const freshPrefix = options?.freshPrefix === true
+    if (
+      (freshPrefix || record.acpSessionId === '') &&
+      harnessOf(record.agentId) === 'antigravity' &&
+      this.parts.botSessions.isPersonalBotMain(record) &&
+      record.suggestRoute === 'off' &&
+      this.parts.suggestions.wantsPromptSuggestions(record)
+    ) {
+      delete record.suggestRoute
+    }
+    const project = await this.parts.projectConfig.projectState(sessionId, record)
+    const projectHooks = this.parts.projectConfig.projectHooksGate(sessionId)
+    const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
+    const own =
+      ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
+        ? await this.withPiDirectTools(sessionId, record, ownRaw)
+        : ownRaw
+    const reached = own.length > 0
+    if (record.origin === 'task') {
+      const live = this.core.live.get(sessionId)
+      const structured = Boolean(
+        this.deps.mcp && runtime && (!runtime.init.capabilities.mcpHttp || !runtime.kettu),
+      )
+      if (live) {
+        live.stepStructuredReport = structured
+        if (structured && live.stepFallbackPrompt !== null && live.first) {
+          const fallbackContent: UserContent[] = [{ type: 'text', text: live.stepFallbackPrompt }]
+          live.first = { ...live.first, content: fallbackContent }
+          const existing = live.thread.byId[live.first.entryId]
+          if (existing?.kind === 'user') {
+            this.core.emit(live, [
+              { op: 'entry.update', id: live.first.entryId, changes: { content: fallbackContent } },
+            ])
+          }
+        }
+        live.stepFallbackPrompt = null
+      }
+    }
+    const skills = (await this.deps.skills?.(record, reached)) ?? {}
+    // Reuse the frozen static prefix snapshot byte-for-byte when reconnecting to the same
+    // acpSessionId so dynamic memory or botContext changes do not invalidate the prompt cache.
+    const frozen = await this.parts.promptPrefixes.loadFrozenPromptPrefix(
+      record,
+      options?.freshPrefix === true,
+    )
+    const memory = frozen
+      ? frozen.memory
+        ? { text: frozen.memory.text }
+        : null
+      : await this.memoryFor(sessionId, record, reached)
+    const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
+    const workspace = sessionWorkspace(record, this.deps.platform)
+    const workspacePrompt = this.parts.projects.workspacePromptFor(record, runtime, workspace)
+    const botContext = frozen
+      ? frozen.botContext
+      : await this.parts.botContext.botMainContextFor(sessionId, record)
+    const suggestMode = this.parts.suggestions.suggestModeFor(record, runtime, freshPrefix)
+    const planTool = this.usesPlanTool(record, runtime)
+    const agySuggestRoute = this.parts.suggestions.pinnedAgySuggestRoute(
+      record,
+      runtime,
+      freshPrefix,
+    )
+    const append = runtime?.connection.systemPromptAppend
+      ? frozen && frozen.systemPromptAppend !== undefined
+        ? frozen.systemPromptAppend
+        : kettuAhead(
+            reached
+              ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record) ?? null)
+              : null,
+            memory?.text ?? null,
+            role,
+            workspacePrompt,
+            botContext,
+          )
+      : null
+    let providerLaunch: SessionOptions['providerLaunch']
+    let officialProviderIsolation: boolean | undefined
+    const harness = harnessOf(record.agentId)
+    if (
+      !freshPrefix &&
+      !record.provider &&
+      record.explicitOfficial !== true &&
+      harness === 'codex' &&
+      record.acpSessionId !== '' &&
+      this.deps.agentProviders &&
+      runtime?.connection.readSessionProvider
+    ) {
+      const inspected = await runtime.connection
+        .readSessionProvider(record.acpSessionId)
+        .catch(() => null)
+      const inspectedKey = inspected?.modelProvider?.trim()
+      if (inspectedKey?.toLowerCase().startsWith('kettu_')) {
+        const matched = await this.deps.agentProviders.findProviderByCodexKey(
+          record.agentId,
+          inspectedKey,
+        )
+        if (matched) {
+          const resolvedModel =
+            inspected?.model?.trim() ||
+            record.model?.trim() ||
+            matched.binding?.mainModel?.trim() ||
+            matched.provider.models.find((m) => m.enabled)?.id ||
+            matched.provider.models[0]?.id ||
+            ''
+          record.provider = {
+            providerId: matched.provider.id,
+            model: resolvedModel,
+          }
+          if (this.core.records.has(record.id)) {
+            this.core.saveIndex(record.id)
+          }
+        }
+      } else if (
+        inspectedKey?.toLowerCase() === 'openai' &&
+        this.parts.providers.shouldIsolateOfficialCodex(record.agentId)
+      ) {
+        officialProviderIsolation = true
+      }
+    }
+    if (record.provider && this.deps.agentProviders) {
+      // 纯静态直连参数装配：无动态网关租约，不干扰任何运行中的会话或后台上下文读取。
+      const prepared = await this.deps.agentProviders.prepareSessionLaunch({
+        agentId: record.agentId,
+        providerId: record.provider.providerId,
+        model: record.provider.model,
+        projectTrusted: project.trusted,
+      })
+      record.provider = {
+        providerId: prepared.providerId,
+        model: prepared.model,
+        protocol: prepared.protocol,
+      }
+      if (prepared.model) record.model = prepared.model
+      if (this.core.records.has(record.id)) {
+        this.core.saveIndex(record.id)
+      }
+      providerLaunch = prepared.launch
+    } else if (record.explicitOfficial === true && harness === 'claude-code') {
+      if (this.parts.providers.shouldIsolateOfficialClaude(record.agentId)) {
+        // 仅当用户显式切回官方订阅（或已开启 Kettu 终端写入且默认选官方）且原生配置允许隔离时
+        // 才屏蔽终端第三方覆盖；未配置服务商或原生使用自定义端点 + apiKeyHelper 时保持零侵入透传。
+        officialProviderIsolation = true
+      } else {
+        // 原生配置已不适用官方隔离（例如已解绑全部服务商，或使用 apiKeyHelper + 自定义端点），
+        // 自动清除过期的 explicitOfficial 标记以恢复受影响会话。
+        delete record.explicitOfficial
+        if (this.core.records.has(record.id)) {
+          this.core.saveIndex(record.id)
+        }
+      }
+    } else if (record.explicitOfficial === true && harness === 'codex') {
+      if (this.parts.providers.shouldIsolateOfficialCodex(record.agentId)) {
+        officialProviderIsolation = true
+      }
+    }
+    const computerUseEnabled = this.deps.computerUseEnabled?.()
+    const disableNativeComputerUse =
+      computerUseEnabled === false || (reached && computerUseEnabled === true)
+    const liveForPerms = this.core.live.get(sessionId)
+    const enforcePermissions =
+      record.origin === 'routine' ||
+      record.origin === 'task' ||
+      record.origin === 'bot_work' ||
+      record.startedBy !== undefined ||
+      record.remoteStartedBy !== undefined ||
+      (liveForPerms?.routineScope ?? null) !== null
+    const enforcedPermissionMode = enforcePermissions
+      ? this.enforcedPermissionModeOf(liveForPerms, record)
+      : undefined
+    return {
+      mcpServers: [
+        ...own,
+        ...(await this.libraryServers(sessionId, record, runtime, own, project.servers)),
+      ],
+      ...skills,
+      ...(project.trusted ? { projectTrusted: true } : {}),
+      ...(project.declared.length > 0 ? { projectServers: project.declared } : {}),
+      ...(projectHooks ? { projectHooks } : {}),
+      ...(memory ? { memory } : {}),
+      ...(disableNativeComputerUse ? { disableNativeComputerUse: true } : {}),
+      ...(record.instructionsAhead ? { promptAhead: true } : {}),
+      ...(role ? { role } : {}),
+      ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
+      ...(botContext ? { botContext } : {}),
+      ...(workspace.extraRoots.length > 0 ? { additionalDirectories: workspace.extraRoots } : {}),
+      ...(append ? { systemPromptAppend: append } : {}),
+      ...(this.parts.suggestions.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
+      ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
+      ...(record.customTitle !== undefined ||
+      record.titleSource === 'given' ||
+      record.titleSource === 'written' ||
+      (record.origin === 'bot_main' && !this.parts.titles.canAutoTitleBotMain(record))
+        ? { titled: true }
+        : {}),
+      ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
+      ...(providerLaunch ? { providerLaunch } : {}),
+      ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
+      ...(enforcePermissions ? { enforcePermissions: true } : {}),
+      ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
+    }
+  }
+
+  /**
+   * Computes the authoritative permission tier enforced inside adapters such as Pi when
+   * `enforcePermissions` is active and opt-in interactive permission modes are off.
+   * Returns `undefined` when an outer `routineScope` is active so every tool call defers to
+   * `withinResolvedScope` in `askPermission`.
+   */
+  enforcedPermissionModeOf(
+    live: Live | undefined,
+    record: SessionRecord,
+  ): WorkflowPermissionMode | undefined {
+    if ((live?.routineScope ?? null) !== null) return undefined
+    const harness = harnessOf(record.agentId)
+    if (live?.startedMode && isRanked(harness)) {
+      const hold = live.startedMode
+      const allowFullAccess = this.parts.startOptions.allowsAgentFullAccess(record.agentId)
+      const configured = startModeIn(this.deps.settings(), record.agentId)
+      const rememberedRaw = this.deps.options?.rememberedOf(record.agentId)?.[
+        modeOptionId(record.agentId) ?? ''
+      ]
+      const agentMode =
+        hold.scope === 'same-scope' && hold.starter === null
+          ? harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
+            ? (configured ?? hold.wanted ?? 'full-access')
+            : (configured ??
+              (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
+              defaultMode(harness))
+          : (configured ?? defaultMode(harness))
+      const ceiling = hold.ceiling ?? startedCeiling(hold.starter, harness, agentMode, hold.scope)
+      const inherits = hold.scope === 'same-scope' && hold.starter !== null
+      const fallback = inherits ? inheritedMode(harness, ceiling, { allowFullAccess }) : agentMode
+      const effective = startedMode(harness, hold.wanted ?? fallback, ceiling, { allowFullAccess })
+      return workflowPermissionForRank(modeRank(harness, effective) ?? 1)
+    }
+    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    if (policy?.level) return policy.level
+    if (record.startedBy !== undefined || record.remoteStartedBy !== undefined) return 'ask'
+    return undefined
+  }
+
+  /**
+   * Kettu's memory as the session starts with it, while memory is on: the index of its project's
+   * memory and global memory, or global memory alone for a session outside Kettu's projects.
+   * `tools`: the agent reaches Kettu's server, and with it the memory tools.
+   */
+  async memoryFor(
+    sessionId: string,
+    record: SessionRecord,
+    tools: boolean,
+  ): Promise<SessionMemory | null> {
+    const memory = this.deps.memory
+    if (!memory?.enabled) return null
+    const project = this.deps.projects.find(record.projectPath)?.path ?? null
+    try {
+      const text = await memory.index(
+        project,
+        tools,
+        record.origin === 'bot_main' || Boolean(record.bot),
+      )
+      // The main chat gets its Bot's memory in its own context block.
+      const bot = record.origin === 'bot_main' ? null : record.bot
+      if (!bot || !memory.botIndex) return { text }
+      const own = await memory.botIndex(bot.botId)
+      const name = bot.botName ?? bot.botId
+      const block = [
+        `<kettu-bot-memory bot="${name}">`,
+        `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
+        own,
+        ...(bot.role === 'work'
+          ? [botMemoryOnFinish(isExternalBotSource(bot.sourceKind), project !== null)]
+          : []),
+        '</kettu-bot-memory>',
+      ].join('\n')
+      return { text: `${block}\n${text}` }
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read Kettu's memory for ${sessionId}: ${(error as Error).message}`,
+      )
+      return null
+    }
+  }
+
+  /** Attaches the session's resolved upfront direct tool names onto Kettu's HTTP MCP server for Pi. */
+  private async withPiDirectTools(
+    sessionId: string,
+    record: SessionRecord,
+    servers: readonly McpServer[],
+  ): Promise<McpServer[]> {
+    const directTools = await this.deps.mcp?.directTools?.(sessionId, record).catch(() => undefined)
+    if (!directTools) return [...servers]
+    return servers.map((server) =>
+      server.type === 'http' && server.name === SERVICE_NAME ? { ...server, directTools } : server,
+    )
+  }
+
+  /** The artifacts service, for an agent that takes MCP over HTTP while Kettu's server is on for it. */
+  kettuServers(
+    sessionId: string,
+    record: SessionRecord,
+    runtime: AgentRuntime | null | undefined,
+    freshPrefix = false,
+  ): McpServer[] {
+    if (!this.deps.mcp || !runtime) return []
+    return runtime.init.capabilities.mcpHttp && runtime.kettu
+      ? this.deps.mcp.servers(
+          sessionId,
+          record,
+          runtime.connection,
+          this.parts.suggestions.suggestModeFor(record, runtime, freshPrefix),
+          this.usesPlanTool(record, runtime),
+        )
+      : []
+  }
+
+  /** Whether Kettu's `set_plan` MCP tool and prompt are exposed for this session. */
+  usesPlanTool(record: SessionRecord, runtime: AgentRuntime | null | undefined): boolean {
+    return !usesBuiltInPlan(record.agentId, runtime?.init.version)
+  }
+
+  private async libraryServers(
+    sessionId: string,
+    record: SessionRecord,
+    runtime: AgentRuntime | null | undefined,
+    own: McpServer[],
+    project: readonly FolderServer[],
+  ): Promise<McpServer[]> {
+    if (!this.deps.mcp || !runtime) return []
+    const live = this.core.live.get(sessionId)
+    if (live) {
+      live.libraryPrint = this.deps.mcp.libraryPrint?.(record)
+      if (live.thread.session.mcpChanged?.length) this.core.update(live, { mcpChanged: [] })
+    }
+    return this.deps.mcp.library(
+      sessionId,
+      record,
+      runtime.connection,
+      runtime.init.capabilities,
+      own.map((server) => server.name),
+      project,
+    )
+  }
+
+  dropLive(live: Live, options?: { unload?: boolean }): void {
+    this.parts.botContext.dirtyBotContextSessions.delete(live.id)
+    this.parts.botAccess.staleBotTargetReconciles.delete(live.id)
+    this.parts.suggestions.stopSuggesting(live.id)
+    // 兜底结算并清理任何残留的 Bot 目标授权卡片与定时器，防止绕过 closeOne 的路径遗留未决状态。
+    this.parts.botAccess.reconcileBotTargetAccess(live, {
+      force: 'ended',
+      notify: false,
+      persistNow: false,
+    })
+    // A card still waiting goes unanswered; the session's next start asks again.
+    const card = this.parts.projectConfig.projectCards.get(live.id)
+    const waiting = card ? live.thread.byId[card.entryId] : undefined
+    if (card && waiting?.kind === 'project_mcp' && waiting.decision === null) {
+      this.core.emit(live, [
+        { op: 'entry.update', id: card.entryId, changes: { decision: 'timeout' } },
+      ])
+    }
+    this.parts.projectConfig.projectCards.delete(live.id)
+    this.core.flushPatches(live)
+    if (live.checkpointTimer) clearTimeout(live.checkpointTimer)
+    if (live.releaseTimer) clearTimeout(live.releaseTimer)
+    if (live.unloadTimer) clearTimeout(live.unloadTimer)
+    if (live.contextTimer) clearTimeout(live.contextTimer)
+    this.parts.context.contextRuns.delete(live.id)
+    this.parts.titles.cancelListedRead(live)
+    if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
+    live.interSessionTimer = null
+    if (live.turn?.fallback) clearTimeout(live.turn.fallback)
+    if (live.turn) this.parts.waits.disarmSilentStall(live.turn)
+    live.connection?.unregister(live.record.acpSessionId, live.target, options)
+    this.parts.providers.releaseLiveBridgeLease(live)
+    this.deps.mcp?.detached(live.id)
+    this.seqs.set(live.id, live.seq)
+    this.core.live.delete(live.id)
+    this.core.unindexRecordLinks(live.id)
+    this.parts.release.syncIdleRelease()
+    this.parts.activity.updateBusy(live.id)
+    this.deps.agents.sessionsChanged(live.record.agentId)
+  }
+}

@@ -10,6 +10,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
+import { sessionInternals } from '../testing/session-internals'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -181,10 +182,10 @@ describe('SessionManager unqueue undo revival recovery (#6018)', () => {
     await vi.waitFor(() => expect(h.sessions.summary(h.sessionId).status).toBe('ready'))
 
     // Simulate the live session being evicted from memory before Undo runs.
-    const internal = h.sessions as unknown as {
+    const internal = sessionInternals<{
       live: Map<string, unknown>
       readThread: (...args: unknown[]) => Promise<unknown>
-    }
+    }>(h.sessions)
     internal.live.delete(h.sessionId)
 
     let failOnce = true
@@ -232,10 +233,10 @@ describe('SessionManager unqueue undo revival recovery (#6018)', () => {
     h.finishTurn(0)
     await vi.waitFor(() => expect(h.sessions.summary(h.sessionId).status).toBe('ready'))
 
-    const internal = h.sessions as unknown as {
+    const internal = sessionInternals<{
       live: Map<string, unknown>
       readThread: (...args: unknown[]) => Promise<unknown>
-    }
+    }>(h.sessions)
     internal.live.delete(h.sessionId)
 
     const gate = deferred<void>()
@@ -292,10 +293,10 @@ describe('SessionManager unqueue undo revival recovery (#6018)', () => {
     h.finishTurn(0)
     await vi.waitFor(() => expect(h.sessions.summary(h.sessionId).status).toBe('ready'))
 
-    const internal = h.sessions as unknown as {
+    const internal = sessionInternals<{
       live: Map<string, unknown>
       readThread: (...args: unknown[]) => Promise<unknown>
-    }
+    }>(h.sessions)
     internal.live.delete(h.sessionId)
 
     const originalReadThread = internal.readThread.bind(h.sessions)
@@ -334,10 +335,10 @@ describe('SessionManager unqueue undo revival recovery (#6018)', () => {
     h.finishTurn(0)
     await vi.waitFor(() => expect(h.sessions.summary(h.sessionId).status).toBe('ready'))
 
-    const internal = h.sessions as unknown as {
+    const internal = sessionInternals<{
       live: Map<string, unknown>
       readThread: (...args: unknown[]) => Promise<unknown>
-    }
+    }>(h.sessions)
     internal.live.delete(h.sessionId)
 
     const originalReadThread = internal.readThread.bind(h.sessions)

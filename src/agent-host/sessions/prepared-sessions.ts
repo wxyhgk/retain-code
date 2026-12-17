@@ -1,0 +1,794 @@
+// Sessions started ahead of the first message for a window's composer, until one is adopted or
+// dropped.
+
+import type { ReturnedMessage, SessionSummary, StartNotice } from '@shared/agent-host'
+import { isFullAccessMode } from '@shared/agents'
+import type { BotSessionRef } from '@shared/bots'
+import type { PermissionScope } from '@shared/routines'
+import {
+  harnessOf,
+  type AgentId,
+  type ConfigOption,
+  type FromSession,
+  type SessionProviderView,
+  type UserContent,
+} from '@shared/thread'
+import { randomUUID } from 'node:crypto'
+import { pathKey, samePath } from '../../node/paths'
+import { agyModelOptionOf, hasEmptyAgyModelTable } from '../acp/agy-model'
+import { isValueOf, resolveStartOption, type ReplacedValue } from '../agent-options'
+import { agentError, type AgentRuntime } from '../agents'
+import { peerSpeedOptionId } from '../codex/config'
+import { isInactiveWhenMissing } from '../config-notice'
+import type { SessionOptions } from '../connection'
+import { HostError, invalidParams } from '../errors'
+import { t } from '../i18n'
+import { watchSettings } from '../prepared'
+import type { ReturnedFile, SessionRecord, WorktreeRecord } from '../storage'
+import type { SessionManagerDeps } from './deps'
+import type { Live, Prepared, PreparedSlot, PrepareParams } from './live'
+import { cloneWorktreeRecord, workDir } from './records'
+import { attachmentIds } from './thread-entries'
+import {
+  isCredentialExpiredError,
+  normalizeAgyTransientAuthError,
+  removedWhileStarting,
+} from './turn-errors'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
+
+/** 预建会话缓存键：智能体、目录、父会话以及生效的服务商、模型与官方隔离标志。 */
+function preparedKey(params: PrepareParams): string {
+  return JSON.stringify([
+    params.agentId,
+    params.projectPath,
+    params.parentId ?? null,
+    params.provider?.providerId ?? null,
+    params.provider?.model?.trim() || null,
+    params.explicitOfficial === true,
+  ])
+}
+
+/** What a user reads for a value: its name in the session's list, else in the cached one. */
+function nameOf(
+  option: ConfigOption,
+  value: string | boolean,
+  cached: readonly ConfigOption[],
+): string | boolean {
+  if (typeof value === 'boolean') return value
+  const choice =
+    option.choices?.find((c) => c.value === value) ??
+    cached.find((o) => o.id === option.id)?.choices?.find((c) => c.value === value)
+  return choice?.name ?? value
+}
+
+function replacedNotice(
+  replaced: ReplacedValue,
+  config: readonly ConfigOption[],
+  cached: readonly ConfigOption[],
+): StartNotice {
+  const { option, wanted } = replaced
+  const now = config.find((o) => o.id === option.id) ?? option
+  return {
+    reason: 'replaced',
+    optionId: option.id,
+    category: option.category,
+    option: option.name,
+    type: option.type,
+    wanted: nameOf(option, wanted, cached),
+    actual: nameOf(now, now.value, cached),
+  }
+}
+
+/** The values a prepared session was meant to start with and does not hold, and why. */
+function unmetValues(
+  wanted: Record<string, string | boolean>,
+  own: readonly ConfigOption[],
+  config: readonly ConfigOption[],
+  cached: readonly ConfigOption[],
+): StartNotice[] {
+  const out: StartNotice[] = []
+  for (const [id, value] of Object.entries(wanted)) {
+    const resolved = resolveStartOption(config, id, value, { carryThoughtLevel: false })
+    if (resolved) {
+      if (resolved.option.value === resolved.value) continue
+      out.push({
+        reason: isValueOf(resolved.option, resolved.value) ? 'refused' : 'not_offered',
+        optionId: resolved.option.id,
+        category: resolved.option.category,
+        option: resolved.option.name,
+        type: resolved.option.type,
+        wanted: nameOf(resolved.option, resolved.value, cached),
+        actual: nameOf(resolved.option, resolved.option.value, cached),
+      })
+      continue
+    }
+    const known = own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
+    if (!known) continue
+    // Per-model capability options (`thought_level` and `model_config`) are legitimately omitted
+    // by models that do not support them (e.g. Antigravity Orchestrator or Codex models without
+    // speed tiers); skip them here just as `adoptPrepared` and `create` do.
+    if (known.category === 'thought_level' || known.category === 'model_config') continue
+    if (isInactiveWhenMissing(known, value)) continue
+    out.push({
+      reason: 'not_offered',
+      optionId: id,
+      category: known.category,
+      option: known.name,
+      type: known.type,
+      wanted: nameOf(known, value, cached),
+      actual: null,
+    })
+  }
+  return out
+}
+
+export class PreparedSessions {
+  /**
+   * Messages no session took, oldest first, until a window takes them back; one with a `portId`
+   * is that port's while it is open, which no file keeps.
+   */
+  returned: (ReturnedFile['messages'][number] & { portId?: string })[] = []
+  /** Each window's prepared sessions, by port. */
+  readonly preparedSlots = new Map<string, PreparedSlot>()
+
+  constructor(
+    private readonly deps: Pick<
+      SessionManagerDeps,
+      | 'agentProviders'
+      | 'agents'
+      | 'diagnostics'
+      | 'events'
+      | 'options'
+      | 'platform'
+      | 'prepared'
+      | 'projects'
+      | 'returned'
+      | 'scratch'
+      | 'settingsTargets'
+    >,
+    private readonly core: SessionCore,
+    private readonly parts: Pick<
+      SessionParts,
+      | 'attach'
+      | 'config'
+      | 'connection'
+      | 'create'
+      | 'projects'
+      | 'promptPrefixes'
+      | 'providers'
+      | 'refresh'
+      | 'release'
+      | 'removal'
+      | 'startOptions'
+      | 'summaries'
+      | 'worktrees'
+    >,
+  ) {}
+
+  /**
+   * Removes and returns the messages kept for a session, or for every one when `sessionId` is
+   * undefined, oldest first, but those held for another port; a taken one is gone.
+   */
+  takeReturned(sessionId?: string | null, portId?: string): ReturnedMessage[] {
+    const taken = (message: (typeof this.returned)[number]) =>
+      (sessionId === undefined || message.sessionId === sessionId) &&
+      (message.portId === undefined || message.portId === portId)
+    const messages = this.returned.filter(taken)
+    if (messages.length === 0) return []
+    this.returned = this.returned.filter((message) => !taken(message))
+    this.saveReturned()
+    return messages.map(({ sessionId, content }) => ({ sessionId, content }))
+  }
+
+  saveReturned(): void {
+    const messages = this.returned.map(({ sessionId, content, at }) => ({ sessionId, content, at }))
+    this.deps.returned.save({ version: 1, messages })
+  }
+
+  /**
+   * Drops unclaimed returned messages for `sessionId` when a failed turn is retried and tells
+   * connected clients to clear any untouched returned draft matching the retried prompt.
+   */
+  clearReturnedForRetry(sessionId: string, content?: readonly UserContent[]): void {
+    let fallback: readonly UserContent[] | undefined
+    const before = this.returned.length
+    if (before > 0) {
+      const kept: typeof this.returned = []
+      for (const message of this.returned) {
+        if (message.sessionId === sessionId) fallback ??= message.content
+        else kept.push(message)
+      }
+      if (kept.length !== before) {
+        this.returned = kept
+        this.saveReturned()
+      }
+    }
+    const resolved = content ?? fallback
+    const text = resolved
+      ? resolved.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n\n')
+      : undefined
+    const ids = resolved ? attachmentIds(resolved) : undefined
+    this.deps.events.returnedCleared?.(sessionId, {
+      ...(text !== undefined ? { text } : {}),
+      ...(ids !== undefined ? { attachmentIds: ids } : {}),
+    })
+  }
+
+  /**
+   * The window's prepared session for the agent and folder: the one it holds when it asks again
+   * for the same, unless `replace`, else a new one, which replaces the window's last once it
+   * answers. Resolves once `session/new` has answered and the start values are set.
+   */
+  async prepare(
+    params: PrepareParams & { options?: Record<string, string | boolean>; replace?: boolean },
+    portId: string,
+  ): Promise<SessionSummary> {
+    if (!this.deps.agents.has(params.agentId)) {
+      throw invalidParams(t('agent.unknown', { agent: params.agentId }))
+    }
+    this.deps.agents.assertEnabled(params.agentId)
+    const resolved = this.parts.providers.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
+    const key = preparedKey({
+      agentId: params.agentId,
+      projectPath: params.projectPath,
+      ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
+      provider: resolved.provider,
+      explicitOfficial: resolved.explicitOfficial,
+    })
+    const slot = this.slotOf(portId)
+    slot.refused = null
+    const configFolder =
+      params.projectPath === null
+        ? undefined
+        : await this.deps.projects.resolveDirectory(params.projectPath).catch(() => undefined)
+    if (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) {
+      slot.stale = true
+    }
+    const held = slot.next ?? (slot.stale ? null : slot.current)
+    if (!params.replace && held?.prepared?.key === key) {
+      await held.prepared.opening
+      if (params.options && held.prepared && held.connection) {
+        const options = params.options
+        await this.parts.config.serializeConfig(held.id, async () => {
+          if (!held.prepared || !held.connection || held.closing) return
+          await this.parts.startOptions.applyStartOptions(held, held.connection, options)
+          const cleared = new Set<string>()
+          for (const key of Object.keys(options)) {
+            cleared.add(key)
+            const peer = peerSpeedOptionId(key)
+            if (peer !== null) cleared.add(peer)
+          }
+          held.prepared.notices = held.prepared.notices.filter((n) => !cleared.has(n.optionId))
+          this.core.touch(held.id)
+        })
+      }
+      return this.parts.summaries.summary(held.id)
+    }
+    const live = await this.openPrepared(params, portId, key)
+    if (slot.next && slot.next !== live) void this.dropPrepared(slot.next)
+    slot.next = live
+    try {
+      await live.prepared!.opening
+    } catch (error) {
+      if (slot.next === live) slot.next = null
+      this.noteRefused(portId, params, error)
+      throw error
+    }
+    if (live.prepared?.adopting) {
+      await live.prepared.adopting
+    }
+    if (slot.next === live && live.prepared) {
+      const previous = slot.current
+      slot.current = live
+      slot.next = null
+      slot.stale = false
+      if (previous && previous !== live) void this.dropPrepared(previous)
+    }
+    return this.parts.summaries.summary(live.id)
+  }
+
+  /**
+   * Keeps a prepare the agent refused for want of a sign-in it asks no one for, as while Kettu
+   * looks for a sign-in agy already holds, to open again once the agent signs in. New session
+   * itself prepares again after a sign-in the agent asked the user for.
+   */
+  private noteRefused(portId: string, params: PrepareParams, error: unknown): void {
+    if (!(error instanceof HostError) || error.code !== 'auth_required') return
+    if (this.deps.agents.status(params.agentId).signIn === 'required') return
+    // The window asked for another meanwhile.
+    if (this.preparedSlots.get(portId)?.next) return
+    this.slotOf(portId).refused = {
+      agentId: params.agentId,
+      projectPath: params.projectPath,
+      ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
+    }
+  }
+
+  /** Removes a prepared session that was not adopted; one already adopted or gone is left. */
+  async discard(sessionId: string): Promise<void> {
+    const live = this.core.live.get(sessionId)
+    if (live?.prepared && !live.prepared.adopting) await this.dropPrepared(live)
+  }
+
+  private slotOf(portId: string): PreparedSlot {
+    let slot = this.preparedSlots.get(portId)
+    if (!slot) {
+      slot = { current: null, next: null, stale: false, refused: null }
+      this.preparedSlots.set(portId, slot)
+    }
+    return slot
+  }
+
+  private async openPrepared(
+    params: PrepareParams & { options?: Record<string, string | boolean> },
+    portId: string,
+    key: string,
+  ): Promise<Live> {
+    const { projects, scratch } = this.deps
+    let projectPath: string
+    let worktree: WorktreeRecord | undefined
+    if (params.parentId !== undefined) {
+      const parent = this.core.recordOf(params.parentId)
+      projectPath = parent.projectPath
+      if (
+        params.projectPath !== null &&
+        !samePath(params.projectPath, projectPath, this.deps.platform)
+      ) {
+        throw invalidParams(t('session.subSessionProject'))
+      }
+      if (parent.worktree) worktree = cloneWorktreeRecord(parent.worktree)
+    } else {
+      projectPath =
+        params.projectPath === null
+          ? await scratch.create()
+          : await projects.resolveDirectory(params.projectPath)
+    }
+    const isScratch =
+      params.projectPath === null ||
+      (params.parentId !== undefined &&
+        this.parts.worktrees.isScratchRecord(this.core.recordOf(params.parentId))) ||
+      scratch.contains(projectPath)
+    const now = this.core.now()
+    const projectOwner =
+      params.parentId !== undefined
+        ? (this.core.recordOf(params.parentId).projectOwner ??
+          this.parts.projects.projectOwnerOf(projectPath))
+        : this.parts.projects.projectOwnerOf(projectPath)
+    const folders = worktree
+      ? undefined
+      : params.parentId !== undefined
+        ? (this.core.recordOf(params.parentId).folders ??
+          (await this.parts.projects.sessionFoldersOf(projectPath, projectOwner)))
+        : await this.parts.projects.sessionFoldersOf(projectPath, projectOwner)
+    const resolvedProvider = this.parts.providers.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
+    const record: SessionRecord = {
+      id: randomUUID(),
+      agentId: params.agentId,
+      acpSessionId: '',
+      projectPath,
+      ...(isScratch ? { scratch: true as const } : {}),
+      ...(projectOwner ? { projectOwner } : {}),
+      ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
+      ...(worktree ? { worktree } : {}),
+      title: null,
+      createdAt: now,
+      updatedAt: now,
+      lastViewedAt: now,
+      parentId: params.parentId ?? null,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
+    }
+    const options = resolvedProvider.options
+    const live = this.parts.attach.makeLive(record, false, 'starting')
+    live.unread = false
+    const prepared: Prepared = {
+      portId,
+      key,
+      params: {
+        agentId: params.agentId,
+        projectPath: params.projectPath,
+        ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
+        ...(params.provider !== undefined ? { provider: params.provider } : {}),
+        explicitOfficial: resolvedProvider.explicitOfficial,
+      },
+      openedAt: now,
+      notices: [],
+      opening: Promise.resolve(),
+      scratch: params.projectPath === null && params.parentId === undefined,
+      fullAccess: false,
+      adopting: null,
+      unwatch: null,
+    }
+    live.prepared = prepared
+    prepared.opening = this.deps.agents
+      .whileOpening(record.agentId, this.runPrepare(live, options))
+      .catch(async (error: unknown) => {
+        if (live.prepared === prepared) await this.dropPrepared(live)
+        throw error
+      })
+    // A failure reaches the caller that waits; a replacement nobody waits for only logs it.
+    prepared.opening.catch((error: unknown) => {
+      if (error instanceof HostError && error.code === 'not_found') return
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not prepare a ${record.agentId} session: ${agentError(error).message}`,
+      )
+    })
+    return live
+  }
+
+  /** `session/new` in the session's folder, then the remembered values and the window's picks. */
+  private async runPrepare(live: Live, picks: Record<string, string | boolean>): Promise<void> {
+    const { agentId } = live.record
+    const gone = (): boolean => live.closing || this.core.live.get(live.id) !== live
+    await this.deps.agentProviders?.ensureAddedAgentConfig?.(agentId)
+    await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(agentId, live.record.provider)
+    if (gone()) throw removedWhileStarting()
+    const runtime = await this.deps.agents.ensureReady(agentId)
+    void this.removeLeftovers(runtime)
+    if (gone()) throw removedWhileStarting()
+    let setup
+    let attach: SessionOptions | undefined
+    let cwd: string
+    try {
+      cwd = await this.parts.worktrees.cwdOf(live)
+      if (gone()) throw removedWhileStarting()
+      attach = await this.parts.attach.attachOptions(live.id, live.record, runtime)
+      const initialInherited =
+        live.record.parentId !== null
+          ? await this.parts.startOptions.inheritedParentModeOf(live.record.parentId, agentId)
+          : {}
+      const initialWanted = {
+        ...this.deps.options?.rememberedOf(agentId),
+        ...this.parts.startOptions.startModeOf(agentId),
+        ...initialInherited,
+        ...picks,
+      }
+      const startsFullAccess = this.parts.startOptions.startsInFullAccess(live, initialWanted)
+      if (live.prepared) live.prepared.fullAccess = startsFullAccess
+      if (startsFullAccess) {
+        attach = { ...attach, fullAccess: true }
+      }
+      if (gone()) throw removedWhileStarting()
+      setup = await runtime.connection.newSession(cwd, attach)
+    } catch (error) {
+      attach?.providerLaunch?.bridgeLease?.release()
+      if (gone()) throw removedWhileStarting()
+      const mapped = normalizeAgyTransientAuthError(agentId, error, agentError(error))
+      // 第三方模型服务商会话鉴权失败仅影响本会话，严禁调用 agents.authRequired 锁死全局官方登录态。
+      if (mapped.code === 'auth_required' && !live.record.provider) {
+        this.deps.agents.authRequired(
+          agentId,
+          isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
+        )
+      }
+      throw mapped
+    }
+    this.deps.prepared?.add({
+      agentId,
+      acpSessionId: setup.sessionId,
+      cwd,
+    })
+    if (gone()) {
+      attach.providerLaunch?.bridgeLease?.release()
+      await this.parts.create.removeUnlisted(live.id, runtime, setup.sessionId)
+      this.deps.prepared?.remove(agentId, setup.sessionId)
+      throw removedWhileStarting()
+    }
+    this.parts.providers.adoptBridgeLease(live, attach.providerLaunch)
+    if (
+      live.prepared &&
+      harnessOf(agentId) === 'antigravity' &&
+      runtime.connection.offersFullAccess?.() === true
+    ) {
+      const openedMode = setup.config.find(
+        (item) => item.category === 'mode' && item.type === 'select',
+      )?.value
+      live.prepared.fullAccess = typeof openedMode === 'string' && isFullAccessMode(openedMode)
+    }
+    live.record.acpSessionId = setup.sessionId
+    this.parts.connection.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
+    this.parts.connection.stampConfig(live.record)
+    this.parts.attach.attach(live, runtime.connection)
+    this.parts.release.attachedOn(live, setup.harnessVersion, false)
+    await this.parts.providers.pinCodexProviderFromSetup(live, setup)
+    if (gone()) throw removedWhileStarting()
+    // The cache names values the session no longer lists, so it is read before it takes them.
+    const cached = this.deps.options?.get(agentId)?.config ?? []
+    const own = setup.config
+    const cacheConfig = attach.fullAccess
+      ? this.parts.refresh.defaultConfigForCache(agentId, own, cached)
+      : own
+    const poisonedAgyNew =
+      !live.record.provider &&
+      harnessOf(agentId) === 'antigravity' &&
+      (hasEmptyAgyModelTable(setup.config, {
+        requireModelOption: agyModelOptionOf(cached) !== undefined,
+      }) ||
+        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+        ) ?? [])
+    if (own.length > 0 && !poisonedAgyNew)
+      void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+    this.core.update(live, {
+      acpSessionId: setup.sessionId,
+      config: setup.config,
+      provider: live.record.provider ? { ...live.record.provider } : null,
+      error: null,
+    })
+    const rawRemembered = this.deps.options?.rememberedOf(agentId) ?? {}
+    const remembered = live.record.provider
+      ? this.parts.providers.withoutRememberedModels(agentId, rawRemembered, own)
+      : rawRemembered
+    const startMode = this.parts.startOptions.startModeOf(agentId)
+    const inherited =
+      live.record.parentId !== null
+        ? await this.parts.startOptions.inheritedParentModeOf(live.record.parentId, agentId, own)
+        : {}
+    const wanted: Record<string, string | boolean> = {
+      ...remembered,
+      ...startMode,
+      ...inherited,
+      ...picks,
+    }
+    const modeIds = this.parts.startOptions.modeOptionIdsOf(agentId, own)
+    const skipRemember = new Set<string>()
+    if (live.record.provider) {
+      for (const modelId of this.parts.providers.modelOptionIdsOf(agentId, own)) {
+        skipRemember.add(modelId)
+      }
+    }
+    for (const id of Object.keys(remembered)) {
+      if (modeIds.has(id) && !(id in startMode) && !(id in inherited) && !(id in picks)) {
+        const opt = own.find((o) => o.id === id)
+        if (!opt || !isValueOf(opt, wanted[id]!)) {
+          delete wanted[id]
+        } else {
+          skipRemember.add(id)
+        }
+      }
+    }
+    for (const id of Object.keys(startMode)) {
+      if (!(id in picks)) skipRemember.add(id)
+    }
+    for (const id of Object.keys(inherited)) {
+      if (!(id in picks)) skipRemember.add(id)
+    }
+    const config = await this.parts.startOptions.applyStartOptions(
+      live,
+      runtime.connection,
+      wanted,
+      {
+        skipRemember,
+        stop: () => gone() || runtime.connection.isClosed,
+      },
+    )
+    if (gone()) throw removedWhileStarting()
+    if (live.prepared) {
+      live.prepared.notices = [
+        ...replaced.map((r) => replacedNotice(r, config, cached)),
+        ...unmetValues(wanted, own, config, cached),
+      ]
+      this.watchPrepared(live)
+    }
+    this.core.update(live, { status: 'ready' })
+    if (!live.record.provider) this.deps.agents.signedIn(agentId)
+  }
+
+  /** Replaces the prepared session once the agent's settings change on disk. */
+  private watchPrepared(live: Live): void {
+    if (this.core.stopped) return
+    const prepared = live.prepared
+    const targets =
+      prepared && this.deps.settingsTargets?.(live.record.agentId, workDir(live.record))
+    if (!prepared || !targets?.length) return
+    prepared.unwatch = watchSettings(
+      targets,
+      () => {
+        if (this.core.stopped) return
+        const slot = this.preparedSlots.get(prepared.portId)
+        if (!slot || live.prepared !== prepared || slot.current !== live) return
+        slot.stale = true
+        this.prepare({ ...prepared.params, replace: true }, prepared.portId).catch(() => {})
+      },
+      this.core.timings.settingsDelayMs,
+      (message) => this.deps.diagnostics.log('warn', message),
+    )
+  }
+
+  /** 自定义无项目根目录变更后，丢弃尚未采纳的无项目预热草稿会话并清理空目录。 */
+  async dropPreparedScratch(): Promise<void> {
+    const waits: Promise<void>[] = []
+    for (const live of [...this.core.live.values()]) {
+      if (live.prepared?.scratch && !live.prepared.adopting) {
+        waits.push(this.dropPrepared(live).catch(() => {}))
+      }
+    }
+    if (waits.length > 0) await Promise.all(waits)
+  }
+
+  /** Drops un-adopted prepared draft sessions for `agentId` matching an optional predicate. */
+  async dropPreparedFor(agentId: AgentId, predicate?: (live: Live) => boolean): Promise<void> {
+    const waits: Promise<void>[] = []
+    for (const live of [...this.core.live.values()]) {
+      if (
+        live.record.agentId === agentId &&
+        live.prepared &&
+        !live.prepared.adopting &&
+        (!predicate || predicate(live))
+      ) {
+        waits.push(this.dropPrepared(live).catch(() => {}))
+      }
+    }
+    if (waits.length > 0) await Promise.all(waits)
+  }
+
+  /** Takes the prepared session off its window and removes it from its agent, leaving no trace. */
+  async dropPrepared(live: Live, { agentGone = false } = {}): Promise<void> {
+    const prepared = live.prepared
+    if (!prepared) return
+    live.prepared = null
+    prepared.unwatch?.()
+    const slot = this.preparedSlots.get(prepared.portId)
+    if (slot?.current === live) slot.current = null
+    if (slot?.next === live) slot.next = null
+    if (slot && !slot.current && !slot.next) this.preparedSlots.delete(prepared.portId)
+    live.closing = true
+    const { agentId, acpSessionId, projectPath } = live.record
+    const connected = live.connection !== null && !!acpSessionId
+    this.parts.promptPrefixes.clearPromptPrefix(live.record)
+    if (this.core.live.get(live.id) === live) this.parts.attach.dropLive(live)
+    this.parts.removal.forget(live.id, [prepared.portId])
+    const runtime = this.deps.agents.runtime(agentId)
+    // An agent that exited took the session with it, but for one that stores it the record stays
+    // for the next start to remove.
+    if (connected && runtime && !agentGone) {
+      await this.parts.create.removeUnlisted(live.id, runtime, acpSessionId)
+      this.deps.prepared?.remove(agentId, acpSessionId)
+    }
+    if (prepared.scratch) await this.deps.scratch.removeIfEmpty(projectPath)
+  }
+
+  /** The prepared sessions a host that stopped without removing them left in the agent. */
+  private async removeLeftovers(runtime: AgentRuntime): Promise<void> {
+    for (const left of this.deps.prepared?.takeLeftovers(runtime.agentId) ?? []) {
+      await this.parts.create.removeUnlisted(
+        `left by an earlier run in ${left.cwd}`,
+        runtime,
+        left.acpSessionId,
+      )
+      this.deps.prepared?.remove(left.agentId, left.acpSessionId)
+    }
+  }
+
+  /**
+   * Effective config values from a referenced prepared session that could not be adopted (for
+   * example because the new session runs in a new worktree or as a role), so one-off choices
+   * such as permission mode still carry into the created session.
+   */
+  preparedOptionsOf(
+    params: {
+      agentId: AgentId
+      projectPath: string | null
+      parentId?: string
+      preparedId?: string
+    },
+    projectPath: string,
+    options: Record<string, string | boolean>,
+    portId?: string,
+  ): Record<string, string | boolean> {
+    if (params.preparedId === undefined) return {}
+    const asked = this.core.live.get(params.preparedId)
+    if (!asked?.prepared || asked.record.agentId !== params.agentId) return {}
+    if (portId !== undefined && asked.prepared.portId !== portId) return {}
+    if (asked.record.parentId !== (params.parentId ?? null)) return {}
+    if (asked.thread.session.status !== 'ready') return {}
+    if (this.preparedSlots.get(asked.prepared.portId)?.stale) return {}
+    if (
+      params.projectPath === null
+        ? !asked.prepared.scratch
+        : !samePath(asked.record.projectPath, projectPath, this.deps.platform)
+    ) {
+      return {}
+    }
+    const config = asked.thread.session.config
+    const model = config.find((o) => o.category === 'model' && o.type === 'select')
+    const switchedModel =
+      model !== undefined && model.id in options && options[model.id] !== model.value
+    const values: Record<string, string | boolean> = {}
+    for (const option of config) {
+      if (switchedModel && option.category === 'thought_level') continue
+      values[option.id] = option.value
+    }
+    return values
+  }
+
+  /**
+   * Resolves the prepared session to adopt for `sessions.create`: the explicit `preparedId` when
+   * supplied, or the window's matching in-flight/ready prepared session for the same agent, folder
+   * and parent when the first send races ahead of `sessions.prepare`'s response.
+   */
+  preparedCandidateForCreate(
+    params: {
+      agentId: AgentId
+      projectPath: string | null
+      parentId?: string
+      provider?: SessionProviderView | null
+      options?: Record<string, string | boolean>
+      preparedId?: string
+      worktree?: { base: string; branch?: string; repositories?: string[] }
+      existingWorktree?: WorktreeRecord
+      startedBy?: string
+      from?: FromSession
+      scope?: PermissionScope
+      bot?: BotSessionRef
+    },
+    portId?: string,
+  ): { preparedId: string; explicit: boolean } | null {
+    if (params.worktree !== undefined || params.existingWorktree !== undefined) return null
+    const resolved = this.parts.providers.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
+    if (params.preparedId !== undefined) {
+      const held = this.core.live.get(params.preparedId)
+      const heldPid = held?.record.provider?.providerId ?? null
+      const wantedPid = resolved.provider?.providerId ?? null
+      const heldModel = held?.record.provider?.model?.trim() || null
+      const wantedModel = resolved.provider?.model?.trim() || null
+      const heldExplicit = held?.record.explicitOfficial === true
+      if (
+        held &&
+        (heldPid !== wantedPid ||
+          (wantedModel !== null && heldModel !== wantedModel) ||
+          heldExplicit !== resolved.explicitOfficial)
+      ) {
+        return null
+      }
+      return { preparedId: params.preparedId, explicit: true }
+    }
+    if (
+      portId === undefined ||
+      params.bot !== undefined ||
+      params.scope !== undefined ||
+      params.startedBy !== undefined ||
+      params.from !== undefined
+    ) {
+      return null
+    }
+    const slot = this.preparedSlots.get(portId)
+    if (!slot) return null
+    const key = preparedKey({
+      agentId: params.agentId,
+      projectPath: params.projectPath,
+      ...(params.parentId !== undefined ? { parentId: params.parentId } : {}),
+      provider: resolved.provider,
+      explicitOfficial: resolved.explicitOfficial,
+    })
+    const candidate = slot.next ?? (slot.stale ? null : slot.current)
+    if (!candidate?.prepared || candidate.prepared.adopting || candidate.prepared.key !== key) {
+      return null
+    }
+    return { preparedId: candidate.id, explicit: false }
+  }
+}

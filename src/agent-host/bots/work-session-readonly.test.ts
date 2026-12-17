@@ -53,6 +53,7 @@ import {
   ESCALATE_WORK_REQUEST,
   type BotToolsDeps,
 } from './tools'
+import { sessionInternals } from '../testing/session-internals'
 
 const ALLOW_AND_DENY: PermissionOption[] = [
   { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
@@ -2425,7 +2426,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
 
       // Default visibility is bot_private: read-only to user & hidden from full-text search.
       const isSearchable = (id: string) =>
-        (sessions as unknown as { searchable(sessionId: string): boolean }).searchable(id)
+        sessionInternals<{ searchable(sessionId: string): boolean }>(sessions).searchable(id)
       expect(sessions.botWorkVisibilityOf(sessions.summary(workId))).toBe('bot_private')
       expect(sessions.isBotWorkReadOnly(workId)).toBe(true)
       expect(() => sessions.assertUserWritable(workId)).toThrowError(HostError)

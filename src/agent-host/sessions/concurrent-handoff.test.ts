@@ -11,6 +11,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
+import { sessionInternals } from '../testing/session-internals'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -265,9 +266,9 @@ describe('SessionManager concurrent agent handoff safety (#5969)', () => {
 
   it('releases the handoff lock after a failure so a subsequent switch succeeds', async () => {
     const h = await createConcurrentHandoffHarness()
-    const internal = h.sessions as unknown as {
+    const internal = sessionInternals<{
       ensureWhole: (live: unknown) => Promise<void>
-    }
+    }>(h.sessions)
     const originalEnsureWhole = internal.ensureWhole.bind(h.sessions)
     let failOnce = true
     internal.ensureWhole = async (live: unknown) => {
@@ -313,11 +314,11 @@ describe('SessionManager concurrent agent handoff safety (#5969)', () => {
     })
 
     // Detach agent A so the session is in 'closed' state and start pre-warming A via attachEarly.
-    const internal = h.sessions as unknown as {
+    const internal = sessionInternals<{
       live: Map<string, { connection: unknown; thread: { session: { status: string } } }>
       letGo: (live: unknown) => Promise<void>
       update: (live: unknown, changes: Record<string, unknown>) => void
-    }
+    }>(h.sessions)
     const live = internal.live.get(h.sessionId)!
     await internal.letGo(live)
     internal.update(live, { status: 'closed' })
