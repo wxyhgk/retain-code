@@ -1,4 +1,4 @@
-// Another model for a session whose own is gone.
+// Another model for an OMP session whose own is gone, which would otherwise fail to open.
 
 import type { ConfigOption, ThreadEntry } from '@shared/thread'
 import { isValueOf } from '../agent-options'

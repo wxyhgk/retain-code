@@ -1,5 +1,6 @@
-// Sessions started ahead of the first message for a window's composer, until one is adopted or
-// dropped.
+// Prepared sessions: the session New session's first message will use, opened ahead of it so the
+// menu shows what the agent reports for it, until a first message adopts it or it is dropped. Also
+// the messages no session took, kept until a window takes them back.
 
 import type { ReturnedMessage, SessionSummary, StartNotice } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'

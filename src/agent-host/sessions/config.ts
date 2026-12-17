@@ -1,4 +1,5 @@
-// Changing a session's model, mode and other options.
+// Changing a live session's model, mode and other options, one change at a time for each session,
+// and whether a change is remembered for later sessions.
 
 import { isFullAccessMode } from '@shared/agents'
 import { isWorktreeUnreadable } from '@shared/git'

@@ -1,4 +1,6 @@
-// Settings changed elsewhere that running sessions have to take over.
+// Settings changed elsewhere, such as an agent's start mode, memory or the library's servers: the
+// prepared sessions that started with the old ones are dropped, and open ones are told or let their
+// agent go once idle, so that the next attach takes the new ones.
 
 import { harnessOf, type AgentId } from '@shared/thread'
 import { HostError } from '../errors'

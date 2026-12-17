@@ -1,4 +1,7 @@
-// Going back in a conversation: undone turns, rewinds and an agent's own branches.
+// Going back in a conversation. Edit from a message: the turns from it leave the thread at once
+// and are set aside, kept on disk, until the next message cuts the agent's own session there and
+// drops them, or Put back returns them. Also undoing a turn's file changes, and switching between
+// the branches an agent such as Pi keeps inside one session.
 
 import type { SessionBranchesResult } from '@shared/agent-host'
 import {

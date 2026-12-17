@@ -1,4 +1,6 @@
-// Starting sessions: the user's, a workflow step's and a routine's.
+// Starting sessions: the user's, a workflow step's and a routine's, through `session/new` and up to
+// the first message. Also the messages Kettu itself sends into a session, such as a step's prompt
+// or a timer's.
 
 import { REMOVED_WHILE_STARTING, type SessionSummary } from '@shared/agent-host'
 import {

@@ -1,5 +1,6 @@
 // The frozen start of each session's prompt, kept so that a resumed session sends the same one and
-// the provider's cache holds.
+// the provider's cache holds. The payloads are files named by their hash, which sessions share, so
+// one that no session refers to any more is swept.
 
 import path from 'node:path'
 import type { SessionOptions } from '../connection'

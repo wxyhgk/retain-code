@@ -1,4 +1,5 @@
-// Setting a reattached session's options back to what they were.
+// Setting a reattached session's options back to what they were, and telling the user about those
+// the agent no longer takes.
 
 import { resolveWorkflowStepPermission } from '@shared/permission-modes'
 import { harnessOf, type AgentId, type ConfigOption, type QueuedPrompt } from '@shared/thread'

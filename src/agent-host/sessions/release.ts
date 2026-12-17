@@ -1,4 +1,7 @@
-// Letting idle agents go and bringing their sessions back.
+// Releasing: an idle session lets its agent go, so a CLI runs only for the sessions in use. Its
+// thread is stored, and `revive` brings the session back from it: live without its agent, in
+// `closed`, until a turn or a setting needs one. Also says whether a program outside Kettu has a
+// session open or wrote to it since.
 
 import type { SessionUsageItem } from '@shared/agent-host'
 import { harnessOf, type SessionUsageCost } from '@shared/thread'

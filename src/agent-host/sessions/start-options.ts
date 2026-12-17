@@ -1,4 +1,5 @@
-// The options a session starts with, and the permission it inherits from what started it.
+// The options a session starts with, and the permission it inherits from what started it: a Bot's
+// level, a routine's or a step's permission, or the mode of the session that started it.
 
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isFullAccessMode } from '@shared/agents'

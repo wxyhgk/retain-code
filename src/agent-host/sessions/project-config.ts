@@ -1,4 +1,5 @@
-// The hooks and MCP servers a project brings, used only once the user allowed them.
+// The hooks and MCP servers a project brings, used only once the user allowed them: the card that
+// asks, the answers kept for the folder, and the notice of what was skipped.
 
 import { ALREADY_ANSWERED, type Project } from '@shared/agent-host'
 import type { HarnessId } from '@shared/agents'

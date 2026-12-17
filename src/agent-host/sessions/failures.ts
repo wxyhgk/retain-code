@@ -1,4 +1,6 @@
-// An agent that exited, failed to connect or lost its sign-in, and trying again.
+// An agent that exited, failed to connect, or lost or changed its sign-in: what its sessions show
+// and let go of, and Retry. Also giving up an Antigravity process whose model table is broken, so
+// that the next try starts a new one.
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'

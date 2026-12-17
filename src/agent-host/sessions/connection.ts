@@ -1,4 +1,6 @@
-// Opening a session with its agent: the first attach, the reconnect, and the replay of its thread.
+// Opening a session with its agent: a stored session's attach by `session/resume` or
+// `session/load`, the replay of its thread when nothing usable is stored, and a new agent session
+// in place of one that is gone. It also records why a start failed.
 
 import { isFullAccessMode } from '@shared/agents'
 import {

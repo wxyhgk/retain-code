@@ -1,4 +1,5 @@
-// The API provider a session runs on, and changing it.
+// The API provider a session runs on: which one it starts with, changing it, what
+// becomes of it when the agent's providers change, and the lease of the bridge that serves it.
 
 import {
   buildProviderEffortOption,

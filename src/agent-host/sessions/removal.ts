@@ -1,4 +1,6 @@
-// Closing, archiving, pinning and deleting sessions and projects.
+// Closing, archiving, pinning and deleting sessions and projects. `settled` waits for what runs on
+// a session first, `closeAll` then closes sessions in order, and `forget` drops what every part
+// keeps of one that left the index.
 
 import type { SessionPinScope } from '@shared/agent-host'
 import { githubReferenceOf } from '@shared/git'
