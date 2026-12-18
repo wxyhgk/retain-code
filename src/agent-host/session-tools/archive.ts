@@ -11,19 +11,12 @@ import {
 } from '@shared/session-auto-archive'
 import type { Caller } from '../artifacts/tools'
 import { type Args, excludeArg, hostArg, id, includeFailedArg } from './args'
+import type { ChildSlotReservation } from './child-slots'
 import type { SessionToolsDeps, ToolSession } from './deps'
 import { busy, mapHostError, notAllowed, stillRunning, stillRunningHere, workNames } from './errors'
 import type { SessionToolParts } from './parts'
 import { count, result, titleOf } from './results'
-import {
-  type ChildSlotReservation,
-  isAncestorOf,
-  type StartCandidate,
-  startLimit,
-  summaryToToolSession,
-  toolStatus,
-  WORKING,
-} from './rules'
+import { isAncestorOf, summaryToToolSession, toolStatus, WORKING } from './rules'
 
 export class SessionArchive {
   constructor(
@@ -548,17 +541,7 @@ export class SessionArchive {
       let remoteUnarchiveSlot: ChildSlotReservation | null = null
       const unarchivedLimit = this.deps.limits().unarchived
       if (unarchivedLimit !== null) {
-        const localStarted = this.parts.slots.localStartedChildren(ownerId)
-        const alreadyClaimed = this.parts.slots.claimedReplaceIds(ownerId)
-        const candidates: StartCandidate[] = [
-          ...localStarted.map((item) =>
-            alreadyClaimed.has(item.id) ? { ...item, archived: true } : item,
-          ),
-          ...(this.deps.dispatcher?.remoteStartedCandidates?.(ownerId) ?? []),
-          ...this.parts.slots.inFlightStartCandidates(ownerId),
-        ]
-        const atLimit =
-          startLimit(ownerId, candidates, { working: null, unarchived: unarchivedLimit }) !== null
+        const atLimit = this.parts.slots.atUnarchivedLimit(ownerId, unarchivedLimit)
         if (atLimit) {
           if (
             !this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, resolvedTargetId)

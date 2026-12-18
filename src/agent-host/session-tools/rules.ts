@@ -233,17 +233,3 @@ export function summaryToToolSession(
     origin: summary.origin,
   }
 }
-
-export interface ChildSlotReservation {
-  ownerId: string
-  kind: 'start' | 'unarchive'
-  replacingIds: Set<string>
-  task?: StartedTask
-}
-
-/** What a started session was asked, and where: the same task elsewhere is another one. */
-export interface StartedTask {
-  ownerId: string
-  where: string
-  prompt: string
-}

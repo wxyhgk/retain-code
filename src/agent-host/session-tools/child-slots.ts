@@ -8,15 +8,27 @@ import type { SessionToolsDeps, ToolSession } from './deps'
 import { limitError, SessionToolError } from './errors'
 import { contextUsageOf, count, idleChildLine, iso, titleOf } from './results'
 import {
-  type ChildSlotReservation,
   type IdleChildSummary,
   type StartCandidate,
-  type StartedTask,
   startLimit,
   type StartLimitInfo,
   toolStatus,
   WORKING,
 } from './rules'
+
+export interface ChildSlotReservation {
+  ownerId: string
+  kind: 'start' | 'unarchive'
+  replacingIds: Set<string>
+  task?: StartedTask
+}
+
+/** What a started session was asked, and where: the same task elsewhere is another one. */
+export interface StartedTask {
+  ownerId: string
+  where: string
+  prompt: string
+}
 
 export class ChildSlots {
   private readonly childSlotReservations = new Map<string, Set<ChildSlotReservation>>()
@@ -30,7 +42,7 @@ export class ChildSlots {
     >,
   ) {}
 
-  inFlightStartCandidates(ownerId: string): StartCandidate[] {
+  private inFlightStartCandidates(ownerId: string): StartCandidate[] {
     const active = this.childSlotReservations.get(ownerId)
     if (!active || active.size === 0) return []
     const out: StartCandidate[] = []
@@ -44,7 +56,7 @@ export class ChildSlots {
     return out
   }
 
-  claimedReplaceIds(ownerId: string): Set<string> {
+  private claimedReplaceIds(ownerId: string): Set<string> {
     const out = new Set<string>()
     const active = this.childSlotReservations.get(ownerId)
     if (!active) return out
@@ -187,8 +199,22 @@ export class ChildSlots {
     return reservation
   }
 
+  /** Whether the session's started sessions, with those it is starting, reach `unarchivedLimit`. */
+  atUnarchivedLimit(ownerId: string, unarchivedLimit: number): boolean {
+    const localStarted = this.localStartedChildren(ownerId)
+    const alreadyClaimed = this.claimedReplaceIds(ownerId)
+    const candidates: StartCandidate[] = [
+      ...localStarted.map((item) =>
+        alreadyClaimed.has(item.id) ? { ...item, archived: true } : item,
+      ),
+      ...(this.deps.dispatcher?.remoteStartedCandidates?.(ownerId) ?? []),
+      ...this.inFlightStartCandidates(ownerId),
+    ]
+    return startLimit(ownerId, candidates, { working: null, unarchived: unarchivedLimit }) !== null
+  }
+
   /** 返回指定发起会话下属的本地非 subagent 子会话列表，用于未归档子会话数上限校验。 */
-  localStartedChildren(starterId: string): ToolSession[] {
+  private localStartedChildren(starterId: string): ToolSession[] {
     const keepFinishedBotWork = this.deps.autoArchiveSettings?.().finishedBotWork === false
     return (this.deps.started?.(starterId) ?? []).filter(
       (item) =>

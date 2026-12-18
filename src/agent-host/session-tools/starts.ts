@@ -42,6 +42,7 @@ import {
   visibilityArg,
   worktreeArg,
 } from './args'
+import type { StartedTask } from './child-slots'
 import type { SessionToolsDeps, ToolMode, ToolSession } from './deps'
 import { invalid, mapHostError, notFound, SessionToolError } from './errors'
 import type { SessionToolParts } from './parts'
@@ -55,7 +56,7 @@ import {
   titleOf,
   worktreeText,
 } from './results'
-import { type StartedTask, summaryToToolSession, toolAgentStatus } from './rules'
+import { summaryToToolSession, toolAgentStatus } from './rules'
 
 export class SessionStarts {
   constructor(
