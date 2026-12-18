@@ -272,6 +272,7 @@ export class AcpConnection implements AgentConnection {
   close(): void {
     this.parts.config.close()
     this.parts.turns.close()
+    this.core.clearPrompting()
     this.parts.commands.close()
     this.parts.usage.close()
     this.parts.metrics.close()

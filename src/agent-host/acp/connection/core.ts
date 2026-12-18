@@ -269,9 +269,13 @@ export class AcpCore {
     return this.call(() => this.connection.agent.request(method, params ?? {})) as Promise<T>
   }
 
+  /** Ends every turn's mark; on close this comes before the parts stop, as it always did. */
+  clearPrompting(): void {
+    this.prompting.clear()
+  }
+
   /** Closes the connection and the agent's transport. */
   close(): void {
-    this.prompting.clear()
     this.connection.close()
     this.deps.transport.close()
   }
