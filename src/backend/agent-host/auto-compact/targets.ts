@@ -5,7 +5,7 @@
 import { Document, isMap, isSeq, parseDocument, type YAMLMap } from 'yaml'
 import type { HarnessId } from '@shared/thread'
 import { t } from '../i18n'
-import { isObject, withSettingsFileLock, writeTextAtomic } from '../settings-file'
+import { isObject, withSettingsFileLock, writeTextAtomic } from '../agent-config/settings-file'
 import {
   readConfig,
   setConfigValue,

@@ -17,7 +17,7 @@ import {
   type ToolContent,
   type ToolEntry,
 } from '@shared/thread'
-import { reverseFileOps } from '../turn-undo'
+import { reverseFileOps } from '../turns/turn-undo'
 import { compactToolContent, compactToolDiffPatch, compactToolEntryDiffs } from './diff-normalize'
 
 function makeLargeFile(lineCount: number, prefix = 'const line_'): string {

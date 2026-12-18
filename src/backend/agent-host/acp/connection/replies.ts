@@ -9,7 +9,7 @@ import {
   AgySuggestionStripper,
   type MarkerOutcome,
   type MarkerSuggestStatus,
-} from '../../next-message-marker'
+} from '../../turns/next-message-marker'
 import { addEntry, findMessageEntryId, type MapperOutput } from '../../session-updates'
 import { type AgyNotFoundRetryState, isAgyTransientNotFound } from '../agy-not-found-retry'
 import { stripAgySwarmDeadHint } from '../agy-swarm'

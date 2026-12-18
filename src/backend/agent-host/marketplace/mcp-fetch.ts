@@ -7,7 +7,7 @@ import type { MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import type { Env } from '../../../common/node/find-command'
 import { isPublicHost, publicLookup } from '../plugin-runtime/network'
-import { proxyFetch, stripCrossOriginHeaders, type Fetch } from '../proxy-fetch'
+import { proxyFetch, stripCrossOriginHeaders, type Fetch } from '../system/proxy-fetch'
 import type { SystemProxyResolver } from '../../../common/node/proxy-resolve'
 import { isCuratedLocalServer } from './catalog'
 

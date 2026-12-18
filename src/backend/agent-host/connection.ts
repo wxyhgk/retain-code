@@ -26,9 +26,9 @@ import type {
   ToolAutoReview,
   UserContent,
 } from '@shared/thread'
-import type { Shell } from './command-safety'
-import type { AgySuggestMode } from './next-message'
-import type { MarkerSuggestStatus } from './next-message-marker'
+import type { Shell } from './turns/command-safety'
+import type { AgySuggestMode } from './turns/next-message'
+import type { MarkerSuggestStatus } from './turns/next-message-marker'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { MapperContext, MapperOutput } from './session-updates'
 

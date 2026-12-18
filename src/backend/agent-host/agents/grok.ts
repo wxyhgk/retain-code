@@ -1,4 +1,4 @@
-import { parsePlainVersion } from '../agent-updates'
+import { parsePlainVersion } from '../install/agent-updates'
 import type { AgentDefinition } from '../catalog'
 
 export const GROK: AgentDefinition = {

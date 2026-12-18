@@ -6,8 +6,8 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { Platform } from '@shared/platform'
 import { LOG_LIMIT } from '../git/operations'
-import { stopTrees, type ProcessControl } from '../process-tree'
-import { defaultShell } from '../shell-env'
+import { stopTrees, type ProcessControl } from '../system/process-tree'
+import { defaultShell } from '../system/shell-env'
 import type { SetupOptions, SetupRun } from './api'
 
 /** How long a stopped command gets after `SIGTERM` before `SIGKILL`. */

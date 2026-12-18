@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AppPart, AppResponse } from '@shared/app-pages'
 import type { AppPermission } from '@shared/mini-apps'
 import type { Platform } from '@shared/platform'
-import { processControl } from '../process-tree'
+import { processControl } from '../system/process-tree'
 import { AppPages, type PageApp } from './pages'
 import { appEnvironment, AppRunner, type RunnableApp } from './runner'
 

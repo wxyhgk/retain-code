@@ -19,7 +19,7 @@ import type {
   ToolEntry,
 } from '@shared/thread'
 import { agentEntryBefore } from '../artifacts/entries'
-import { allowOnceOption } from '../attention'
+import { allowOnceOption } from '../turns/attention'
 import {
   CHECKS_FAILED_TEXT,
   checksPassed,

@@ -10,7 +10,7 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentDefinition, LaunchSpec } from './catalog'
 import type { AgentConnection, ConnectionHooks } from './connection'
 import type { Env } from '../../common/node/find-command'
-import type { ProcessId } from './process-tree'
+import type { ProcessId } from './system/process-tree'
 
 /** A launched agent's process stdio, which the driver frames as its protocol does. */
 export interface StdioTransport {

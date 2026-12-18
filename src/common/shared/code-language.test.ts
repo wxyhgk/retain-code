@@ -31,8 +31,8 @@ describe('Custom syntax highlight mappings', () => {
       expect(languageFromFilePath('app.wxss')).toBe('css')
       expect(languageFromFilePath('components/card.item.wxml')).toBe('html')
       expect(languageFromFilePath('.hidden.wxs')).toBe('javascript')
-      expect(languageFromFilePath('entry/src/backend/main/ets/pages/Index.ets')).toBe('typescript')
-      expect(languageFromFilePath('entry/src/backend/main/ets/types/api.d.ets')).toBe('typescript')
+      expect(languageFromFilePath('entry/src/main/ets/pages/Index.ets')).toBe('typescript')
+      expect(languageFromFilePath('entry/src/main/ets/types/api.d.ets')).toBe('typescript')
       expect(languageFromFilePath('.hidden.ets')).toBe('typescript')
     })
 
@@ -43,7 +43,7 @@ describe('Custom syntax highlight mappings', () => {
       expect(languageFromFilePath('pages\\index\\Index.WxSs')).toBe('css')
       expect(languageFromFilePath('utils\\FORMAT.WXS')).toBe('javascript')
       expect(languageFromFilePath('utils/Format.Wxs')).toBe('javascript')
-      expect(languageFromFilePath('entry/src/backend/main/ets/pages/INDEX.ETS')).toBe('typescript')
+      expect(languageFromFilePath('entry/src/main/ets/pages/INDEX.ETS')).toBe('typescript')
       expect(languageFromFilePath('entry\\src\\main\\ets\\pages\\Index.Ets')).toBe('typescript')
       expect(languageFromFilePath('entry\\src\\main\\ets\\types\\API.D.ETS')).toBe('typescript')
     })
@@ -55,7 +55,7 @@ describe('Custom syntax highlight mappings', () => {
       expect(languageFromFilePath('Dockerfile')).toBe('dockerfile')
       expect(languageFromFilePath('.env.production')).toBe('dotenv')
       expect(languageFromFilePath('pages/index/index.wxml.json')).toBe('json')
-      expect(languageFromFilePath('entry/src/backend/main/ets/Index.ets.json5')).toBe('json5')
+      expect(languageFromFilePath('entry/src/main/ets/Index.ets.json5')).toBe('json5')
 
       expect(languageFromFilePath('.wxml')).toBe('text')
       expect(languageFromFilePath('.wxss')).toBe('text')
@@ -66,9 +66,9 @@ describe('Custom syntax highlight mappings', () => {
       expect(languageFromFilePath('pages/index/index.wxml2')).toBe('text')
       expect(languageFromFilePath('pages/index/index.wxss.bak')).toBe('text')
       expect(languageFromFilePath('pages/index/index.wxs.map')).toBe('text')
-      expect(languageFromFilePath('entry/src/backend/main/ets/Index.ets2')).toBe('text')
-      expect(languageFromFilePath('entry/src/backend/main/ets/Index.ets.bak')).toBe('text')
-      expect(languageFromFilePath('entry/src/backend/main/ets/Index.arkts')).toBe('text')
+      expect(languageFromFilePath('entry/src/main/ets/Index.ets2')).toBe('text')
+      expect(languageFromFilePath('entry/src/main/ets/Index.ets.bak')).toBe('text')
+      expect(languageFromFilePath('entry/src/main/ets/Index.arkts')).toBe('text')
       expect(languageFromFilePath('foo.toString')).toBe('text')
       expect(languageFromFilePath('toString')).toBe('text')
       expect(languageFromFilePath('')).toBe('text')
@@ -84,13 +84,13 @@ describe('Custom syntax highlight mappings', () => {
       expect(customCodeLanguageFromFilePath('pages\\index\\INDEX.WXSS')).toBe('css')
       expect(customCodeLanguageFromFilePath('utils/format.wxs')).toBe('javascript')
       expect(customCodeLanguageFromFilePath('utils\\FORMAT.WXS')).toBe('javascript')
-      expect(customCodeLanguageFromFilePath('entry/src/backend/main/ets/pages/Index.ets')).toBe(
+      expect(customCodeLanguageFromFilePath('entry/src/main/ets/pages/Index.ets')).toBe(
         'typescript',
       )
       expect(customCodeLanguageFromFilePath('entry\\src\\main\\ets\\pages\\INDEX.ETS')).toBe(
         'typescript',
       )
-      expect(customCodeLanguageFromFilePath('entry/src/backend/main/ets/types/api.d.ets')).toBe(
+      expect(customCodeLanguageFromFilePath('entry/src/main/ets/types/api.d.ets')).toBe(
         'typescript',
       )
     })
@@ -182,9 +182,7 @@ describe('Custom syntax highlight mappings', () => {
       expect(fileNameWithLowercaseExtension('pages/index/INDEX.WXML')).toBe('INDEX.wxml')
       expect(fileNameWithLowercaseExtension('pages\\index\\APP.WXSS')).toBe('APP.wxss')
       expect(fileNameWithLowercaseExtension('utils/Format.WXS')).toBe('Format.wxs')
-      expect(fileNameWithLowercaseExtension('entry/src/backend/main/ets/pages/INDEX.ETS')).toBe(
-        'INDEX.ets',
-      )
+      expect(fileNameWithLowercaseExtension('entry/src/main/ets/pages/INDEX.ETS')).toBe('INDEX.ets')
       expect(fileNameWithLowercaseExtension('entry\\src\\main\\ets\\types\\API.D.ETS')).toBe(
         'API.D.ets',
       )

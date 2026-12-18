@@ -7,12 +7,12 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
 import { GUIDE_TOOL } from '../guide/guide'
-import { answerOf, DeviceBrowserCalls } from '../device-browser'
+import { answerOf, DeviceBrowserCalls } from '../browser/device-browser'
 import { isThreadEntry } from '@shared/thread'
 import type { MarketTools } from '../marketplace/publish-tools'
 import type { PluginTools } from '../plugin-runtime/tools'
-import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
-import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
+import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../turns/next-message'
+import { PLAN_PROMPT, PLAN_TOOL } from '../turns/plan-tool'
 import {
   CORE_TOOLS,
   declared,
@@ -20,7 +20,7 @@ import {
   GATEWAY_TOOL,
   STEP_CORE_TOOLS,
   type ToolListing,
-} from '../tool-gateway'
+} from '../turns/tool-gateway'
 import {
   ArtifactService,
   type AgentProcess,

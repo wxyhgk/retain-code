@@ -5,7 +5,7 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ComputerPermissions } from '@shared/computer-use'
-import { processControl, toolLimits } from '../process-tree'
+import { processControl, toolLimits } from '../system/process-tree'
 import type { LogFn } from '../storage'
 
 /** An idle driver ends after this; the next call starts it again. */

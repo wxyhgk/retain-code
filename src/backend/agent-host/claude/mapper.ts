@@ -14,7 +14,7 @@ import {
 import { kettuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { t } from '../i18n'
-import { isSleepToolName } from '../interruptible-wait'
+import { isSleepToolName } from '../turns/interruptible-wait'
 import {
   appendContent,
   attachmentCount,
@@ -23,7 +23,7 @@ import {
   parseReplayedText,
   replayedAttachment,
   upgradeContext,
-} from '../replayed-content'
+} from '../turns/replayed-content'
 import {
   addEntry,
   commandDescription,
@@ -57,7 +57,7 @@ import type {
   ToolUseSummaryMessage,
   UserMessage,
 } from './sdk'
-import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
+import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../turns/plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'

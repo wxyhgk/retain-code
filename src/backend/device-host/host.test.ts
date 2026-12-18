@@ -134,7 +134,7 @@ vi.mock('./ios-simulator', () => ({
   },
 }))
 
-vi.mock('../agent-host/shell-env', () => ({
+vi.mock('../agent-host/system/shell-env', () => ({
   resolveShellEnvironment: async () => ({ env: fake.env }),
 }))
 

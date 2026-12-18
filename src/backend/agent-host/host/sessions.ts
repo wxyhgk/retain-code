@@ -14,9 +14,9 @@ import { createHash } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { startModeIn } from '../agent-options'
-import { shouldSuppressBotWorkAttention } from '../attention'
-import { formatHistoryTurn } from '../carried-context'
+import { startModeIn } from '../agent-config/agent-options'
+import { shouldSuppressBotWorkAttention } from '../turns/attention'
+import { formatHistoryTurn } from '../turns/carried-context'
 import { HostError, invalidParams } from '../errors'
 import { removeSessionAttachmentCopies } from '../file-access/copy'
 import { t } from '../i18n'
@@ -37,10 +37,10 @@ import { codexModelRequests } from '../model-requests/codex'
 import { opencodeModelRequests } from '../model-requests/opencode'
 import { piModelRequests } from '../model-requests/pi'
 import { byHarness } from '../model-requests/reader'
-import { claudeOutside } from '../outside-sessions'
-import { settingsTargets } from '../prepared'
-import { ProjectHooksAnswers } from '../project-hooks'
-import { ProjectMcpAnswers } from '../project-mcp'
+import { claudeOutside } from '../lifecycle/outside-sessions'
+import { settingsTargets } from '../lifecycle/prepared'
+import { ProjectHooksAnswers } from '../projects/project-hooks'
+import { ProjectMcpAnswers } from '../projects/project-mcp'
 import {
   codexUntrusted,
   folderNotice,
@@ -54,13 +54,18 @@ import {
   projectRoots,
   trustGeminiFolder,
   type FolderDeclared,
-} from '../project-settings'
-import { claudeCacheTtl, createClaudeTranscriptPathCache } from '../prompt-cache'
-import { WINDOWS } from '../session-drafts'
+} from '../projects/project-settings'
+import { claudeCacheTtl, createClaudeTranscriptPathCache } from '../agent-config/prompt-cache'
+import { WINDOWS } from '../lifecycle/session-drafts'
 import { toolAgentStatus } from '../session-tools'
 import { SessionManager } from '../sessions'
-import { FULL_ACCESS_RANK, isRanked, unrankedModeAllowed, type ModeRank } from '../started-mode'
-import { offered, offeredServiceTierMeta, unrankedModesOf } from '../started-options'
+import {
+  FULL_ACCESS_RANK,
+  isRanked,
+  unrankedModeAllowed,
+  type ModeRank,
+} from '../turns/started-mode'
+import { offered, offeredServiceTierMeta, unrankedModesOf } from '../turns/started-options'
 import {
   projectHooksFile,
   projectMcpFile,

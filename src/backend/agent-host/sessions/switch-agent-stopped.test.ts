@@ -10,9 +10,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
-import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
+import { agentOptionsFile, AgentOptionsStore } from '../agent-config/agent-options'
 import type { AgentManager } from '../agents'
-import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import { configBackupsLedgerFile, SealedConfigBackups } from '../agent-config/config-backup'
 import {
   AgentRequestError,
   type AgentConnection,
@@ -20,11 +20,11 @@ import {
   type PromptResult,
   type SessionTarget,
 } from '../connection'
-import { Diagnostics } from '../diagnostics'
+import { Diagnostics } from '../agent-config/diagnostics'
 import { HostError } from '../errors'
-import type { Projects } from '../projects'
+import type { Projects } from '../projects/projects'
 import { AgentProviderManager } from '../providers/manager'
-import type { ScratchFolders } from '../scratch'
+import type { ScratchFolders } from '../projects/scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 

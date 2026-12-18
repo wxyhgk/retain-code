@@ -7,9 +7,9 @@ import type { AgentDetails, AgentStatus, McpStatus } from '@shared/agent-host'
 import { type AddedAgent, type HostSettings, piPermissionModesEnabled } from '@shared/settings'
 import { type AgentId, type ConfigOption, type HarnessId, harnessOf } from '@shared/thread'
 import { type Env, getEnv } from '../../../common/node/find-command'
-import { readInstallFiles } from '../adapter-install'
-import { configLocations, mcpLocation, readAgentDetails } from '../agent-details'
-import type { ExitInfo } from '../agent-process'
+import { readInstallFiles } from '../install/adapter-install'
+import { configLocations, mcpLocation, readAgentDetails } from '../agent-config/agent-details'
+import type { ExitInfo } from '../system/agent-process'
 import {
   binaryProgramOf,
   carriesAgents,
@@ -20,7 +20,7 @@ import {
 import { pruneStaleCodexSpendLimits } from '../codex/account'
 import { planWindow } from '../session-updates'
 import type { AgentsFile } from '../storage'
-import type { ToolListing } from '../tool-gateway'
+import type { ToolListing } from '../turns/tool-gateway'
 import type { AgentManagerDeps, AgentRuntime, RunningConfig } from './deps'
 import { rememberedJson } from './remembered'
 import { Slot } from './slot'

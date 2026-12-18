@@ -18,7 +18,7 @@
 
 import os from 'node:os'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
-import { scanBackwards } from '../prompt-cache'
+import { scanBackwards } from '../agent-config/prompt-cache'
 import { agyTranscriptFile } from './agy-metrics'
 
 /** Max bytes read from the end of `transcript.jsonl` to inspect its latest step. */

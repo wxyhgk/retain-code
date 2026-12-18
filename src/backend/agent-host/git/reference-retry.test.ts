@@ -1,7 +1,7 @@
 import type { ChildProcess, ExecFileException } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HostError } from '../errors'
-import type { ProcessControl } from '../process-tree'
+import type { ProcessControl } from '../system/process-tree'
 import { createExec, GH_TIMEOUT_MS, type Exec, type ExecFileFn, type ExecResult } from './exec'
 import {
   REFERENCE_RETRY_DELAY_MS,

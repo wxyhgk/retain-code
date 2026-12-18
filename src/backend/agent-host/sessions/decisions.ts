@@ -24,7 +24,7 @@ import {
   type ThreadEntry,
 } from '@shared/thread'
 import { agentEntryBefore } from '../artifacts/entries'
-import { shouldSuppressBotWorkAttention } from '../attention'
+import { shouldSuppressBotWorkAttention } from '../turns/attention'
 import type {
   DecisionCreateRequest,
   DecisionCreateResult,

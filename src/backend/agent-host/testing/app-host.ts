@@ -3,7 +3,7 @@
 
 import type { Platform } from '@shared/platform'
 import { AppRunner } from '../mini-apps/runner'
-import { processControl } from '../process-tree'
+import { processControl } from '../system/process-tree'
 
 const platform = process.platform as Platform
 const runner = new AppRunner({

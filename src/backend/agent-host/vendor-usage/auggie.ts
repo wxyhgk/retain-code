@@ -1,6 +1,6 @@
 import type { PlanLimit } from '@shared/agent-host'
 import { amountLimit, number, object, type VendorUsage } from './common'
-import { runProgram } from '../adapter-install'
+import { runProgram } from '../install/adapter-install'
 import { t } from '../i18n'
 
 export function parseAuggieAccount(value: unknown, now: number): VendorUsage | null {

@@ -3,7 +3,7 @@
 
 import { backgroundTaskStopCapability } from '@shared/thread'
 import { t } from '../i18n'
-import { sanitizedTitle } from '../session-titles'
+import { sanitizedTitle } from '../small-model/session-titles'
 import type { StoppedSessionRef, ToolStopResult } from '../session-tools'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'

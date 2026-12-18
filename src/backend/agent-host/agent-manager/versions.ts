@@ -3,8 +3,8 @@
 
 import type { AgentStatus, AgentUpdate, InstalledCli, VersionMoveReason } from '@shared/agent-host'
 import { compareVersions } from '../../../common/node/versions'
-import { decideUpdate } from '../agent-updates'
-import type { ArchiveEntry } from '../binary-install'
+import { decideUpdate } from '../install/agent-updates'
+import type { ArchiveEntry } from '../install/binary-install'
 import { binaryProgramOf, programRange } from '../catalog'
 import {
   fetchManifest,
@@ -17,7 +17,7 @@ import {
   ruleFor,
   usable,
   verifyManifest,
-} from '../harness-manifest'
+} from '../install/harness-manifest'
 import {
   acceptsVersion,
   BUNDLED,
@@ -28,14 +28,14 @@ import {
   type TargetRelease,
   targetRelease,
   type VersionChoice,
-} from '../harness-versions'
+} from '../install/harness-versions'
 import {
   fetchRegistry,
   followsRegistry,
   listingEntries,
   parseRegistry,
   type RegistryAgents,
-} from '../registry'
+} from '../install/registry'
 import type { HarnessManifestFile, RegistryListingFile } from '../storage'
 import type { AgentManagerDeps } from './deps'
 import type { Harness, Move } from './harness'

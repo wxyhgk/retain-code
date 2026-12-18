@@ -19,8 +19,8 @@ import {
   suggestionText,
   type AgySuggestMode,
   type SuggestionRoute,
-} from '../next-message'
-import type { MarkerSuggestStatus } from '../next-message-marker'
+} from '../turns/next-message'
+import type { MarkerSuggestStatus } from '../turns/next-message-marker'
 import type { SessionRecord } from '../storage'
 import { recordRows } from '../usage/record'
 import type { SessionManagerDeps } from './deps'

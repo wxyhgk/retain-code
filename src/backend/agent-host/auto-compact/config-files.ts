@@ -11,7 +11,7 @@ import {
 } from '@decimalturn/toml-patch'
 import { Document, isMap, parseDocument } from 'yaml'
 import { t } from '../i18n'
-import { isObject, withSettingsFileLock, writeTextAtomic } from '../settings-file'
+import { isObject, withSettingsFileLock, writeTextAtomic } from '../agent-config/settings-file'
 
 export type ConfigFormat = 'json' | 'yaml' | 'toml'
 

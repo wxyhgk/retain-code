@@ -2,9 +2,9 @@
 // Code takes it. The option ids are the ACP adapter's, so answers stored with a thread still read.
 
 import type { PendingPermission, PendingQuestion, QuestionAnswer } from '@shared/thread'
-import { unsafeCommand, unsafeCommandPrefix } from '../command-safety'
+import { unsafeCommand, unsafeCommandPrefix } from '../turns/command-safety'
 import { t } from '../i18n'
-import { answerWords } from '../question-answers'
+import { answerWords } from '../turns/question-answers'
 import { modeDescription, modeName } from './config'
 import type { AskedQuestion } from './tools'
 import type {

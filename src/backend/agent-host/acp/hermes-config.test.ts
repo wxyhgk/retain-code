@@ -14,7 +14,7 @@ import {
   type ConfigOption,
   type ThreadState,
 } from '@shared/thread'
-import { configLocations } from '../agent-details'
+import { configLocations } from '../agent-config/agent-details'
 import type { SessionTarget } from '../connection'
 import { newTurnScope } from '../session-updates'
 import { AcpConnection, inProcessTransport, type AcpHooks, type AcpTransport } from './connection'

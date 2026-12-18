@@ -4,7 +4,7 @@
 import { open, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { readBytes } from '../files'
+import { readBytes } from '../files/files'
 import { pathKey } from '../../../common/node/paths'
 
 /** Why a source cannot be read: the text says what to do next. */

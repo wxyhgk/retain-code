@@ -3,15 +3,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, PatchBatch, ThreadEntry } from '@shared/thread'
-import type { ExitInfo } from '../agent-process'
+import type { ExitInfo } from '../system/agent-process'
 import type { AgentManager, AgentSessionHooks } from '../agents'
-import { AgentTrees } from '../agent-trees'
+import { AgentTrees } from '../system/agent-trees'
 import { AgentRequestError, type AgentConnection } from '../connection'
-import { Diagnostics } from '../diagnostics'
-import { isDiskFullError } from '../disk-full'
+import { Diagnostics } from '../agent-config/diagnostics'
+import { isDiskFullError } from '../system/disk-full'
 import { setLocale } from '../i18n'
-import type { Projects } from '../projects'
-import type { ScratchFolders } from '../scratch'
+import type { Projects } from '../projects/projects'
+import type { ScratchFolders } from '../projects/scratch'
 import {
   SessionManager,
   type SessionEvents,
@@ -28,7 +28,7 @@ import {
   type AgentProcessesFile,
   type SessionsFile,
 } from '../storage'
-import type { ProcessControl } from '../process-tree'
+import type { ProcessControl } from '../system/process-tree'
 
 const ENOSPC = (): NodeJS.ErrnoException =>
   Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })

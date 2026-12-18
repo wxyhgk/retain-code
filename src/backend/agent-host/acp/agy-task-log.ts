@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { TaskLogResult } from '@shared/agent-host'
-import { scanBackwards } from '../prompt-cache'
+import { scanBackwards } from '../agent-config/prompt-cache'
 import { agyTranscriptFile } from './agy-metrics'
 import { DEFAULT_AGY_APP_DATA_DIR, isSafeAgyAppDataDir } from './agy-store'
 

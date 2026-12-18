@@ -1,7 +1,7 @@
-import { parsePlainVersion } from '../agent-updates'
+import { parsePlainVersion } from '../install/agent-updates'
 import type { AgentDefinition } from '../catalog'
 import { CONFIG_VARIABLES } from '@shared/settings'
-import { CLAUDE_CLI } from '../installed-cli'
+import { CLAUDE_CLI } from '../install/installed-cli'
 
 export type ClaudeUpdateChannel = 'latest' | 'stable'
 

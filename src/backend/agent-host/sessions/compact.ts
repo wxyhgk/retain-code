@@ -3,7 +3,7 @@
 
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import { supportsCompactCommand } from '../context-overflow'
+import { supportsCompactCommand } from '../turns/context-overflow'
 import { t } from '../i18n'
 import type { SessionManagerDeps } from './deps'
 import type { Live, Turn } from './live'

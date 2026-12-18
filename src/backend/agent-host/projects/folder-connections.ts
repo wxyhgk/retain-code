@@ -1,0 +1,452 @@
+// A harness whose one process applies a folder's own config to every session it serves, and has a
+// switch only for all of them, runs two: one with the folder config turned off for every session,
+// and, once the user let a folder's own settings apply, another without the switch for that
+// folder's sessions. Both read and write the same stored sessions, so a session moves between
+// them by attaching again. A session on a model provider runs on a process of its own, started
+// with the provider's environment, since the harness takes its endpoint for the whole process.
+
+import type {
+  AgentConnection,
+  AgentInit,
+  CollectedTurn,
+  ForkPoint,
+  ListedSession,
+  OpenedSession,
+  PromptBlock,
+  PromptOptions,
+  PromptResult,
+  SessionOptions,
+  SessionSetup,
+  SessionTarget,
+  SignInClient,
+} from '../connection'
+import type { ConfigOption } from '@shared/thread'
+
+export interface FolderConnectionsOptions<C extends AgentConnection> {
+  /** A connection that loads no folder's own config (`held`), or one that does. */
+  make(held: boolean): C
+  /**
+   * A connection for one session on a model provider, its process started in the session's folder
+   * `cwd` with the provider's `env`, and the folder's own config held back as for `held`. Its
+   * process stops once `signal` aborts, since closing a connection leaves the process running.
+   */
+  makeForProvider?(
+    held: boolean,
+    env: Readonly<Record<string, string>>,
+    cwd: string,
+    signal: AbortSignal,
+    args?: readonly string[],
+  ): C
+  /** Whether a connection runs a session, for ids the host never attached, such as a subagent's. */
+  has?(connection: C, sessionId: string): boolean
+}
+
+type Optional<K extends keyof AgentConnection> = NonNullable<AgentConnection[K]>
+
+export class FolderConnections<C extends AgentConnection> implements AgentConnection {
+  readonly closed: Promise<void>
+  readonly ownInstructions?: boolean
+  readonly systemPromptAppend?: boolean
+  readonly reportsBack?: boolean
+  readonly rewindsOpen?: boolean
+  readAuthStatus?: Optional<'readAuthStatus'>
+  copySession?: Optional<'copySession'>
+  canRewind?: Optional<'canRewind'>
+  rewindSession?: Optional<'rewindSession'>
+  stageRewind?: Optional<'stageRewind'>
+  unstageRewind?: Optional<'unstageRewind'>
+  stopTask?: Optional<'stopTask'>
+  cancelTaskPrompt?: Optional<'cancelTaskPrompt'>
+  taskOutput?: Optional<'taskOutput'>
+  taskLog?: Optional<'taskLog'>
+  sideQuestion?: Optional<'sideQuestion'>
+  injectHistory?: Optional<'injectHistory'>
+  answerQuestion?: Optional<'answerQuestion'>
+  readLimits?: Optional<'readLimits'>
+  readLiveLimits?: Optional<'readLiveLimits'>
+  request?: Optional<'request'>
+  readContext?: Optional<'readContext'>
+  readContextEstimates?: Optional<'readContextEstimates'>
+  protected readonly held: C
+  protected open: C | null = null
+  private opening: Promise<C> | null = null
+  private appVersion = ''
+  /** Which connection runs each session the host opened through this one. */
+  private readonly on = new Map<string, C>()
+  /** The connections that each run one session on a model provider. */
+  private readonly own = new Set<C>()
+  /** Own connections closed on purpose, whose end does not end the others. */
+  private readonly ending = new Set<C>()
+  /** Sessions on an own connection the host just let go, stopped unless it takes them back. */
+  private readonly leaving = new Map<string, C>()
+  /** What stops each own connection's process. */
+  private readonly stops = new Map<C, AbortController>()
+  private readonly targets = new Map<string, SessionTarget>()
+
+  constructor(private readonly options: FolderConnectionsOptions<C>) {
+    const held = options.make(true)
+    this.held = held
+    this.closed = held.closed
+    if (held.ownInstructions !== undefined) this.ownInstructions = held.ownInstructions
+    if (held.systemPromptAppend !== undefined) this.systemPromptAppend = held.systemPromptAppend
+    if (held.reportsBack !== undefined) this.reportsBack = held.reportsBack
+    if (held.rewindsOpen !== undefined) this.rewindsOpen = held.rewindsOpen
+    // What the process answers for itself, outside any session, comes from the held one.
+    if (held.readAuthStatus) this.readAuthStatus = () => held.readAuthStatus!()
+    if (held.answerQuestion) this.answerQuestion = (...a) => held.answerQuestion!(...a)
+    if (held.readLimits) this.readLimits = () => held.readLimits!()
+    if (held.readLiveLimits) this.readLiveLimits = (existing) => held.readLiveLimits!(existing)
+    if (held.request)
+      this.request = <T>(method: string, params?: unknown) => held.request!<T>(method, params)
+    // What a session asks goes to the connection that runs it.
+    if (held.copySession) this.copySession = (id, ...a) => this.of(id).copySession!(id, ...a)
+    if (held.canRewind) this.canRewind = (id, ...a) => this.of(id).canRewind!(id, ...a)
+    if (held.rewindSession) this.rewindSession = (id, ...a) => this.of(id).rewindSession!(id, ...a)
+    if (held.stageRewind) this.stageRewind = (id, ...a) => this.of(id).stageRewind!(id, ...a)
+    if (held.unstageRewind) this.unstageRewind = (id, ...a) => this.of(id).unstageRewind!(id, ...a)
+    if (held.stopTask) this.stopTask = (id, ...a) => this.of(id).stopTask!(id, ...a)
+    if (held.cancelTaskPrompt) {
+      this.cancelTaskPrompt = (id, ...a) => this.of(id).cancelTaskPrompt!(id, ...a)
+    }
+    if (held.taskOutput) this.taskOutput = (id, ...a) => this.of(id).taskOutput!(id, ...a)
+    if (held.taskLog) this.taskLog = (id, ...a) => this.of(id).taskLog!(id, ...a)
+    if (held.sideQuestion) this.sideQuestion = (id, ...a) => this.of(id).sideQuestion!(id, ...a)
+    if (held.injectHistory) this.injectHistory = (id, ...a) => this.of(id).injectHistory!(id, ...a)
+    if (held.readContext) this.readContext = (id, ...a) => this.of(id).readContext!(id, ...a)
+    if (held.readContextEstimates) {
+      this.readContextEstimates = (id, ...a) => this.of(id).readContextEstimates!(id, ...a)
+    }
+  }
+
+  get isClosed(): boolean {
+    return this.held.isClosed
+  }
+
+  get hiddenSessions(): boolean {
+    return this.held.hiddenSessions
+  }
+
+  get unpromptedSessions(): boolean {
+    return this.held.unpromptedSessions
+  }
+
+  get allowsKettuTools(): boolean | undefined {
+    return this.held.allowsKettuTools
+  }
+
+  close(): void {
+    for (const own of [...this.own]) this.release(own)
+    this.open?.close()
+    this.held.close()
+  }
+
+  initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
+    this.appVersion = appVersion
+    return this.held.initialize(appVersion, signal)
+  }
+
+  authenticate(methodId: string, client?: SignInClient): Promise<void> {
+    return this.held.authenticate(methodId, client)
+  }
+
+  logout(): Promise<void> {
+    return this.held.logout()
+  }
+
+  /**
+   * The connection for a session attached with `options`: one of its own on a model provider, else
+   * the second once the folder may load.
+   */
+  private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
+    const providerEnv = options?.providerLaunch?.env
+    const providerArgs = options?.providerLaunch?.args
+    if (
+      ((providerEnv && Object.keys(providerEnv).length > 0) ||
+        (providerArgs && providerArgs.length > 0)) &&
+      this.options.makeForProvider
+    ) {
+      const stop = new AbortController()
+      const own = this.options.makeForProvider(
+        !options?.projectTrusted,
+        providerEnv ?? {},
+        cwd,
+        stop.signal,
+        providerArgs,
+      )
+      this.stops.set(own, stop)
+      return this.startOwn(own)
+    }
+    if (!options?.projectTrusted) return this.held
+    if (this.open && !this.open.isClosed) return this.open
+    this.opening ??= (async () => {
+      const open = this.options.make(false)
+      try {
+        await open.initialize(this.appVersion)
+      } catch (error) {
+        open.close()
+        throw error
+      }
+      for (const [id, target] of this.targets) open.register(id, target)
+      // Its sessions end with it, as they do when the first one stops.
+      void open.closed.then(() => {
+        if (this.open === open) this.close()
+      })
+      this.open = open
+      return open
+    })().finally(() => {
+      this.opening = null
+    })
+    return this.opening
+  }
+
+  private async startOwn(own: C): Promise<C> {
+    try {
+      await own.initialize(this.appVersion)
+    } catch (error) {
+      this.stopOwn(own)
+      throw error
+    }
+    for (const [id, target] of this.targets) own.register(id, target)
+    this.own.add(own)
+    void own.closed.then(() => {
+      this.own.delete(own)
+      this.stops.delete(own)
+      // One that ends by itself ends the sessions, as the second one's end does.
+      if (!this.ending.delete(own)) this.close()
+    })
+    return own
+  }
+
+  private stopOwn(own: C): void {
+    own.close()
+    this.stops.get(own)?.abort()
+    this.stops.delete(own)
+  }
+
+  /** Stops an own connection once its session is gone; the shared ones keep running. */
+  private release(connection: C): void {
+    if (!this.own.has(connection)) return
+    this.own.delete(connection)
+    this.ending.add(connection)
+    for (const [id, on] of this.on) if (on === connection) this.on.delete(id)
+    this.stopOwn(connection)
+  }
+
+  protected of(sessionId: string): C {
+    const known = this.on.get(sessionId)
+    if (known) return known
+    for (const own of this.own) {
+      if (this.options.has?.(own, sessionId)) return own
+      const root = own.rootOf(sessionId)
+      if (root !== sessionId && this.on.get(root) === own) return own
+    }
+    const open = this.open
+    if (open && this.options.has?.(open, sessionId)) return open
+    if (open) {
+      const root = open.rootOf(sessionId)
+      if (root !== sessionId && this.on.get(root) === open) return open
+    }
+    return this.held
+  }
+
+  private attachOn(sessionId: string, connection: C): void {
+    const before = this.on.get(sessionId)
+    if (before && before !== connection) this.release(before)
+    for (const other of [this.held, this.open]) {
+      if (!other || other === connection) continue
+      // The other one lets go of it, so two never run one session at once.
+      if (before === other || this.options.has?.(other, sessionId)) {
+        void other.closeSession(sessionId).catch(() => {})
+      }
+    }
+    this.on.set(sessionId, connection)
+  }
+
+  /** Runs an attach on `connection`, stopping an own one the attach did not take. */
+  private async attaching<T>(connection: C, attach: () => Promise<T>): Promise<T> {
+    try {
+      return await attach()
+    } catch (error) {
+      this.release(connection)
+      throw error
+    }
+  }
+
+  async newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession> {
+    const connection = await this.connectionFor(options, cwd)
+    const opened = await this.attaching(connection, () => connection.newSession(cwd, options))
+    this.on.set(opened.sessionId, connection)
+    return opened
+  }
+
+  async loadSession(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+  ): Promise<SessionSetup> {
+    const connection = await this.connectionFor(options, cwd)
+    this.attachOn(sessionId, connection)
+    return this.attaching(connection, () => connection.loadSession(sessionId, cwd, options))
+  }
+
+  async loadStandaloneSubagent(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+  ): Promise<SessionSetup> {
+    const connection = await this.connectionFor(options, cwd)
+    this.attachOn(sessionId, connection)
+    return this.attaching(connection, () =>
+      connection.loadStandaloneSubagent
+        ? connection.loadStandaloneSubagent(sessionId, cwd, options)
+        : connection.loadSession(sessionId, cwd, options),
+    )
+  }
+
+  async resumeSession(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+  ): Promise<SessionSetup> {
+    const connection = await this.connectionFor(options, cwd)
+    this.attachOn(sessionId, connection)
+    return this.attaching(connection, () => connection.resumeSession(sessionId, cwd, options))
+  }
+
+  async forkSession(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+    point?: ForkPoint,
+  ): Promise<OpenedSession> {
+    const connection = await this.connectionFor(options, cwd)
+    const opened = await this.attaching(connection, () =>
+      connection.forkSession(sessionId, cwd, options, point),
+    )
+    this.on.set(opened.sessionId, connection)
+    return opened
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    const connection = this.of(sessionId)
+    this.on.delete(sessionId)
+    try {
+      return await connection.closeSession(sessionId)
+    } finally {
+      this.release(connection)
+    }
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const connection = this.of(sessionId)
+    this.on.delete(sessionId)
+    try {
+      return await connection.deleteSession(sessionId)
+    } finally {
+      this.release(connection)
+    }
+  }
+
+  removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
+    return this.of(sessionId).removeHidden(sessionId, log)
+  }
+
+  listSessions(
+    cwd: string | null,
+    cursor: string | null,
+  ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
+    return this.held.listSessions(cwd, cursor)
+  }
+
+  // A target goes to both, since a session resumed on the second registers first.
+  register(sessionId: string, target: SessionTarget): void {
+    this.leaving.delete(sessionId)
+    this.targets.set(sessionId, target)
+    this.held.register(sessionId, target)
+    this.open?.register(sessionId, target)
+    for (const own of this.own) own.register(sessionId, target)
+  }
+
+  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
+    const current = !target || this.targets.get(sessionId) === target
+    if (current) this.targets.delete(sessionId)
+    this.held.unregister(sessionId, target, options)
+    this.open?.unregister(sessionId, target, options)
+    for (const own of this.own) own.unregister(sessionId, target, options)
+    const connection = this.on.get(sessionId)
+    if (!current || !connection || !this.own.has(connection)) return
+    // The host lets a session go without session/close when the harness has none; a quiet load
+    // unregisters its replay and reopens the session in the same step, so wait for that.
+    this.leaving.set(sessionId, connection)
+    queueMicrotask(() => {
+      if (this.leaving.get(sessionId) !== connection) return
+      this.leaving.delete(sessionId)
+      if (this.on.get(sessionId) === connection) this.release(connection)
+    })
+  }
+
+  reopen(sessionId: string): void {
+    this.leaving.delete(sessionId)
+    this.held.reopen(sessionId)
+    this.open?.reopen(sessionId)
+    for (const own of this.own) own.reopen(sessionId)
+  }
+
+  rootOf(id: string): string {
+    return this.of(id).rootOf(id)
+  }
+
+  prompt(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    heard?: (ref: string) => void,
+    options?: PromptOptions,
+  ): Promise<PromptResult> {
+    return this.of(sessionId).prompt(sessionId, prompt, heard, options)
+  }
+
+  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return this.of(sessionId).collect(sessionId, prompt)
+  }
+
+  collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const connection = this.of(sessionId)
+    if (connection.collectWithUsage) return connection.collectWithUsage(sessionId, prompt)
+    const startedAt = performance.now()
+    return connection.collect(sessionId, prompt).then((texts) => ({
+      texts,
+      tokens: null,
+      model: null,
+      models: [],
+      durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      coldStartMs: null,
+    }))
+  }
+
+  steer(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    options?: PromptOptions,
+  ): Promise<'injected' | 'promptRequired'> {
+    return this.of(sessionId).steer(sessionId, prompt, options)
+  }
+
+  cancel(sessionId: string): Promise<void> {
+    return this.of(sessionId).cancel(sessionId)
+  }
+
+  setMode(sessionId: string, modeId: string): Promise<void> {
+    return this.of(sessionId).setMode(sessionId, modeId)
+  }
+
+  setConfigOption(
+    sessionId: string,
+    optionId: string,
+    value: string | boolean,
+  ): Promise<ConfigOption[]> {
+    return this.of(sessionId).setConfigOption(sessionId, optionId, value)
+  }
+}

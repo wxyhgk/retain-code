@@ -12,11 +12,11 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ContextBreakdown, ContextDefinitionEstimate, ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
-import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
+import { runProgram, type ProgramOptions, type ProgramRun } from '../install/adapter-install'
 import type { McpServer } from '../connection'
 import type { Env } from '../../../common/node/find-command'
 import { frontmatter } from '../marketplace/frontmatter'
-import { proxyFetch } from '../proxy-fetch'
+import { proxyFetch } from '../system/proxy-fetch'
 import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'
 import {
   mapAgyContextBreakdown,

@@ -1,10 +1,10 @@
 // Another model for an OMP session whose own is gone, which would otherwise fail to open.
 
 import type { ConfigOption, ThreadEntry } from '@shared/thread'
-import { isValueOf } from '../agent-options'
+import { isValueOf } from '../agent-config/agent-options'
 import type { AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import { lostValuesNotice } from '../config-notice'
+import { lostValuesNotice } from '../agent-config/config-notice'
 import type { AgentConnection, SessionOptions, SessionSetup } from '../connection'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import { modelOf } from '../session-updates'

@@ -15,7 +15,7 @@ import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { patchFiles } from '../cline/mapper'
 import { fenced } from '../codex/mapper'
 import { t } from '../i18n'
-import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
+import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../turns/plan-tool'
 import {
   addEntry,
   commandDescription,

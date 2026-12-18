@@ -12,10 +12,10 @@ import {
   isValidAgyModelId,
   pickFallbackAgyModel,
 } from '../acp/agy-model'
-import { isValueOf, resolveStartOption } from '../agent-options'
+import { isValueOf, resolveStartOption } from '../agent-config/agent-options'
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import { carryMode, lostValuesNotice, type LostValue } from '../config-notice'
+import { carryMode, lostValuesNotice, type LostValue } from '../agent-config/config-notice'
 import { AgentRequestError, type AgentConnection } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'

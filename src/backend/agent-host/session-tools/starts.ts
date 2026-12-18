@@ -9,7 +9,7 @@ import type { AgentId } from '@shared/thread'
 import { samePath } from '../../../common/node/paths'
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
-import type { SessionDispatcher } from '../session-dispatcher'
+import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import {
   FULL_ACCESS_RANK,
   inheritedMode,
@@ -22,8 +22,8 @@ import {
   STARTED_MAX,
   unrankedCeiling,
   unrankedModeAllowed,
-} from '../started-mode'
-import { matchServiceTier, type StartPick } from '../started-options'
+} from '../turns/started-mode'
+import { matchServiceTier, type StartPick } from '../turns/started-options'
 import {
   afterArg,
   agent,

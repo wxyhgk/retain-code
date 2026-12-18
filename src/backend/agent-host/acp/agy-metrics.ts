@@ -12,7 +12,7 @@ import type { LastRequest } from '@shared/model-requests'
 import { addSpeedSample, buildSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { addTurnCacheSample } from '@shared/prompt-cache'
 import type { SessionTarget } from '../connection'
-import { scanBackwards } from '../prompt-cache'
+import { scanBackwards } from '../agent-config/prompt-cache'
 import { isAgyPlaceholderModel, resolveAgyModelName } from './agy-proto'
 import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'
 import {

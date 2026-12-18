@@ -12,7 +12,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { pathKey } from '../../../common/node/paths'
-import { startModeIn, stripKettuToolSkills } from '../agent-options'
+import { startModeIn, stripKettuToolSkills } from '../agent-config/agent-options'
 import type { AgentRuntime } from '../agents'
 import type {
   AgentConnection,
@@ -21,14 +21,14 @@ import type {
   SessionOptions,
   SessionTarget,
 } from '../connection'
-import { usesBuiltInPlan } from '../plan-tool'
-import type { FolderServer } from '../project-settings'
+import { usesBuiltInPlan } from '../turns/plan-tool'
+import type { FolderServer } from '../projects/project-settings'
 import { roleBlock } from '../roles/format'
 import { SERVICE_NAME } from '../service-name'
-import { ToolActivity } from '../session-activity'
-import { sanitizedTitle } from '../session-titles'
+import { ToolActivity } from '../turns/session-activity'
+import { sanitizedTitle } from '../small-model/session-titles'
 import { newTurnScope } from '../session-updates'
-import { sessionWorkspace } from '../session-workspace'
+import { sessionWorkspace } from '../lifecycle/session-workspace'
 import {
   defaultMode,
   inheritedMode,
@@ -36,7 +36,7 @@ import {
   modeRank,
   startedCeiling,
   startedMode,
-} from '../started-mode'
+} from '../turns/started-mode'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live, TaskConnection } from './live'

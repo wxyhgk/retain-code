@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 import { getEnv, type Env } from '../../../common/node/find-command'
 import { t } from '../i18n'
-import { proxyFetch } from '../proxy-fetch'
+import { proxyFetch } from '../system/proxy-fetch'
 import { versionAtLeast } from '../../../common/node/versions'
 import { readBody, type VendorUsage } from './common'
 

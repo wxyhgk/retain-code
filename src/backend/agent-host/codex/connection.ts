@@ -18,7 +18,7 @@ import {
   runProgram,
   type ProgramOptions,
   type ProgramRun,
-} from '../adapter-install'
+} from '../install/adapter-install'
 import type { LaunchSpec } from '../catalog'
 import {
   AgentRequestError,
@@ -52,15 +52,15 @@ import {
 import type { AgentTransport } from '../driver'
 import type { Env } from '../../../common/node/find-command'
 import { t } from '../i18n'
-import { planMarkdown } from '../plan-revision'
+import { planMarkdown } from '../turns/plan-revision'
 import {
   findToolEntryId,
   mergeConfig,
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
-import { forkPrompt, sidePromptBlocks } from '../side-chat'
-import { projectRoots } from '../project-settings'
+import { forkPrompt, sidePromptBlocks } from '../lifecycle/side-chat'
+import { projectRoots } from '../projects/project-settings'
 import {
   chatGptPlanLabel,
   mapAccount,

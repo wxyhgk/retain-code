@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ProgramOptions, ProgramRun } from '../adapter-install'
-import { TextRing } from '../ring'
+import type { ProgramOptions, ProgramRun } from '../install/adapter-install'
+import { TextRing } from '../system/ring'
 import { agyDirectCli, createAgySessionCleaner } from './agy-clean'
 
 function fakeRun(

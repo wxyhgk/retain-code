@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CODEX } from '../agents/codex'
-import * as agentProcess from '../agent-process'
+import * as agentProcess from '../system/agent-process'
 import { processLauncher } from '../agents'
 import { neutralCodexCwd, resetNeutralCodexCwdCache } from './neutral-cwd'
 

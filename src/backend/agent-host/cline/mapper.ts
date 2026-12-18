@@ -8,7 +8,7 @@ import type { TokenTotals, ToolContent, ToolEntry, ToolKind } from '@shared/thre
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { fenced } from '../codex/mapper'
 import { t } from '../i18n'
-import { isRowWhenFailed, isRowlessCall } from '../plan-tool'
+import { isRowWhenFailed, isRowlessCall } from '../turns/plan-tool'
 import {
   addEntry,
   closeThoughts,

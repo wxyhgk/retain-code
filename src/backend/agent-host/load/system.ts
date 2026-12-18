@@ -18,7 +18,7 @@ import path from 'node:path'
 import type { HostBattery, HostBatteryPowerState, HostLoad, HostPowerLoad } from '@shared/host-load'
 import type { MemoryState } from '@shared/idle-release'
 import type { Platform } from '@shared/platform'
-import { readMemory, type MemoryReading } from '../idle-release'
+import { readMemory, type MemoryReading } from '../lifecycle/idle-release'
 import {
   parseWindowsNetworkSnapshot,
   resolveWindowsNetstatPath,

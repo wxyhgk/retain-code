@@ -33,7 +33,7 @@ import type {
   GenUiUpdateResult,
 } from '../genui/tools'
 import { t } from '../i18n'
-import { REPORTS_PER_DAY, type ReportDraft } from '../report-tool'
+import { REPORTS_PER_DAY, type ReportDraft } from '../turns/report-tool'
 import type { MemoryProposal, MemoryWritten, SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import type { SessionCore } from './core'

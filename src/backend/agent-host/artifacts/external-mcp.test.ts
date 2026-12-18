@@ -12,7 +12,7 @@ import {
   loadOrCreateExternalMcpToken,
   readExternalMcpToken,
   rotateExternalMcpToken,
-} from '../external-mcp-token'
+} from '../agent-config/external-mcp-token'
 import { SessionTools, type SessionToolsDeps, type ToolSession } from '../session-tools'
 import { ArtifactService, type ArtifactServiceDeps } from './service'
 

@@ -32,14 +32,19 @@ import {
 import { mkdir } from 'node:fs/promises'
 import { pathKey } from '../../../common/node/paths'
 import { isManagedOmpModeOption } from '../acp/omp-access'
-import { historyPage, threadTurns, type HistoryPage, type RenderedTurn } from '../carried-context'
+import {
+  historyPage,
+  threadTurns,
+  type HistoryPage,
+  type RenderedTurn,
+} from '../turns/carried-context'
 import { notFound } from '../errors'
 import { t } from '../i18n'
-import { HiddenLightExecutionError } from '../light-model'
+import { HiddenLightExecutionError } from '../small-model/light-model'
 import { logText } from '../localized-error'
 import type { RequestsTarget } from '../model-requests/reader'
-import { SUMMARY_RETRY_MS, writeTitles } from '../outline-titles'
-import { fallbackTitle, sanitizedTitle } from '../session-titles'
+import { SUMMARY_RETRY_MS, writeTitles } from '../small-model/outline-titles'
+import { fallbackTitle, sanitizedTitle } from '../small-model/session-titles'
 import { modelOf } from '../session-updates'
 import type { SessionRecord } from '../storage'
 import { markPageDigested } from '../threads/digest'

@@ -11,7 +11,7 @@ import {
   readSettings,
   uniqueAtomicTempPath,
   withSettingsFileLock,
-} from '../settings-file'
+} from '../agent-config/settings-file'
 import { notifyStorageWrite } from '../storage'
 
 /** Environment variable that overrides GLM Agent's stored credentials file. */

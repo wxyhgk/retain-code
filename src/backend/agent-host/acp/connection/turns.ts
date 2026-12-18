@@ -15,7 +15,7 @@ import {
   type PromptResult,
   type SessionTarget,
 } from '../../connection'
-import { base64Size, fileBaseName } from '../../replayed-content'
+import { base64Size, fileBaseName } from '../../turns/replayed-content'
 import { addTokenTotals, isStopReason } from '../../session-updates'
 import { parseAntigravityAcpUsage } from '../../vendor-usage/antigravity'
 import { compactsAgy, sentCompact } from '../agy-compact'

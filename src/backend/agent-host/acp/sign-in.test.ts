@@ -15,7 +15,7 @@ import {
   type CreateElicitationResponse,
 } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
-import { writeAgyTokenFile } from '../antigravity-token'
+import { writeAgyTokenFile } from '../antigravity/antigravity-token'
 import type { ConnectionHooks } from '../connection'
 import { tempFolder } from '../testing/temp'
 import { AcpConnection, inProcessTransport } from './connection'

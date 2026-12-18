@@ -245,7 +245,7 @@ describe('workspaceEntriesInFolder', () => {
         'src/app.tsx',
         'src/features/composer/prompt-box.tsx',
         'src/features/files/paths.ts',
-        'src/common/shared/mention-menu.ts',
+        'src/shared/mention-menu.ts',
         'src-other/ignored.ts',
       ],
       'src',
@@ -256,7 +256,7 @@ describe('workspaceEntriesInFolder', () => {
       { path: 'src/deep', folder: true },
       { path: 'src/empty-sub', folder: true },
       { path: 'src/features', folder: true },
-      { path: 'src/common/shared', folder: true },
+      { path: 'src/shared', folder: true },
       { path: 'src/app.tsx', folder: false },
       { path: 'src/main.tsx', folder: false },
     ])
@@ -270,16 +270,16 @@ describe('workspaceEntriesInFolder', () => {
         '\\src\\renderer\\',
       ),
     ).toEqual([
-      { path: 'src/frontend/renderer/ui', folder: true },
-      { path: 'src/frontend/renderer/app.tsx', folder: false },
+      { path: 'src/renderer/ui', folder: true },
+      { path: 'src/renderer/app.tsx', folder: false },
     ])
   })
 })
 
 describe('parentMentionBrowseFolder', () => {
   it('steps up one directory level while preserving multi-root metadata, returning null at top level', () => {
-    expect(parentMentionBrowseFolder({ path: 'src/frontend/renderer/features' })).toEqual({
-      path: 'src/frontend/renderer',
+    expect(parentMentionBrowseFolder({ path: 'src/renderer/features' })).toEqual({
+      path: 'src/renderer',
     })
     expect(parentMentionBrowseFolder({ path: 'src' })).toBeNull()
     expect(
@@ -312,13 +312,13 @@ describe('parentMentionBrowseFolder', () => {
 
 describe('buildMentionBreadcrumbs', () => {
   it('builds clickable ancestor crumbs and marks the current folder', () => {
-    expect(buildMentionBreadcrumbs({ path: 'src/frontend/renderer/features' })).toEqual({
+    expect(buildMentionBreadcrumbs({ path: 'src/renderer/features' })).toEqual({
       elided: false,
-      fullPath: 'src/frontend/renderer/features/',
+      fullPath: 'src/renderer/features/',
       segments: [
         { label: 'src', target: { path: 'src' }, current: false },
-        { label: 'renderer', target: { path: 'src/frontend/renderer' }, current: false },
-        { label: 'features', target: { path: 'src/frontend/renderer/features' }, current: true },
+        { label: 'renderer', target: { path: 'src/renderer' }, current: false },
+        { label: 'features', target: { path: 'src/renderer/features' }, current: true },
       ],
     })
   })
@@ -365,20 +365,17 @@ describe('buildMentionBreadcrumbs', () => {
 describe('relativeMentionDir', () => {
   it('omits redundant parent dir for direct children of the browsed folder and keeps UTF-16 offsets for nested matches', () => {
     expect(relativeMentionDir('README.md', null)).toBeNull()
-    expect(relativeMentionDir('src/frontend/renderer/main.tsx', null)).toEqual({
-      text: 'src/frontend/renderer',
+    expect(relativeMentionDir('src/renderer/main.tsx', null)).toEqual({
+      text: 'src/renderer',
       offset: 0,
     })
-    expect(relativeMentionDir('src/frontend/renderer/main.tsx', 'src/frontend/renderer')).toBeNull()
-    expect(relativeMentionDir('src/frontend/renderer/features', 'src/frontend/renderer')).toBeNull()
+    expect(relativeMentionDir('src/renderer/main.tsx', 'src/renderer')).toBeNull()
+    expect(relativeMentionDir('src/renderer/features', 'src/renderer')).toBeNull()
     expect(
-      relativeMentionDir(
-        'src/frontend/renderer/features/composer/prompt-box.tsx',
-        'src/frontend/renderer',
-      ),
+      relativeMentionDir('src/renderer/features/composer/prompt-box.tsx', 'src/renderer'),
     ).toEqual({
       text: 'features/composer',
-      offset: 'src/frontend/renderer/'.length,
+      offset: 'src/renderer/'.length,
     })
   })
 })
@@ -560,7 +557,7 @@ describe('resolveMentionArrowNavigation', () => {
 
 describe('mentionBrowseRestoreKey', () => {
   it('builds stable keys for single-root and multi-root folders', () => {
-    expect(mentionBrowseRestoreKey({ path: '/src/frontend/renderer/' })).toBe('d:\0src/renderer')
+    expect(mentionBrowseRestoreKey({ path: '/src/renderer/' })).toBe('d:\0src/renderer')
     expect(mentionBrowseRestoreKey({ path: 'src/api', rootPath: '/work/cloud' })).toBe(
       'd:/work/cloud\0src/api',
     )

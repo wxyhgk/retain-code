@@ -11,7 +11,7 @@ import {
   processControl,
   type ProcessId,
   stopCommandInTree,
-} from '../../process-tree'
+} from '../../system/process-tree'
 import { findToolEntryId } from '../../session-updates'
 import { AgyCommands } from '../agy-commands'
 import { DEFAULT_AGY_APP_DATA_DIR, resolveAgyAppDataDir } from '../agy-store'

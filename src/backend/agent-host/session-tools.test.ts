@@ -13,9 +13,9 @@ import type { HostBridgeTarget } from '@shared/host-dispatch'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
 import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
-import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
+import { historyPage, threadTurns, type RenderedTurn } from './turns/carried-context'
 import { HostError, invalidParams } from './errors'
-import { SessionDispatcher } from './session-dispatcher'
+import { SessionDispatcher } from './lifecycle/session-dispatcher'
 import {
   canStop,
   reportText,
@@ -32,7 +32,7 @@ import {
   type ToolSessionOrigin,
   type ToolStopResult,
 } from './session-tools'
-import type { ModeRank, StartedScope } from './started-mode'
+import type { ModeRank, StartedScope } from './turns/started-mode'
 
 const caller: Caller = { sessionId: 'starter', project: '/repo' }
 
@@ -829,9 +829,9 @@ describe('start_session limits', () => {
 
   it('refuses a task nearly identical to one still running where the settings say so', async () => {
     const task =
-      'Read src/backend/agent-host/sessions.ts and list every place that writes to disk, with line numbers.'
+      'Read src/agent-host/sessions.ts and list every place that writes to disk, with line numbers.'
     const again =
-      'Read  src/backend/agent-host/sessions.ts, and list every place that writes to disk with line numbers!'
+      'Read  src/agent-host/sessions.ts, and list every place that writes to disk with line numbers!'
     const setup = (change: Partial<StartedSessionLimits>) => {
       const started: ToolSession[] = []
       const h = starting({ started, limits: limits(change) })
@@ -858,7 +858,7 @@ describe('start_session limits', () => {
     expect(JSON.stringify(both)).toContain('nearly identical task')
     expect(await on.ask(again)).toContain('started-1 is already working on a nearly identical task')
     // Another task, or the same one for another model, is not a repeat.
-    await on.ask('Read src/backend/main/ipc.ts and list every channel it handles.').catch(() => {})
+    await on.ask('Read src/main/ipc.ts and list every channel it handles.').catch(() => {})
     await on.ask(task, { model: 'gpt-mini' }).catch(() => {})
     expect(on.h.start.mock.calls.length).toBeGreaterThanOrEqual(2)
     // Once the first has ended, the task may be given again.

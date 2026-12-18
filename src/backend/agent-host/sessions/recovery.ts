@@ -20,7 +20,11 @@ import {
 } from '@shared/update-resume'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { isFreshInterruption, nextAutoResumes, restartResumePrompt } from '../restart-resume'
+import {
+  isFreshInterruption,
+  nextAutoResumes,
+  restartResumePrompt,
+} from '../lifecycle/restart-resume'
 import type { RunningSessionsFile } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'

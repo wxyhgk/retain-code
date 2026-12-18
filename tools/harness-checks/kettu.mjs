@@ -11,13 +11,13 @@ export const ROOT = path.resolve(import.meta.dirname, '../..')
 
 const MODULES = {
   'src/backend/agent-host/catalog.ts': ['buildCatalog'],
-  'src/backend/agent-host/adapter-install.ts': ['installAdapter'],
-  'src/backend/agent-host/archive-install.ts': ['installArchive', 'programPath'],
+  'src/backend/agent-host/install/adapter-install.ts': ['installAdapter'],
+  'src/backend/agent-host/install/archive-install.ts': ['installArchive', 'programPath'],
   'src/common/node/find-command.ts': ['findCommand', 'isExecutableFile'],
-  'src/backend/agent-host/shell-env.ts': ['satisfiesNode'],
+  'src/backend/agent-host/system/shell-env.ts': ['satisfiesNode'],
   'src/common/node/versions.ts': ['compareVersions', 'versionAtLeast'],
   'src/backend/agent-host/dsh/listing.ts': ['readListing', 'listingRows'],
-  'src/backend/agent-host/harness-versions.ts': ['BUNDLED'],
+  'src/backend/agent-host/install/harness-versions.ts': ['BUNDLED'],
   'src/backend/agent-host/opencode/connection.ts': ['OpenCodeConnection'],
   'src/backend/agent-host/cline/connection.ts': ['ClineConnection'],
 }

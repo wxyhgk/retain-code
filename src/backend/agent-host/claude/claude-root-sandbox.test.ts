@@ -8,9 +8,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
 import { CLAUDE_CODE } from '../catalog'
-import { Diagnostics } from '../diagnostics'
-import { parseRegistry } from '../registry'
-import { EnvironmentService } from '../shell-env'
+import { Diagnostics } from '../agent-config/diagnostics'
+import { parseRegistry } from '../install/registry'
+import { EnvironmentService } from '../system/shell-env'
 import { tempFolder } from '../testing/temp'
 
 const originalGetuid = process.getuid

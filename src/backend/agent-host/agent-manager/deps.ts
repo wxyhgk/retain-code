@@ -13,26 +13,26 @@ import type {
   InstallOptions,
   ProgramOptions,
   ProgramRun,
-} from '../adapter-install'
-import { type AgentRun, type ExitInfo, spawnAgent, type StopTimings } from '../agent-process'
-import type { AgentTrees } from '../agent-trees'
-import type { LatestFound, LatestOptions, ProgramLatestOptions } from '../agent-updates'
-import type { ArchiveInstallOptions, InstalledArchive } from '../archive-install'
+} from '../install/adapter-install'
+import { type AgentRun, type ExitInfo, spawnAgent, type StopTimings } from '../system/agent-process'
+import type { AgentTrees } from '../system/agent-trees'
+import type { LatestFound, LatestOptions, ProgramLatestOptions } from '../install/agent-updates'
+import type { ArchiveInstallOptions, InstalledArchive } from '../install/archive-install'
 import type { AgentDefinition, DetectContext, Detection, LaunchSpec } from '../catalog'
 import { neutralCodexCwd } from '../codex/neutral-cwd'
 import type { AgentConnection, AgentInit } from '../connection'
-import type { Diagnostics } from '../diagnostics'
+import type { Diagnostics } from '../agent-config/diagnostics'
 import type { AgentTransport } from '../driver'
 import type { DriverOverrides } from '../drivers'
-import type { ManifestFetchOptions } from '../harness-manifest'
-import type { BundledVersions } from '../harness-versions'
-import type { CliProbe, CliVersions } from '../installed-cli'
+import type { ManifestFetchOptions } from '../install/harness-manifest'
+import type { BundledVersions } from '../install/harness-versions'
+import type { CliProbe, CliVersions } from '../install/installed-cli'
 import type {
   InstalledManifestBinary,
   ManifestBinaryInstallOptions,
-} from '../manifest-binary-update'
-import type { RegistryAgents, RegistryFetchOptions } from '../registry'
-import type { EnvironmentService } from '../shell-env'
+} from '../install/manifest-binary-update'
+import type { RegistryAgents, RegistryFetchOptions } from '../install/registry'
+import type { EnvironmentService } from '../system/shell-env'
 import type {
   AgentsFile,
   AgentUpdatesFile,

@@ -21,7 +21,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import type { PromptBlock } from '../connection'
-import { stripSuggestionMarker } from '../next-message-marker'
+import { stripSuggestionMarker } from '../turns/next-message-marker'
 import type { CancelledLimitWindow, SessionRecord } from '../storage'
 import type { PositionedEntry } from '../threads/model'
 import type { StoredSideChat } from '../threads/side-chat'

@@ -32,7 +32,7 @@ import {
   type PermissionRequest,
   type SessionTarget,
 } from '../connection'
-import { isOutOfCredit } from '../out-of-credit'
+import { isOutOfCredit } from '../turns/out-of-credit'
 import { setLocale } from '../i18n'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import { AcpConnection, inProcessTransport, type AcpHooks } from './connection'

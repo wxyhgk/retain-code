@@ -4,7 +4,7 @@
 
 import { AGENT_INBOX_LIMITS, type AgentInboxFact, type AgentInboxOption } from '@shared/agent-inbox'
 import type { AgentId } from '@shared/thread'
-import { extractExitCode } from '../attention'
+import { extractExitCode } from '../turns/attention'
 import type { SessionRecord } from '../storage'
 import type { CreateAgentInboxItemInput } from './store'
 

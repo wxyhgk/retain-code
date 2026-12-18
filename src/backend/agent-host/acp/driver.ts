@@ -6,7 +6,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
 import { deleteEnv, type Env } from '../../../common/node/find-command'
-import { FolderConnections } from '../folder-connections'
+import { FolderConnections } from '../projects/folder-connections'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
 

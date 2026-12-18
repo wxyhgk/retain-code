@@ -7,7 +7,7 @@
 // 原生开关并在下发前还原为线上的字符串值，同时保证多 `thought_level` 场景下唯一保留真正的思考强度档位。
 
 import type { ConfigOption } from '@shared/thread'
-import { stripAnsi } from '../exit-reason'
+import { stripAnsi } from '../turns/exit-reason'
 
 /** Cursor ACP 客户端能力 `_meta` 标记：开启参数化模型选择器并下发独立 `thought_level` / `model_config`。 */
 export const CURSOR_PARAMETERIZED_MODEL_PICKER_META = 'parameterizedModelPicker'

@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyReverseHunks, hunksOfDiff, structuredDiffToPatch } from '@shared/diff-hunks'
 import { isThreadEntry, type DiffContent, type ThreadEntry, type ToolEntry } from '@shared/thread'
-import { reverseFileOps } from '../turn-undo'
+import { reverseFileOps } from '../turns/turn-undo'
 import { ThreadDb } from './db'
 import {
   compactStoredToolEntry,

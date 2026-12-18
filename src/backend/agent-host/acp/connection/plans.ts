@@ -5,7 +5,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import type { PermissionOption } from '@shared/thread'
 import { optionAnswer, type PermissionAnswer, type SessionTarget } from '../../connection'
 import { t } from '../../i18n'
-import { planRevision } from '../../plan-revision'
+import { planRevision } from '../../turns/plan-revision'
 import {
   addEntry,
   findToolEntryId,

@@ -21,11 +21,11 @@ import {
   type SessionSetup,
   type SessionTarget,
 } from '../connection'
-import { Diagnostics } from '../diagnostics'
+import { Diagnostics } from '../agent-config/diagnostics'
 import { setLocale } from '../i18n'
-import type { OutsideReader } from '../outside-sessions'
-import { Projects } from '../projects'
-import type { ScratchFolders } from '../scratch'
+import type { OutsideReader } from '../lifecycle/outside-sessions'
+import { Projects } from '../projects/projects'
+import type { ScratchFolders } from '../projects/scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import type { StoredThread, ThreadPage, ThreadWrite } from '../threads/model'

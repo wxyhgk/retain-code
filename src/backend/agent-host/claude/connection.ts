@@ -45,7 +45,7 @@ import {
   type SideQuestionOverrides,
 } from '../connection'
 import type { HostedContext } from '../driver'
-import { formFields, isWebUrl } from '../elicitation'
+import { formFields, isWebUrl } from '../turns/elicitation'
 import { getEnv, type Env } from '../../../common/node/find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
@@ -60,8 +60,8 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { SERVICE_NAME } from '../service-name'
-import { GATEWAY_TOOL } from '../tool-gateway'
-import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
+import { GATEWAY_TOOL } from '../turns/tool-gateway'
+import { nativeSidePrompt, sideOverridesDiffer } from '../lifecycle/side-chat'
 import { versionAtLeast } from '../../../common/node/versions'
 import {
   compactWindows,
@@ -107,8 +107,8 @@ import {
   questionOptions,
   QUESTIONS_SKIPPED,
 } from './permissions'
-import { findClaudeTranscript } from '../prompt-cache'
-import { readSettings } from '../settings-file'
+import { findClaudeTranscript } from '../agent-config/prompt-cache'
+import { readSettings } from '../agent-config/settings-file'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'

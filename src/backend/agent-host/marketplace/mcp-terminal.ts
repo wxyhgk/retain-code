@@ -12,7 +12,7 @@ import path from 'node:path'
 import type { AgentId, HarnessId } from '@shared/agents'
 import { MARKET_NAME, serverFor, type MarketServer } from '@shared/marketplace'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
-import { uniqueAtomicTempPath } from '../settings-file'
+import { uniqueAtomicTempPath } from '../agent-config/settings-file'
 import type { McpConfigSource } from '@shared/mcp-discovery'
 import {
   formatMcpTerminalError,
@@ -42,7 +42,7 @@ import {
   unseal,
   withClaudeLock,
   writeInPlace,
-} from '../config-backup'
+} from '../agent-config/config-backup'
 import { JsonFile, type LogFn } from '../storage'
 import {
   configuredMcp,

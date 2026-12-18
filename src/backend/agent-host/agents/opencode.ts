@@ -1,6 +1,6 @@
-import { parseJsonVersion } from '../agent-updates'
+import { parseJsonVersion } from '../install/agent-updates'
 import type { AgentDefinition } from '../catalog'
-import { OPENCODE_CLI } from '../installed-cli'
+import { OPENCODE_CLI } from '../install/installed-cli'
 
 export const OPENCODE: AgentDefinition = {
   id: 'opencode',

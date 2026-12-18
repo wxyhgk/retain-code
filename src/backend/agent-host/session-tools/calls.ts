@@ -2,7 +2,7 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { Caller } from '../artifacts/tools'
-import { HISTORY_TOOL } from '../carried-context'
+import { HISTORY_TOOL } from '../turns/carried-context'
 import { args } from './args'
 import { LIST_TARGETS_TOOL } from './definitions'
 import { SessionToolError } from './errors'

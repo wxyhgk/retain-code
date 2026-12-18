@@ -19,9 +19,9 @@ import {
   readCachedCommandsEntry,
   updateCachedCommandsEntry,
   type CachedAgentCommands,
-} from '../agent-options'
-import { echoesInternalPrompt } from '../next-message'
-import { fallbackTitle } from '../session-titles'
+} from '../agent-config/agent-options'
+import { echoesInternalPrompt } from '../turns/next-message'
+import { fallbackTitle } from '../small-model/session-titles'
 import type { MapperEffect, MapperOutput } from '../session-updates'
 import type { SessionManagerDeps } from './deps'
 import type { FinishedTool, Live } from './live'

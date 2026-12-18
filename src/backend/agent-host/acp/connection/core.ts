@@ -11,7 +11,7 @@ import {
   isAgyExplicitAuthRejection,
   isAgyTokenRefreshFailure,
   isAgyTransientNetworkError,
-} from '../../antigravity-token'
+} from '../../antigravity/antigravity-token'
 import { AgentRequestError, type SessionOptions, type SessionTarget } from '../../connection'
 import { t } from '../../i18n'
 import type { MapperContext } from '../../session-updates'

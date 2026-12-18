@@ -13,8 +13,8 @@ import {
   type ProviderEndpoints,
 } from '@shared/providers'
 import { createRedactor } from '@shared/log/redact'
-import type { Fetch } from '../proxy-fetch'
-import { readLimited } from '../registry'
+import type { Fetch } from '../system/proxy-fetch'
+import { readLimited } from '../install/registry'
 
 const BALANCE_TIMEOUT_MS = 10_000
 const AUTO_DETECT_TIMEOUT_MS = 5_000

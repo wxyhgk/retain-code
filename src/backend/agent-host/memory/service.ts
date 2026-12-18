@@ -47,7 +47,7 @@ import {
   type PluginMemoryCapabilities,
 } from '@shared/plugin-memory'
 import { pathKey } from '../../../common/node/paths'
-import { resolvePortableProjectKey } from '../portable-project-key'
+import { resolvePortableProjectKey } from '../projects/portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
 import type { InstalledMemoryBackend } from '../plugins/service'
 import { writeFileAtomic, type LogFn } from '../storage'

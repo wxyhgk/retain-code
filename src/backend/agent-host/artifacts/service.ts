@@ -94,7 +94,7 @@ import {
   unknownTool,
   withArguments,
   withTextFallback,
-} from '../tool-gateway'
+} from '../turns/tool-gateway'
 import {
   CHANGE_SETTINGS,
   isSettingsToolName,
@@ -201,7 +201,7 @@ import {
   PLAN_TOOL,
   PLAN_TOOLS,
   type PlanToolsDeps,
-} from '../plan-tool'
+} from '../turns/plan-tool'
 import {
   isSuggestToolName,
   SUGGEST_MARKER_PROMPT,
@@ -210,7 +210,7 @@ import {
   SUGGEST_TOOLS,
   SuggestTools,
   type SuggestToolsDeps,
-} from '../next-message'
+} from '../turns/next-message'
 import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
   isWorkflowToolName,
@@ -230,7 +230,7 @@ import {
   REPORT_TOOLS,
   ReportTools,
   type ReportToolsDeps,
-} from '../report-tool'
+} from '../turns/report-tool'
 import { COMPUTER_AUTO_MODE_TOOLS, COMPUTER_READ_TOOLS, COMPUTER_TOOLS } from '../computer/tools'
 import {
   ENTRY_MEMORY_TOOLS,

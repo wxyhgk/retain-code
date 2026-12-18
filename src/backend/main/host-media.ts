@@ -14,7 +14,7 @@ import {
   type MediaType,
 } from '@shared/media'
 import type { MediaReadParams } from '@shared/remote/streams'
-import { mediaToken } from '../agent-host/media'
+import { mediaToken } from '../agent-host/files/media'
 import type { HostMediaFile, HostMediaGrants } from './host-sessions'
 import { t } from './i18n'
 

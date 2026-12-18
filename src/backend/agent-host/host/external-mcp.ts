@@ -15,7 +15,7 @@ import {
   loadOrCreateExternalMcpToken,
   readExternalMcpToken,
   rotateExternalMcpToken,
-} from '../external-mcp-token'
+} from '../agent-config/external-mcp-token'
 import { bridgeDataArg, newTerminalKey, writeConnectFile } from '../marketplace/mcp-terminal'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'

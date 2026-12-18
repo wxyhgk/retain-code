@@ -6,7 +6,7 @@ import { setGlobalProxyFromEnv } from 'node:http'
 import type { Platform } from '@shared/platform'
 import { orderedEnabledOwnRelays, type ProxySettings, type SettingsFile } from '@shared/settings'
 import type { Env } from '../../common/node/find-command'
-import { applyProxy } from '../../backend/agent-host/shell-env'
+import { applyProxy } from '../../backend/agent-host/system/shell-env'
 
 const PROXY_VARIABLES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap((name) => [
   name,

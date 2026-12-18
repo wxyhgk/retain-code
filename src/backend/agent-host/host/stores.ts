@@ -3,7 +3,7 @@
 
 import { ArtifactPositionStore } from '../artifacts/positions'
 import { DeviceAccessStore } from '../devices/access'
-import { SessionDraftStore } from '../session-drafts'
+import { SessionDraftStore } from '../lifecycle/session-drafts'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 

@@ -11,7 +11,7 @@ import { parse as parseToml } from '@decimalturn/toml-patch'
 import type { Platform } from '@shared/platform'
 import { deleteEnv, getEnv, type Env } from '../../../common/node/find-command'
 import { pathKey } from '../../../common/node/paths'
-import { isObject } from '../settings-file'
+import { isObject } from '../agent-config/settings-file'
 
 export const CODEX_ORIGINATOR_ENV = 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE'
 export const CODEX_CLI_ORIGINATOR = 'codex_cli_rs'

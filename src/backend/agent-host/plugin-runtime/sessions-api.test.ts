@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import type { AgentId, ThreadEntry } from '@shared/thread'
-import { historyPage, threadTurns, type RenderedTurn } from '../carried-context'
+import { historyPage, threadTurns, type RenderedTurn } from '../turns/carried-context'
 import type { ToolSession } from '../session-tools'
 import { PLUGIN_WORKING_LIMIT, sessionCalls, type PluginSessionsDeps } from './sessions-api'
 

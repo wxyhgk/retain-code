@@ -22,8 +22,12 @@ import {
   type Settings,
 } from './config'
 import type { Model } from './protocol'
-import { AgentOptionsStore, parseAgentOptionsFile, type AgentOptionsFile } from '../agent-options'
-import { pickedValues } from '../started-options'
+import {
+  AgentOptionsStore,
+  parseAgentOptionsFile,
+  type AgentOptionsFile,
+} from '../agent-config/agent-options'
+import { pickedValues } from '../turns/started-options'
 import type { JsonFile } from '../storage'
 
 const MULTI_TIER_MODEL: Model = {

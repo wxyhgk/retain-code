@@ -21,7 +21,7 @@ import {
   AGY_FILE_TOKEN_ENV,
   AGY_ISOLATION_MIN_VERSION,
   supportsAgyIsolation,
-} from '../antigravity-token'
+} from '../antigravity/antigravity-token'
 import { type AgentDefinition, binaryProgramOf } from '../catalog'
 import { claudeAuthMethods } from '../claude/connection'
 import { preferredProtocol, protocolFor } from '../drivers'

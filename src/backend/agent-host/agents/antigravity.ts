@@ -1,7 +1,7 @@
-import { parseJsonVersion } from '../agent-updates'
+import { parseJsonVersion } from '../install/agent-updates'
 import type { AgentDefinition } from '../catalog'
-import { AGY_CLI } from '../installed-cli'
-import { AGY_MANIFEST_UPDATE, agyManifestUrls } from '../manifest-binary-update'
+import { AGY_CLI } from '../install/installed-cli'
+import { AGY_MANIFEST_UPDATE, agyManifestUrls } from '../install/manifest-binary-update'
 
 // The user's own Antigravity CLI in its ACP mode, checked on agy 1.5.9. It runs every command in
 // the folder it started in, whatever folder a session names, so each session gets a process of its

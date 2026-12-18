@@ -12,12 +12,12 @@ import {
   type ThreadEntry,
 } from '@shared/thread'
 import { pathKey } from '../../../common/node/paths'
-import { isValueOf } from '../agent-options'
+import { isValueOf } from '../agent-config/agent-options'
 import { agentError, type AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
 import { OPTION_IDS as CLAUDE_OPTION_IDS } from '../claude/config'
 import { parseCodexResumeProviderError } from '../codex/connection'
-import { lostValues } from '../config-notice'
+import { lostValues } from '../agent-config/config-notice'
 import {
   AgentRequestError,
   type AgentConnection,

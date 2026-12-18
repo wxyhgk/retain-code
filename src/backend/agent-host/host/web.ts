@@ -13,7 +13,7 @@ import {
   type HttpTransport,
 } from '../plugin-runtime/network'
 import { PluginWebSockets } from '../plugin-runtime/ws'
-import { WebPreviewService } from '../web-preview'
+import { WebPreviewService } from '../browser/web-preview'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'

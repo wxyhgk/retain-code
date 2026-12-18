@@ -7,7 +7,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { McpServer } from '../connection'
 import { ENTRY_MEMORY_TOOLS, REMEMBER_TOOL } from '../memory/tools'
-import { PLAN_TOOL } from '../plan-tool'
+import { PLAN_TOOL } from '../turns/plan-tool'
 import { SERVICE_NAME } from '../service-name'
 
 /** The oldest pi with `registerMcpServer` and MCP support of its own. */

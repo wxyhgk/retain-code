@@ -12,7 +12,7 @@ import {
   type TurnCostSample,
   type TurnUsage,
 } from '@shared/turn-usage'
-import { missedCache } from '../idle-release'
+import { missedCache } from '../lifecycle/idle-release'
 import type { RequestCache } from '../session-updates'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'

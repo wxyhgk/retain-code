@@ -5,7 +5,11 @@ import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
 import { MODE_OPTION as AGY_MODE_OPTION } from '../acp/agy-plan'
 import { GROK_MODE_OPTION } from '../acp/grok-access'
 import { OMP_MODE_OPTION } from '../acp/omp-access'
-import { isValueOf, resolveModelChoiceValue, resolveStartOption } from '../agent-options'
+import {
+  isValueOf,
+  resolveModelChoiceValue,
+  resolveStartOption,
+} from '../agent-config/agent-options'
 import {
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
   DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL,

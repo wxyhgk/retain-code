@@ -7,7 +7,7 @@ import { botProjectBasename } from '@shared/bots'
 import type { HostBridgeTarget, RemoteAgentCatalogEntry } from '@shared/host-dispatch'
 import type { AgentId } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
-import type { SessionDispatcher } from '../session-dispatcher'
+import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import {
   FULL_ACCESS_RANK,
   modeLabel,
@@ -15,8 +15,8 @@ import {
   startableModes,
   unrankedCeiling,
   unrankedModeAllowed,
-} from '../started-mode'
-import { offered, type OfferedModel, type OfferedServiceTier } from '../started-options'
+} from '../turns/started-mode'
+import { offered, type OfferedModel, type OfferedServiceTier } from '../turns/started-options'
 import { agent, type Args, hostArg } from './args'
 import type { SessionToolsDeps } from './deps'
 import { mapHostError, SessionToolError } from './errors'

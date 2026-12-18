@@ -1,0 +1,1280 @@
+import { writeFileSync } from 'node:fs'
+import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { compactDiffItem } from '@shared/diff-hunks'
+import type { DiffContent, ToolEntry } from '@shared/thread'
+import type * as acp from '@agentclientprotocol/sdk/unstable'
+import { inWholeFile } from '../acp/agy-tools'
+import { toolContent } from '../acp/mapper'
+import { diffHunks } from '../codex/mapper'
+import { applyTurnUndo, previewTurnUndo } from './turn-undo'
+import { tempFolder } from '../testing/temp'
+
+const dirs: string[] = []
+
+async function makeWorkspace(): Promise<string> {
+  const dir = await tempFolder('kettu-turn-undo-')
+  dirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+function tool(overrides: Partial<ToolEntry> & { id: string }): ToolEntry {
+  return {
+    kind: 'tool',
+    title: 'Edit',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+    ...overrides,
+  }
+}
+
+async function exists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+describe('turn-undo engine', () => {
+  it('reverts a single-file edit and preserves CRLF line endings', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'a.ts')
+    await writeFile(file, 'const a = 1\r\nconst b = 20\r\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [{ type: 'diff', path: file, oldText: 'const b = 2', newText: 'const b = 20' }],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.conflicts).toEqual([])
+    expect(preview.affectedFiles).toHaveLength(1)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'a.ts',
+      action: 'revert',
+      status: 'ready',
+      beforeText: 'const a = 1\nconst b = 20\n',
+      afterText: 'const a = 1\nconst b = 2\n',
+      editCount: 1,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied).toEqual({
+      status: 'applied',
+      revertedFiles: ['a.ts'],
+      deletedFiles: [],
+      restoredFiles: [],
+    })
+    expect(await readFile(file, 'utf8')).toBe('const a = 1\r\nconst b = 2\r\n')
+  })
+
+  it('reverses multiple edits to the same file in strict reverse chronological order', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'chain.ts')
+    // Turn changed: v1 -> v2 -> v3
+    await writeFile(file, 'export const version = "v3"\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          {
+            type: 'diff',
+            path: file,
+            oldText: 'export const version = "v1"',
+            newText: 'export const version = "v2"',
+          },
+        ],
+      }),
+      tool({
+        id: 't2',
+        content: [
+          {
+            type: 'diff',
+            path: 'chain.ts',
+            oldText: 'export const version = "v2"',
+            newText: 'export const version = "v3"',
+          },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'chain.ts',
+      action: 'revert',
+      status: 'ready',
+      afterText: 'export const version = "v1"\n',
+      editCount: 2,
+    })
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('applied')
+    expect(await readFile(file, 'utf8')).toBe('export const version = "v1"\n')
+  })
+
+  it('undoes a multi-file turn with edit, create (delete), and delete (restore) atomically', async () => {
+    const root = await makeWorkspace()
+    const edited = path.join(root, 'src', 'app.ts')
+    const created = path.join(root, 'src', 'new.ts')
+    const deleted = path.join(root, 'old', 'nested', 'gone.ts')
+
+    await mkdir(path.join(root, 'src'), { recursive: true })
+    await writeFile(edited, 'export const name = "after"\n', 'utf8')
+    await writeFile(created, 'export const fresh = 2\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          {
+            type: 'diff',
+            path: edited,
+            oldText: 'export const name = "before"',
+            newText: 'export const name = "after"',
+          },
+        ],
+      }),
+      // Created then edited in the same turn -> undo should delete the file.
+      tool({
+        id: 't2',
+        content: [
+          { type: 'diff', path: created, oldText: null, newText: 'export const fresh = 1\n' },
+        ],
+      }),
+      tool({
+        id: 't3',
+        content: [
+          {
+            type: 'diff',
+            path: created,
+            oldText: 'export const fresh = 1',
+            newText: 'export const fresh = 2',
+          },
+        ],
+      }),
+      tool({
+        id: 't4',
+        toolKind: 'delete',
+        content: [
+          { type: 'diff', path: deleted, oldText: 'export const restored = true\n', newText: '' },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles.map((f) => [f.path, f.action, f.status])).toEqual([
+      ['src/app.ts', 'revert', 'ready'],
+      ['src/new.ts', 'delete', 'ready'],
+      ['old/nested/gone.ts', 'restore', 'ready'],
+    ])
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result).toEqual({
+      status: 'applied',
+      revertedFiles: ['src/app.ts'],
+      deletedFiles: ['src/new.ts'],
+      restoredFiles: ['old/nested/gone.ts'],
+    })
+    expect(await readFile(edited, 'utf8')).toBe('export const name = "before"\n')
+    expect(await exists(created)).toBe(false)
+    expect(await readFile(deleted, 'utf8')).toBe('export const restored = true\n')
+  })
+
+  it('reverses whole-file writes cleanly when a later edit touched unrelated lines', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'lines.txt')
+    const beforeTurn =
+      ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10'].join('\n') + '\n'
+    const afterTurn1 =
+      ['L1', 'L2-turn1', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10'].join('\n') + '\n'
+    const afterTurn2 =
+      ['L1', 'L2-turn1', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10-turn2'].join('\n') + '\n'
+    await writeFile(file, afterTurn2, 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [{ type: 'diff', path: file, oldText: beforeTurn, newText: afterTurn1 }],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('applied')
+    expect(await readFile(file, 'utf8')).toBe(
+      ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10-turn2'].join('\n') + '\n',
+    )
+  })
+
+  it('writes zero files when any file in a multi-file turn conflicts with later edits', async () => {
+    const root = await makeWorkspace()
+    const cleanFile = path.join(root, 'clean.ts')
+    const conflictedFile = path.join(root, 'conflict.ts')
+    await writeFile(cleanFile, 'export const ok = 2\n', 'utf8')
+    await writeFile(conflictedFile, 'export const value = "later-edit"\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          {
+            type: 'diff',
+            path: cleanFile,
+            oldText: 'export const ok = 1',
+            newText: 'export const ok = 2',
+          },
+          {
+            type: 'diff',
+            path: conflictedFile,
+            oldText: 'export const value = "orig"',
+            newText: 'export const value = "turn1"',
+          },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([{ path: 'conflict.ts', reason: 'content_mismatch' }])
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('conflict')
+    // Zero partial writes: the clean file remains untouched on disk.
+    expect(await readFile(cleanFile, 'utf8')).toBe('export const ok = 2\n')
+    expect(await readFile(conflictedFile, 'utf8')).toBe('export const value = "later-edit"\n')
+  })
+
+  it('detects ambiguous matches, modified new files, and restored-path collisions as conflicts', async () => {
+    const root = await makeWorkspace()
+    const dupFile = path.join(root, 'dup.ts')
+    const newFile = path.join(root, 'created.ts')
+    const recreatedFile = path.join(root, 'deleted.ts')
+    await writeFile(dupFile, 'const x = 2\nconst x = 2\n', 'utf8')
+    await writeFile(newFile, 'created\nlater addition\n', 'utf8')
+    await writeFile(recreatedFile, 'recreated by user\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [{ type: 'diff', path: dupFile, oldText: 'const x = 1', newText: 'const x = 2' }],
+      }),
+      tool({
+        id: 't2',
+        content: [{ type: 'diff', path: newFile, oldText: null, newText: 'created\n' }],
+      }),
+      tool({
+        id: 't3',
+        toolKind: 'delete',
+        content: [{ type: 'diff', path: recreatedFile, oldText: 'old content\n', newText: '' }],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([
+      { path: 'dup.ts', reason: 'ambiguous_match' },
+      { path: 'created.ts', reason: 'modified_after_turn' },
+      { path: 'deleted.ts', reason: 'file_already_exists' },
+    ])
+  })
+
+  it('detects stale files modified after preview opened, writes nothing, and returns fresh re-verification', async () => {
+    const root = await makeWorkspace()
+    const fileA = path.join(root, 'a.ts')
+    const fileB = path.join(root, 'b.ts')
+    await writeFile(fileA, 'const a = 2\n', 'utf8')
+    await writeFile(fileB, 'const b = 2\nconst extra = 0\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          { type: 'diff', path: fileA, oldText: 'const a = 1', newText: 'const a = 2' },
+          { type: 'diff', path: fileB, oldText: 'const b = 1', newText: 'const b = 2' },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    // User edits fileB after preview was generated (even on an unrelated line).
+    await writeFile(fileB, 'const b = 2\nconst extra = 999\n', 'utf8')
+
+    const stale = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(stale.status).toBe('stale')
+    if (stale.status !== 'stale') throw new Error('expected stale')
+    expect(stale.changedPaths).toEqual(['b.ts'])
+    expect(stale.preview.canApply).toBe(true)
+    // Nothing was written to disk on stale detection.
+    expect(await readFile(fileA, 'utf8')).toBe('const a = 2\n')
+    expect(await readFile(fileB, 'utf8')).toBe('const b = 2\nconst extra = 999\n')
+
+    // Re-confirming with the fresh digests succeeds cleanly and preserves the unrelated edit.
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: stale.preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(fileA, 'utf8')).toBe('const a = 1\n')
+    expect(await readFile(fileB, 'utf8')).toBe('const b = 1\nconst extra = 999\n')
+  })
+
+  it('blocks unsupported or insufficient before-snapshot edits without partial writes', async () => {
+    const root = await makeWorkspace()
+    const clean = path.join(root, 'clean.ts')
+    const bulk = path.join(root, 'bulk.ts')
+    await writeFile(clean, 'const ok = 2\n', 'utf8')
+    await writeFile(bulk, 'bar bar\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [{ type: 'diff', path: clean, oldText: 'const ok = 1', newText: 'const ok = 2' }],
+      }),
+      tool({
+        id: 't2',
+        toolKind: 'delete',
+        locations: [{ path: path.join(root, 'no-snapshot.ts') }],
+        content: [],
+      }),
+      tool({
+        id: 't3',
+        rawInput: JSON.stringify({
+          file_path: bulk,
+          old_string: 'foo',
+          new_string: 'bar',
+          replace_all: true,
+        }),
+        content: [{ type: 'diff', path: bulk, oldText: 'foo', newText: 'bar' }],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([
+      { path: 'no-snapshot.ts', reason: 'missing_before_snapshot' },
+      { path: 'bulk.ts', reason: 'replace_all_unsupported' },
+    ])
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('conflict')
+    expect(await readFile(clean, 'utf8')).toBe('const ok = 2\n')
+  })
+
+  it('rejects workspace path traversal, .git paths, and symlink escapes', async () => {
+    const root = await makeWorkspace()
+    const outsideDir = await makeWorkspace()
+    const outsideFile = path.join(outsideDir, 'secret.txt')
+    await writeFile(outsideFile, 'secret-after\n', 'utf8')
+
+    const fileLink = path.join(root, 'link.txt')
+    await symlink(outsideFile, fileLink)
+
+    const dirLink = path.join(root, 'escaped-dir')
+    await symlink(outsideDir, dirLink)
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          { type: 'diff', path: '../outside.txt', oldText: 'a', newText: 'b' },
+          { type: 'diff', path: outsideFile, oldText: 'secret-before', newText: 'secret-after' },
+          { type: 'diff', path: path.join(root, '.git', 'config'), oldText: 'a', newText: 'b' },
+          { type: 'diff', path: fileLink, oldText: 'secret-before', newText: 'secret-after' },
+          {
+            type: 'diff',
+            path: path.join(dirLink, 'secret.txt'),
+            oldText: 'secret-before',
+            newText: 'secret-after',
+          },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([
+      { path: '../outside.txt', reason: 'outside_workspace' },
+      { path: outsideFile, reason: 'outside_workspace' },
+      { path: path.join(root, '.git', 'config'), reason: 'outside_workspace' },
+      { path: 'link.txt', reason: 'symlink_not_allowed' },
+      { path: 'escaped-dir/secret.txt', reason: 'outside_workspace' },
+    ])
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('conflict')
+    expect(await readFile(outsideFile, 'utf8')).toBe('secret-after\n')
+  })
+
+  it('rolls back already-written files if an unexpected mid-write I/O error occurs', async () => {
+    const root = await makeWorkspace()
+    const first = path.join(root, 'first.ts')
+    const second = path.join(root, 'second.ts')
+    const created = path.join(root, 'created.ts')
+    await writeFile(first, 'first-after\n', 'utf8')
+    await writeFile(second, 'second-after\n', 'utf8')
+    await writeFile(created, 'created-body\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't1',
+        content: [
+          { type: 'diff', path: first, oldText: 'first-before', newText: 'first-after' },
+          { type: 'diff', path: created, oldText: null, newText: 'created-body\n' },
+          { type: 'diff', path: second, oldText: 'second-before', newText: 'second-after' },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries,
+        expectedDigests: preview.fileDigests,
+        platform: process.platform,
+        beforeWrite: (relative) => {
+          if (relative === 'second.ts') throw new Error('Simulated ENOSPC')
+        },
+      }),
+    ).rejects.toThrow('Simulated ENOSPC')
+
+    // Previously reverted and deleted files must be rolled back to their pre-apply contents.
+    expect(await readFile(first, 'utf8')).toBe('first-after\n')
+    expect(await readFile(created, 'utf8')).toBe('created-body\n')
+    expect(await readFile(second, 'utf8')).toBe('second-after\n')
+  })
+
+  it('reverts, creates, and deletes across multiple workspace roots with longest-prefix attribution', async () => {
+    const parent = await makeWorkspace()
+    const subRepo = path.join(parent, 'kettu')
+    const externalRepo = await makeWorkspace()
+    await mkdir(path.join(subRepo, 'src'), { recursive: true })
+    await mkdir(path.join(externalRepo, 'src'), { recursive: true })
+
+    const subFile = path.join(subRepo, 'src', 'index.ts')
+    const extFile = path.join(externalRepo, 'src', 'index.ts')
+    const extCreated = path.join(externalRepo, 'src', 'new.ts')
+    await writeFile(subFile, 'export const a = 2\n', 'utf8')
+    await writeFile(extFile, 'export const b = 2\n', 'utf8')
+    await writeFile(extCreated, 'brand new\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-multi',
+        content: [
+          {
+            type: 'diff',
+            path: 'kettu/src/index.ts',
+            oldText: 'export const a = 1',
+            newText: 'export const a = 2',
+          },
+          {
+            type: 'diff',
+            path: extFile,
+            oldText: 'export const b = 1',
+            newText: 'export const b = 2',
+          },
+          { type: 'diff', path: extCreated, oldText: null, newText: 'brand new\n' },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({
+      workRoot: parent,
+      additionalRoots: [subRepo, externalRepo],
+      entries,
+      platform: process.platform,
+    })
+
+    expect(preview.canApply).toBe(true)
+    expect(preview.conflicts).toEqual([])
+    expect(preview.affectedFiles).toHaveLength(3)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'kettu/src/index.ts',
+      rootPath: subRepo,
+      rootName: 'kettu',
+      rootRelativePath: 'src/index.ts',
+      action: 'revert',
+      status: 'ready',
+    })
+    expect(preview.affectedFiles[1]).toMatchObject({
+      rootPath: externalRepo,
+      rootName: path.basename(externalRepo),
+      rootRelativePath: 'src/index.ts',
+      action: 'revert',
+      status: 'ready',
+    })
+    expect(preview.roots).toEqual([
+      { rootPath: subRepo, rootName: 'kettu', fileCount: 1, conflictCount: 0 },
+      {
+        rootPath: externalRepo,
+        rootName: path.basename(externalRepo),
+        fileCount: 2,
+        conflictCount: 0,
+      },
+    ])
+
+    const applied = await applyTurnUndo({
+      workRoot: parent,
+      additionalRoots: [subRepo, externalRepo],
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+
+    expect(applied.status).toBe('applied')
+    if (applied.status === 'applied') {
+      expect(applied.revertedFiles).toHaveLength(2)
+      expect(applied.deletedFiles).toHaveLength(1)
+      expect(applied.roots).toEqual([
+        { rootPath: subRepo, rootName: 'kettu', fileCount: 1 },
+        { rootPath: externalRepo, rootName: path.basename(externalRepo), fileCount: 2 },
+      ])
+    }
+    expect(await readFile(subFile, 'utf8')).toBe('export const a = 1\n')
+    expect(await readFile(extFile, 'utf8')).toBe('export const b = 1\n')
+    await expect(readFile(extCreated, 'utf8')).rejects.toThrow()
+  })
+
+  it('reports root attribution on multi-root conflicts and blocks .git or unauthorized roots', async () => {
+    const primary = await makeWorkspace()
+    const externalRepo = await makeWorkspace()
+    const unauthorized = await makeWorkspace()
+    await mkdir(path.join(externalRepo, '.git'), { recursive: true })
+
+    const primaryFile = path.join(primary, 'a.ts')
+    const extConflictFile = path.join(externalRepo, 'b.ts')
+    const extGitConfig = path.join(externalRepo, '.git', 'config')
+    const outsiderFile = path.join(unauthorized, 'c.ts')
+    await writeFile(primaryFile, 'after-a\n', 'utf8')
+    await writeFile(extConflictFile, 'edited-later\n', 'utf8')
+    await writeFile(extGitConfig, '[core]\n', 'utf8')
+    await writeFile(outsiderFile, 'outsider-after\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-conflict',
+        content: [
+          { type: 'diff', path: primaryFile, oldText: 'before-a', newText: 'after-a' },
+          { type: 'diff', path: extConflictFile, oldText: 'before-b', newText: 'after-b' },
+          { type: 'diff', path: extGitConfig, oldText: '[core]', newText: '[core]\nfoo=bar' },
+          {
+            type: 'diff',
+            path: outsiderFile,
+            oldText: 'outsider-before',
+            newText: 'outsider-after',
+          },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries,
+      platform: process.platform,
+    })
+
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rootPath: externalRepo,
+          rootName: path.basename(externalRepo),
+          reason: 'content_mismatch',
+        }),
+        expect.objectContaining({ path: extGitConfig, reason: 'outside_workspace' }),
+        expect.objectContaining({ path: outsiderFile, reason: 'outside_workspace' }),
+      ]),
+    )
+
+    const result = await applyTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('conflict')
+    // All-or-nothing: primaryFile must stay untouched when externalRepo has a conflict.
+    expect(await readFile(primaryFile, 'utf8')).toBe('after-a\n')
+  })
+
+  it('rolls back across roots when a mid-write I/O error fails on the second root', async () => {
+    const primary = await makeWorkspace()
+    const externalRepo = await makeWorkspace()
+    const first = path.join(primary, 'first.ts')
+    const second = path.join(externalRepo, 'second.ts')
+    await writeFile(first, 'first-after\n', 'utf8')
+    await writeFile(second, 'second-after\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-rollback',
+        content: [
+          { type: 'diff', path: first, oldText: 'first-before', newText: 'first-after' },
+          { type: 'diff', path: second, oldText: 'second-before', newText: 'second-after' },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries,
+      platform: process.platform,
+    })
+    expect(preview.canApply).toBe(true)
+
+    await expect(
+      applyTurnUndo({
+        workRoot: primary,
+        additionalRoots: [externalRepo],
+        entries,
+        expectedDigests: preview.fileDigests,
+        platform: process.platform,
+        beforeWrite: (_relative, index) => {
+          if (index === 1) throw new Error('Simulated cross-root I/O failure')
+        },
+      }),
+    ).rejects.toThrow('Simulated cross-root I/O failure')
+
+    expect(await readFile(first, 'utf8')).toBe('first-after\n')
+    expect(await readFile(second, 'utf8')).toBe('second-after\n')
+  })
+})
+
+/** 生成用于结构化 Diff 测试的多行源文件文本（每行带唯一标识，超过压缩阈值）。 */
+function buildLargeSource(lineCount: number, trailingNewline = true): string {
+  const lines = Array.from(
+    { length: lineCount },
+    (_, i) => `export const entry_${String(i + 1).padStart(4, '0')} = ${i + 1} // payload-${i + 1}`,
+  )
+  return trailingNewline ? `${lines.join('\n')}\n` : lines.join('\n')
+}
+
+/** 通过 PR 1 归一化内核生成结构化 DiffContent，确保与生产协议严格一致。 */
+function compactEdit(file: string, oldText: string, newText: string): DiffContent {
+  return compactDiffItem(
+    { type: 'diff', path: file, oldText, newText },
+    { threshold: 256, maxRatio: 0.9 },
+  )
+}
+
+describe('turn-undo engine structured diff hunks', () => {
+  it('reverts a large single-hunk inline structured diff and preserves CRLF line endings', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'single-hunk.ts')
+    const v0 = buildLargeSource(400)
+    const v1 = v0.replace(
+      'export const entry_0200 = 200 // payload-200',
+      'export const entry_0200 = 2000 // updated-200\nexport const added_0200 = true',
+    )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.oldStart).toBeDefined()
+    expect(compacted.hunks).toBeUndefined()
+
+    await writeFile(file, v1.replace(/\n/g, '\r\n'), 'utf8')
+    const entries = [tool({ id: 't-single', content: [compacted] })]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'single-hunk.ts',
+      action: 'revert',
+      status: 'ready',
+      beforeText: v1,
+      afterText: v0,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(file, 'utf8')).toBe(v0.replace(/\n/g, '\r\n'))
+  })
+
+  it('atomically reverts a multi-hunk structured diff whose outer oldText/newText are empty', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'multi-hunk.ts')
+    const v0 = buildLargeSource(500)
+    const v1 = v0
+      .replace(
+        'export const entry_0020 = 20 // payload-20',
+        'export const entry_0020 = 200 // changed-top',
+      )
+      .replace('export const entry_0250 = 250 // payload-250\n', '')
+      .replace(
+        'export const entry_0480 = 480 // payload-480',
+        'export const entry_0480 = 4800 // changed-bottom\nexport const extra_bottom = 1',
+      )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.oldText).toBe('')
+    expect(compacted.newText).toBe('')
+    expect(compacted.hunks?.length).toBe(3)
+
+    await writeFile(file, v1, 'utf8')
+    const entries = [tool({ id: 't-multi', content: [compacted] })]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'multi-hunk.ts',
+      action: 'revert',
+      status: 'ready',
+      afterText: v0,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(file, 'utf8')).toBe(v0)
+  })
+
+  it('reverses 3 consecutive structured edits in the same turn (overlapping, adjacent, and disjoint)', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'chain-structured.ts')
+    const v0 = buildLargeSource(500)
+    // 第 1 次编辑：修改中部第 200 行与顶部第 10 行（多 Hunk）。
+    const v1 = v0
+      .replace(
+        'export const entry_0010 = 10 // payload-10',
+        'export const entry_0010 = 11 // step-1',
+      )
+      .replace(
+        'export const entry_0200 = 200 // payload-200',
+        'export const entry_0200 = 201 // step-1',
+      )
+    // 第 2 次编辑：叠加修改第 200 行并改动紧邻的第 201 行（单 Hunk）。
+    const v2 = v1
+      .replace('export const entry_0200 = 201 // step-1', 'export const entry_0200 = 202 // step-2')
+      .replace(
+        'export const entry_0201 = 201 // payload-201',
+        'export const entry_0201 = 202 // adj-step-2',
+      )
+    // 第 3 次编辑：改动独立的尾部第 470 行并再次叠加顶部第 10 行（多 Hunk）。
+    const v3 = v2
+      .replace('export const entry_0010 = 11 // step-1', 'export const entry_0010 = 13 // step-3')
+      .replace(
+        'export const entry_0470 = 470 // payload-470',
+        'export const entry_0470 = 473 // step-3',
+      )
+
+    const d1 = compactEdit(file, v0, v1)
+    const d2 = compactEdit(file, v1, v2)
+    const d3 = compactEdit(file, v2, v3)
+    expect(d1.hunks?.length).toBe(2)
+    expect(d2.oldStart).toBeDefined()
+    expect(d3.hunks?.length).toBe(2)
+
+    await writeFile(file, v3, 'utf8')
+    const entries = [
+      tool({ id: 't1', content: [d1] }),
+      tool({ id: 't2', content: [d2] }),
+      tool({ id: 't3', content: [d3] }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'chain-structured.ts',
+      action: 'revert',
+      status: 'ready',
+      editCount: 3,
+      afterText: v0,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(file, 'utf8')).toBe(v0)
+  })
+
+  it('reverts trailing newline toggling accurately for structured diffs', async () => {
+    const root = await makeWorkspace()
+    const fileA = path.join(root, 'drop-eol.ts')
+    const fileB = path.join(root, 'add-eol.ts')
+
+    // 有尾换行 -> 无尾换行（同时改顶部与尾部形成多 Hunk）。
+    const a0 = buildLargeSource(300, true)
+    const a1 = a0
+      .replace(
+        'export const entry_0015 = 15 // payload-15',
+        'export const entry_0015 = 150 // edited',
+      )
+      .slice(0, -1)
+    const diffA = compactEdit(fileA, a0, a1)
+    expect(diffA.hunks?.at(-1)?.atEnd).toBe(true)
+
+    // 无尾换行 -> 有尾换行（单 Hunk 内联）。
+    const b0 = buildLargeSource(300, false)
+    const b1 = `${b0}\n`
+    const diffB = compactEdit(fileB, b0, b1)
+    expect(diffB.atEnd).toBe(true)
+
+    await writeFile(fileA, a1, 'utf8')
+    await writeFile(fileB, b1, 'utf8')
+
+    const entries = [
+      tool({ id: 't-eol-a', content: [diffA] }),
+      tool({ id: 't-eol-b', content: [diffB] }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(fileA, 'utf8')).toBe(a0)
+    expect(await readFile(fileB, 'utf8')).toBe(b0)
+  })
+
+  it('reports content_mismatch and writes zero bytes when disk content diverged after a structured edit', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'diverged.ts')
+    const v0 = buildLargeSource(300)
+    const v1 = v0
+      .replace(
+        'export const entry_0030 = 30 // payload-30',
+        'export const entry_0030 = 300 // edited',
+      )
+      .replace(
+        'export const entry_0260 = 260 // payload-260',
+        'export const entry_0260 = 2600 // edited',
+      )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.hunks?.length).toBe(2)
+
+    // 外部又改写了第二个 hunk 中的行。
+    const externallyEdited = v1.replace(
+      'export const entry_0260 = 2600 // edited',
+      'export const entry_0260 = 9999 // user-override',
+    )
+    await writeFile(file, externallyEdited, 'utf8')
+
+    const entries = [tool({ id: 't-mismatch', content: [compacted] })]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([{ path: 'diverged.ts', reason: 'content_mismatch' }])
+    expect(preview.affectedFiles[0]).toMatchObject({
+      status: 'conflict',
+      reason: 'content_mismatch',
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('conflict')
+    expect(await readFile(file, 'utf8')).toBe(externallyEdited)
+  })
+
+  it('reports ambiguous_match and refuses to guess when a duplicate block appears on disk', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'ambiguous.ts')
+    const v0 = buildLargeSource(300)
+    const v1 = v0.replace(
+      'export const entry_0150 = 150 // payload-150',
+      'export const entry_0150 = 1500 // changed',
+    )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.oldStart).toBeDefined()
+    expect(compacted.newText.length).toBeGreaterThan(0)
+
+    // 外部在文件末尾额外复制了一份与该 hunk 完全相同的代码块，造成两处匹配歧义。
+    const duplicatedOnDisk = `${v1}${compacted.newText}`
+    await writeFile(file, duplicatedOnDisk, 'utf8')
+
+    const entries = [tool({ id: 't-ambiguous', content: [compacted] })]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual([{ path: 'ambiguous.ts', reason: 'ambiguous_match' }])
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('conflict')
+    expect(await readFile(file, 'utf8')).toBe(duplicatedOnDisk)
+  })
+
+  it('deletes a file that was created and then edited via a structured multi-hunk diff in the same turn', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'created-then-edited.ts')
+    const v0 = buildLargeSource(300)
+    const v1 = v0
+      .replace(
+        'export const entry_0010 = 10 // payload-10',
+        'export const entry_0010 = 100 // edited',
+      )
+      .replace(
+        'export const entry_0280 = 280 // payload-280',
+        'export const entry_0280 = 2800 // edited',
+      )
+    const compacted = compactEdit(file, v0, v1)
+    expect(compacted.hunks?.length).toBe(2)
+
+    await writeFile(file, v1, 'utf8')
+    const entries = [
+      tool({ id: 't-create', content: [{ type: 'diff', path: file, oldText: null, newText: v0 }] }),
+      tool({ id: 't-edit', content: [compacted] }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'created-then-edited.ts',
+      action: 'delete',
+      status: 'ready',
+      afterText: null,
+    })
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied).toEqual({
+      status: 'applied',
+      revertedFiles: [],
+      deletedFiles: ['created-then-edited.ts'],
+      restoredFiles: [],
+    })
+    expect(await exists(file)).toBe(false)
+  })
+
+  it('losslessly undoes large edits produced by agy inWholeFile and Codex/OpenCode/Pi diffHunks', async () => {
+    const root = await makeWorkspace()
+    const fileAgy = path.join(root, 'agy-large.ts')
+    const fileCodex = path.join(root, 'codex-hunks.ts')
+
+    const originalAgy = `${Array.from(
+      { length: 650 },
+      (_, i) => `export const agy_${i + 1} = ${i + 1};`,
+    ).join('\n')}\n`
+    const target = 'export const agy_420 = 420;'
+    const replacement = 'export const agy_420 = 42000;'
+    const editedAgy = originalAgy.replace(target, replacement)
+
+    const agyUpdate = await inWholeFile(
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'agy-edit',
+        kind: 'edit',
+        status: 'pending',
+        title: 'Edit agy-large.ts',
+        name: 'edit_file',
+        rawInput: { Path: fileAgy, Target: target, Replacement: replacement },
+        content: [{ type: 'diff', path: fileAgy, oldText: target, newText: replacement }],
+      } as acp.ToolCallUpdate,
+      async () => originalAgy,
+    )
+    const agyDiff = toolContent(agyUpdate.content![0]!) as DiffContent
+    expect(agyDiff.oldStart).toBeGreaterThan(410)
+    expect(agyDiff.oldText!.length + agyDiff.newText.length).toBeLessThan(1024)
+
+    const originalCodex = 'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n'
+    const editedCodex = 'line 1\nline TWO\nline 3\nline 4\nline 5\nline SIX\n'
+    const parsedHunks = diffHunks(
+      '@@ -1,3 +1,3 @@\n line 1\n-line 2\n+line TWO\n line 3\n@@ -5,2 +5,2 @@\n line 5\n-line 6\n+line SIX\n',
+    )!
+    expect(parsedHunks.map((h) => h.oldStart)).toEqual([1, 5])
+    const codexDiffs: DiffContent[] = parsedHunks.map((h) => ({
+      type: 'diff',
+      path: fileCodex,
+      ...h,
+    }))
+
+    await writeFile(fileAgy, editedAgy, 'utf8')
+    await writeFile(fileCodex, editedCodex, 'utf8')
+
+    const entries = [
+      tool({ id: 't-agy', content: [agyDiff] }),
+      tool({ id: 't-codex', content: codexDiffs }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(fileAgy, 'utf8')).toBe(originalAgy)
+    expect(await readFile(fileCodex, 'utf8')).toBe(originalCodex)
+  })
+})
+
+describe('turn-undo engine TOCTOU digest revalidation (#6333)', () => {
+  it('aborts replacement and returns stale when the target file mutates after diffFileDigests', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'edited.ts')
+    await writeFile(file, 'after-turn\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-edit',
+        content: [{ type: 'diff', path: file, oldText: 'before-turn\n', newText: 'after-turn\n' }],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'edited.ts') {
+          writeFileSync(file, 'concurrent-newer-edit\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['edited.ts'])
+    expect(result.preview.canApply).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe('concurrent-newer-edit\n')
+  })
+
+  it('aborts deletion and returns stale when a created file mutates after diffFileDigests', async () => {
+    const root = await makeWorkspace()
+    const created = path.join(root, 'created.ts')
+    await writeFile(created, 'created-in-turn\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-create',
+        content: [{ type: 'diff', path: created, oldText: null, newText: 'created-in-turn\n' }],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'created.ts') {
+          writeFileSync(created, 'created-in-turn\nuser-appended\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['created.ts'])
+    expect(result.preview.canApply).toBe(false)
+    expect(await readFile(created, 'utf8')).toBe('created-in-turn\nuser-appended\n')
+  })
+
+  it('aborts restore and returns stale when a file appears at the deleted path mid-undo', async () => {
+    const root = await makeWorkspace()
+    const deleted = path.join(root, 'deleted.ts')
+
+    const entries = [
+      tool({
+        id: 't-delete',
+        toolKind: 'delete',
+        content: [
+          { type: 'diff', path: deleted, oldText: 'original-before-delete\n', newText: '' },
+        ],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'deleted.ts') {
+          writeFileSync(deleted, 'newly-created-concurrently\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['deleted.ts'])
+    expect(await readFile(deleted, 'utf8')).toBe('newly-created-concurrently\n')
+  })
+
+  it('rolls back earlier applied writes when a later file mutates mid-undo, preserving newer concurrent edits', async () => {
+    const root = await makeWorkspace()
+    const first = path.join(root, 'first.ts')
+    const secondCreated = path.join(root, 'second.ts')
+    const third = path.join(root, 'third.ts')
+    await writeFile(first, 'first-after\n', 'utf8')
+    await writeFile(secondCreated, 'second-created\n', 'utf8')
+    await writeFile(third, 'third-after\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-multi',
+        content: [
+          { type: 'diff', path: first, oldText: 'first-before\n', newText: 'first-after\n' },
+          { type: 'diff', path: secondCreated, oldText: null, newText: 'second-created\n' },
+          { type: 'diff', path: third, oldText: 'third-before\n', newText: 'third-after\n' },
+        ],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'third.ts') {
+          writeFileSync(third, 'third-concurrent-edit\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['third.ts'])
+    // Earlier applied files are rolled back cleanly; third.ts retains its concurrent edit.
+    expect(await readFile(first, 'utf8')).toBe('first-after\n')
+    expect(await readFile(secondCreated, 'utf8')).toBe('second-created\n')
+    expect(await readFile(third, 'utf8')).toBe('third-concurrent-edit\n')
+  })
+
+  it('does not clobber unexpected external edits written to an already-reverted file during rollback', async () => {
+    const root = await makeWorkspace()
+    const first = path.join(root, 'first.ts')
+    const second = path.join(root, 'second.ts')
+    await writeFile(first, 'first-after\n', 'utf8')
+    await writeFile(second, 'second-after\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-conflict-rollback',
+        content: [
+          { type: 'diff', path: first, oldText: 'first-before\n', newText: 'first-after\n' },
+          { type: 'diff', path: second, oldText: 'second-before\n', newText: 'second-after\n' },
+        ],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'second.ts') {
+          // Simulate an external writer mutating both the already-reverted file and the next target.
+          writeFileSync(first, 'first-external-newer\n', 'utf8')
+          writeFileSync(second, 'second-external-newer\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['first.ts', 'second.ts'])
+    expect(await readFile(first, 'utf8')).toBe('first-external-newer\n')
+    expect(await readFile(second, 'utf8')).toBe('second-external-newer\n')
+  })
+})

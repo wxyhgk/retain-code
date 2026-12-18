@@ -141,12 +141,12 @@ import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@share
 import type { UpdateResumeFile, UpdateResumeSession } from '@shared/update-resume'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { pathKey } from '../../common/node/paths'
-import { hasModelOption } from './agent-options'
+import { hasModelOption } from './agent-config/agent-options'
 import type { ArtifactWrite } from './artifacts/entries'
 import type { ChatTurnOrigin } from './bots/channel-chats'
 import type { BotDeliveryReport } from './bots/delivery'
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
-import type { HistoryPage, RenderedTurn } from './carried-context'
+import type { HistoryPage, RenderedTurn } from './turns/carried-context'
 import type { SideQuestionOverrides } from './connection'
 import type {
   DecisionCreateRequest,
@@ -154,7 +154,7 @@ import type {
   DecisionUpdateRequest,
   DecisionUpdateResult,
 } from './decision/tools'
-import { isDiskFullError } from './disk-full'
+import { isDiskFullError } from './system/disk-full'
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
 import type {
   GenUiCreateRequest,
@@ -167,8 +167,8 @@ import type { InboxSessionMeta } from './inbox/auto-report'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { MarketAnswer, MarketAsk } from './marketplace/publish-tools'
-import type { MarkerSuggestStatus } from './next-message-marker'
-import type { ReportDraft } from './report-tool'
+import type { MarkerSuggestStatus } from './turns/next-message-marker'
+import type { ReportDraft } from './turns/report-tool'
 import type { RoutineSessionStart } from './routines/hooks'
 import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type {
@@ -198,7 +198,7 @@ import type {
   SshExecAskDraft,
   SshRolloutAnswer,
 } from './ssh/tools'
-import type { ModeRank, StartedScope } from './started-mode'
+import type { ModeRank, StartedScope } from './turns/started-mode'
 import type { JsonFile, SessionRecord, WorktreeRecord } from './storage'
 import type { ImageMode, StoredBlob } from './threads/model'
 import type {

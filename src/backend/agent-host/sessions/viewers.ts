@@ -11,7 +11,7 @@ import {
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { Patch } from '@shared/thread'
 import { t } from '../i18n'
-import { planModeOn } from '../next-message'
+import { planModeOn } from '../turns/next-message'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { TurnSender } from './live'

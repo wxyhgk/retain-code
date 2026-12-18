@@ -9,10 +9,13 @@ import {
   type SessionStatus,
   type ThreadState,
 } from '@shared/thread'
-import { isAgyExplicitAuthRejection, isAgyTransientNetworkError } from '../antigravity-token'
+import {
+  isAgyExplicitAuthRejection,
+  isAgyTransientNetworkError,
+} from '../antigravity/antigravity-token'
 import { AgentRequestError } from '../connection'
 import { HostError } from '../errors'
-import { formatExitReason, type AgentExitDetail } from '../exit-reason'
+import { formatExitReason, type AgentExitDetail } from '../turns/exit-reason'
 import { t } from '../i18n'
 import { modelOf } from '../session-updates'
 

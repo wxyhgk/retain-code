@@ -21,14 +21,14 @@ import {
   type StartedScope,
   unrankedCeiling,
   unrankedModeAllowed,
-} from '../started-mode'
+} from '../turns/started-mode'
 import {
   offered,
   type OfferedModel,
   pickedValues,
   type StartPick,
   unrankedModesOf,
-} from '../started-options'
+} from '../turns/started-options'
 import type { SessionToolsDeps } from './deps'
 import { invalid, SessionToolError } from './errors'
 import { toolAgentStatus } from './rules'

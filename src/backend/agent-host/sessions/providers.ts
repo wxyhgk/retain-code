@@ -19,7 +19,7 @@ import {
   type PendingSessionProvider,
   type SessionProviderView,
 } from '@shared/thread'
-import { isValueOf } from '../agent-options'
+import { isValueOf } from '../agent-config/agent-options'
 import type { AgentRuntime } from '../agents'
 import { parseCodexResumeProviderError } from '../codex/connection'
 import type { AgentConnection, SessionOptions, SessionSetup } from '../connection'

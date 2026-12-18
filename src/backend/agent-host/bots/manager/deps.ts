@@ -38,7 +38,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
-import type { RenderedTurn } from '../../carried-context'
+import type { RenderedTurn } from '../../turns/carried-context'
 import type { ToolDelivery } from '../../session-tools'
 import type { BotWorkPermissionSnapshot } from '../../sessions'
 import type { LogFn } from '../../storage'

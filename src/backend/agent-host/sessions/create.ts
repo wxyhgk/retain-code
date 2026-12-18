@@ -33,16 +33,16 @@ import {
 import { randomUUID } from 'node:crypto'
 import { pathKey, samePath } from '../../../common/node/paths'
 import { agyModelOptionOf, hasEmptyAgyModelTable, isAgyModelOptionId } from '../acp/agy-model'
-import { isValueOf, resolveStartOption } from '../agent-options'
+import { isValueOf, resolveStartOption } from '../agent-config/agent-options'
 import type { AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
 import type { CommandNeeds } from '../commands/format'
-import { lostValues, lostValuesMessage, lostValuesNotice } from '../config-notice'
+import { lostValues, lostValuesMessage, lostValuesNotice } from '../agent-config/config-notice'
 import type { SessionOptions } from '../connection'
 import { HostError, invalidParams, notFound } from '../errors'
 import { currentLocale, t } from '../i18n'
 import type { RoutineSessionStart } from '../routines/hooks'
-import { fallbackTitle } from '../session-titles'
+import { fallbackTitle } from '../small-model/session-titles'
 import {
   FULL_ACCESS_RANK,
   isRanked,
@@ -50,7 +50,7 @@ import {
   unrankedCeiling,
   unrankedModeAllowed,
   type ModeRank,
-} from '../started-mode'
+} from '../turns/started-mode'
 import type { SessionRecord, WorktreeRecord } from '../storage'
 import type { StepSendDelivery, StepSendOptions, TaskStepStart } from '../workflow/engine'
 import type { WorktreeManager } from '../worktrees/manager'

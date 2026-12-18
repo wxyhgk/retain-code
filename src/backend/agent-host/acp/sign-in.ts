@@ -2,7 +2,7 @@
 // (3.0.1) and a URL elicitation tied to the `authenticate` request, as Factory Droid's
 // `device-pairing` sends (0.251.0).
 
-import { isWebUrl } from '../elicitation'
+import { isWebUrl } from '../turns/elicitation'
 
 /** The method id, and the client capability in `_meta` that makes an agent offer it. */
 export const DELEGATED_SIGN_IN = 'browser-auth-delegated'

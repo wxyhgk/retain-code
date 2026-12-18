@@ -10,7 +10,12 @@ import {
   type CodebuddyShellOverride,
 } from '@shared/agents'
 import { t } from '../i18n'
-import { isObject, readSettings, withSettingsFileLock, writeSettings } from '../settings-file'
+import {
+  isObject,
+  readSettings,
+  withSettingsFileLock,
+  writeSettings,
+} from '../agent-config/settings-file'
 
 /** Reads the site from the file; a file that names none follows the agent's sign-in. */
 export async function readCodebuddySite(

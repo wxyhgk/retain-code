@@ -39,7 +39,7 @@ import {
 import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
 import { canonicalizePath, samePath } from '../../../../common/node/paths'
-import { startModeIn } from '../../agent-options'
+import { startModeIn } from '../../agent-config/agent-options'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'

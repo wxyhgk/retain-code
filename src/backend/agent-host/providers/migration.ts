@@ -12,7 +12,7 @@ import type { ProviderAuthKind, ProviderEndpoints, ProviderProtocol } from '@sha
 import type { AgentId, HarnessId } from '@shared/thread'
 import { resolveCodexHome } from '../codex/originator'
 import { getEnv, type Env } from '../../../common/node/find-command'
-import { isObject, readSettings } from '../settings-file'
+import { isObject, readSettings } from '../agent-config/settings-file'
 import {
   hostLabelOf,
   matchPresetByEndpoint,

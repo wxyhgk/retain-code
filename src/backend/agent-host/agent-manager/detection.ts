@@ -13,7 +13,7 @@ import {
 } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { type Env, getEnv, isExecutableFile } from '../../../common/node/find-command'
-import { readCliVersion } from '../agent-details'
+import { readCliVersion } from '../agent-config/agent-details'
 import {
   type GlobalInstall,
   globalInstallOf,
@@ -21,10 +21,10 @@ import {
   type InstallPlan,
   installPlans,
   shellShimTarget,
-} from '../binary-install'
+} from '../install/binary-install'
 import { binaryProgramOf, detectAgent, type Detection } from '../catalog'
 import { t } from '../i18n'
-import { type CliVersion, CliVersions, shimTarget as cmdShimTarget } from '../installed-cli'
+import { type CliVersion, CliVersions, shimTarget as cmdShimTarget } from '../install/installed-cli'
 import { registeredByDefault } from './core'
 import type { AgentManagerDeps } from './deps'
 import type { Harness } from './harness'

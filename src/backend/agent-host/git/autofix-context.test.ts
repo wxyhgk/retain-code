@@ -76,9 +76,7 @@ describe('AutoFix GitHub parsing and sanitization', () => {
       'typecheck',
     )
     expect(classifyCheckFailure('Lint', 'eslint failed with 2 errors')).toBe('lint')
-    expect(classifyCheckFailure('Unit Tests', 'FAIL src/common/shared/autofix.test.ts')).toBe(
-      'test',
-    )
+    expect(classifyCheckFailure('Unit Tests', 'FAIL src/shared/autofix.test.ts')).toBe('test')
     expect(classifyCheckFailure('Build', 'vite build failed during rollup bundle')).toBe('build')
     expect(classifyCheckFailure('Misc', 'process exited with code 1')).toBe('unknown')
 

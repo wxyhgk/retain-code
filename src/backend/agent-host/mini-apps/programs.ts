@@ -7,7 +7,7 @@ import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { Platform } from '@shared/platform'
-import { spawnAgent, type SpawnedAgent } from '../agent-process'
+import { spawnAgent, type SpawnedAgent } from '../system/agent-process'
 import { CapabilityError, type CapabilityHandler } from '../artifacts/runtime/dispatcher'
 import { resolveInProject } from '../artifacts/runtime/files-capability'
 import {
@@ -17,7 +17,7 @@ import {
   type Env,
 } from '../../../common/node/find-command'
 import { isInside } from '../../../common/node/paths'
-import type { ProcessControl } from '../process-tree'
+import type { ProcessControl } from '../system/process-tree'
 import { requestedFolder, type AppFolders } from './files'
 
 export const RUN_MS = 60_000

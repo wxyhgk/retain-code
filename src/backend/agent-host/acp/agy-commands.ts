@@ -8,7 +8,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { BackgroundTaskSchedule, BackgroundTaskView } from '@shared/thread'
-import type { ProcessId } from '../process-tree'
+import type { ProcessId } from '../system/process-tree'
 import { extractAgyTaskLogPath } from './agy-task-log'
 import { commandEnding, fromAgy } from './agy-tools'
 

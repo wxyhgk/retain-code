@@ -13,7 +13,12 @@ import {
 } from '@shared/agents'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
-import { isObject, readSettings, withSettingsFileLock, writeSettings } from '../settings-file'
+import {
+  isObject,
+  readSettings,
+  withSettingsFileLock,
+  writeSettings,
+} from '../agent-config/settings-file'
 import { allowsBypassPermissions, availableModes, defaultModeFromSettings } from './config'
 import type { PermissionMode } from './sdk'
 

@@ -32,8 +32,8 @@ import {
   type Migration,
   type SessionRecord,
 } from './storage'
-import { parseAgentOptionsFile } from './agent-options'
-import { Projects } from './projects'
+import { parseAgentOptionsFile } from './agent-config/agent-options'
+import { Projects } from './projects/projects'
 
 it.each(['default', true, false] as const)(
   'preserves boolean configuration inheritance and metadata for %s',

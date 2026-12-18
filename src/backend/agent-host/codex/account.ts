@@ -3,7 +3,7 @@
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { windowParts } from '@shared/plan-limits'
 import { t } from '../i18n'
-import { isObject } from '../settings-file'
+import { isObject } from '../agent-config/settings-file'
 import type {
   GetAccountRateLimitsResponse,
   GetAccountResponse,

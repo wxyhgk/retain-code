@@ -20,7 +20,7 @@ import {
   openCodeUserWatchTargets,
 } from '../opencode/config-fingerprint'
 import { OpenCodeFolders } from '../opencode/folders'
-import { watchSettings } from '../prepared'
+import { watchSettings } from '../lifecycle/prepared'
 import { zcodeProviderConfigFile } from '../zcode/credentials'
 import type { AgentManagerDeps } from './deps'
 import type { Slot } from './slot'

@@ -17,10 +17,10 @@ import {
   SESSION_TITLE_ERROR_KEYS,
   type LightTarget,
   type PinnedLightFallback,
-} from '../light-model'
+} from '../small-model/light-model'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
-import { SUMMARY_RETRY_MS } from '../outline-titles'
+import { SUMMARY_RETRY_MS } from '../small-model/outline-titles'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import {
   expectsNonLatinScript,
@@ -35,7 +35,7 @@ import {
   titleMessageText,
   writeSessionTitle,
   writeStepTitle,
-} from '../session-titles'
+} from '../small-model/session-titles'
 import { firstUserMessage, modelOf, titleWithoutAhead } from '../session-updates'
 import type { SessionRecord } from '../storage'
 import type { SessionCore } from './core'

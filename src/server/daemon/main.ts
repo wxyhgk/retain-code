@@ -26,7 +26,7 @@ import {
 } from '@shared/report'
 import type { ProxySettings } from '@shared/settings'
 import { version } from '../../../package.json'
-import { applyProxy } from '../../backend/agent-host/shell-env'
+import { applyProxy } from '../../backend/agent-host/system/shell-env'
 import {
   ACCOUNT_URL,
   ACCOUNT_URL_ENV,

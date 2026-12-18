@@ -30,10 +30,10 @@ import {
   type AgentInit,
   type ConnectionHooks,
 } from '../connection'
-import { Diagnostics } from '../diagnostics'
+import { Diagnostics } from '../agent-config/diagnostics'
 import type { ProcessDriver } from '../driver'
-import { parseRegistry } from '../registry'
-import { EnvironmentService } from '../shell-env'
+import { parseRegistry } from '../install/registry'
+import { EnvironmentService } from '../system/shell-env'
 import { tempFolder } from '../testing/temp'
 
 const BASE_CAPS: AgentInit['capabilities'] = {

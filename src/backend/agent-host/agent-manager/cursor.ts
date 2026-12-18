@@ -3,7 +3,7 @@
 import os from 'node:os'
 import type { ConfigOption } from '@shared/thread'
 import { cursorModelsConfigOption, parseCursorModelList } from '../acp/cursor-config'
-import { type ProgramRun, runProgram } from '../adapter-install'
+import { type ProgramRun, runProgram } from '../install/adapter-install'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { VendorUsage } from '../vendor-usage/common'

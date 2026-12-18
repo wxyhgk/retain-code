@@ -3,7 +3,7 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { SessionUsage, StopReason } from '@shared/thread'
-import type { OfferedModel } from '../started-options'
+import type { OfferedModel } from '../turns/started-options'
 import { LAST_REPLY_BYTES } from './definitions'
 import type { ToolChoices, ToolMode, ToolSession } from './deps'
 import type { SessionToolError } from './errors'

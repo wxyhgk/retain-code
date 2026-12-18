@@ -1,7 +1,7 @@
-import { parseJsonVersion } from '../agent-updates'
+import { parseJsonVersion } from '../install/agent-updates'
 import type { AgentDefinition } from '../catalog'
 import { CONFIG_VARIABLES } from '@shared/settings'
-import { CODEX_CLI } from '../installed-cli'
+import { CODEX_CLI } from '../install/installed-cli'
 import { normalizeVersion } from '../../../common/node/versions'
 
 const CODEX_VERSION_URLS = [

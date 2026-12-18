@@ -5,11 +5,11 @@
 import { createHash } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { BUILTIN_SKILL_GROUP, type KettuBuiltinGroup } from '@shared/kettu-builtin'
-import { PLAN_TOOL } from '../plan-tool'
-import { REPORT_TOOL } from '../report-tool'
+import { PLAN_TOOL } from '../turns/plan-tool'
+import { REPORT_TOOL } from '../turns/report-tool'
 import { SERVICE_NAME } from '../service-name'
 import { LIST_SKILLS } from '../marketplace/skill-tools'
-import { GATEWAY_TOOL, type ToolListing } from '../tool-gateway'
+import { GATEWAY_TOOL, type ToolListing } from '../turns/tool-gateway'
 import {
   GUIDE_TOPICS,
   parts,

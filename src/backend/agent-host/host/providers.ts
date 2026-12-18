@@ -16,7 +16,7 @@ import {
   ProtocolBridgeSupervisor,
   type ProtocolBridgeAnswer,
 } from '../bridge'
-import { providerTerminalBackupsFile, SealedConfigBackups } from '../config-backup'
+import { providerTerminalBackupsFile, SealedConfigBackups } from '../agent-config/config-backup'
 import { ProviderLibrary, type ProviderLibraryService } from '../providers'
 import { AgentProviderManager } from '../providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from '../providers/migration'

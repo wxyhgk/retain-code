@@ -13,7 +13,7 @@ import {
   type QuestionAnswer,
   type UserContent,
 } from '@shared/thread'
-import { FORM_FIELDS, FORM_KEY_CHARS } from '../elicitation'
+import { FORM_FIELDS, FORM_KEY_CHARS } from '../turns/elicitation'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import { isAbsolutePath } from '../../../common/node/paths'

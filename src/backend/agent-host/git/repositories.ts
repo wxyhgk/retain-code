@@ -2,7 +2,7 @@
 // one config read each, a few at a time, kept for a few seconds. None of them is watched.
 
 import type { ProjectRepositorySource, RepositorySummary } from '@shared/git'
-import { mapLimit } from '../map-limit'
+import { mapLimit } from '../system/map-limit'
 import { GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import {
   parseConfigEntries,

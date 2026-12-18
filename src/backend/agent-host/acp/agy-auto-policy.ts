@@ -14,8 +14,13 @@ import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import type { PermissionOption } from '@shared/thread'
-import { realpathWithMissingTailSync } from '../canonical-path'
-import { inspectSedScript, parseSedArgs, SAFE_PYTHON_MODULES, type Shell } from '../command-safety'
+import { realpathWithMissingTailSync } from '../system/canonical-path'
+import {
+  inspectSedScript,
+  parseSedArgs,
+  SAFE_PYTHON_MODULES,
+  type Shell,
+} from '../turns/command-safety'
 import { t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
 import {

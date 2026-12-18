@@ -1,4 +1,4 @@
-import { parseJsonVersion } from '../agent-updates'
+import { parseJsonVersion } from '../install/agent-updates'
 import type { AgentDefinition } from '../catalog'
 
 export const OMP: AgentDefinition = {

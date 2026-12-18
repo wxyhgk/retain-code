@@ -29,7 +29,7 @@ import {
   buildPortableProjectIdentities,
   readGitOriginRepoId,
   type PortableProjectIdentity,
-} from './portable-project-key'
+} from './projects/portable-project-key'
 import type { PluginsService } from './plugins/service'
 import type { ProviderLibrary } from './providers/library'
 import type { RoutinesManager } from './routines/manager'

@@ -32,8 +32,8 @@ import type {
   CachedAgentUsageSnapshot,
   RunningConfig,
 } from './agent-manager/deps'
-import type { ExitInfo } from './agent-process'
-import type { ApiKeyInput } from './api-key'
+import type { ExitInfo } from './system/agent-process'
+import type { ApiKeyInput } from './agent-config/api-key'
 import type { ListedModel } from './claude/user-settings'
 import type { CodexRequest } from './codex/rpc'
 import type { OpenCodeSessions } from './model-requests/opencode'
@@ -43,7 +43,7 @@ import type {
   HarnessManifestFile,
   RegistryListingFile,
 } from './storage'
-import type { ToolListing } from './tool-gateway'
+import type { ToolListing } from './turns/tool-gateway'
 import type { AgentCore } from './agent-manager/core'
 import { createAgentParts, type AgentParts } from './agent-manager/parts'
 

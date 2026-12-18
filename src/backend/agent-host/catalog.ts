@@ -14,7 +14,7 @@ import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/thread'
-import { listInstalled, type InstalledAdapter } from './adapter-install'
+import { listInstalled, type InstalledAdapter } from './install/adapter-install'
 import { AMP } from './agents/amp'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { AUGGIE } from './agents/auggie'
@@ -64,12 +64,12 @@ import { SIGIT } from './agents/sigit'
 import { STAKPAK } from './agents/stakpak'
 import { VTCODE } from './agents/vtcode'
 import { ZCODE } from './agents/zcode'
-import { listArchiveInstalls, programPath, type InstalledArchive } from './archive-install'
-import type { BinaryInstalls } from './binary-install'
-import type { AdapterLookup } from './codex-binary'
-import { isDesktopAppBinary } from './desktop-app-binary'
+import { listArchiveInstalls, programPath, type InstalledArchive } from './install/archive-install'
+import type { BinaryInstalls } from './install/binary-install'
+import type { AdapterLookup } from './install/codex-binary'
+import { isDesktopAppBinary } from './install/desktop-app-binary'
 import { findCommand, findCommands, needsShell, type Env } from '../../common/node/find-command'
-import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
+import { inNpmRange, usable, type HarnessRule } from './install/harness-manifest'
 import { t, type HostKey } from './i18n'
 import {
   CLI_FILES,
@@ -80,11 +80,11 @@ import {
   type CliFiles,
   type CliProbe,
   type FoundCli,
-} from './installed-cli'
-import { orderInstalls, type VersionChoice } from './harness-versions'
+} from './install/installed-cli'
+import { orderInstalls, type VersionChoice } from './install/harness-versions'
 import { formatCommand, quotePowerShell } from '../../common/node/quote'
-import { satisfiesNode, type ConfigFolder, type NodeProbe } from './shell-env'
-import { readUvxVersion } from './uvx-install'
+import { satisfiesNode, type ConfigFolder, type NodeProbe } from './system/shell-env'
+import { readUvxVersion } from './install/uvx-install'
 import { compareVersions } from '../../common/node/versions'
 
 /** The router's flag that starts each session's process in the session's folder. */

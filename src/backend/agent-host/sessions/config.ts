@@ -13,7 +13,7 @@ import {
   supportsOmpPlanMode,
   withOmpMode,
 } from '../acp/omp-access'
-import { isValueOf, resolveModelChoiceValue } from '../agent-options'
+import { isValueOf, resolveModelChoiceValue } from '../agent-config/agent-options'
 import { agentError } from '../agents'
 import { peerSpeedOptionId } from '../codex/config'
 import { parseCodexResumeProviderError } from '../codex/connection'

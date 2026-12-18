@@ -4,7 +4,7 @@
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
 import os from 'node:os'
-import { SessionDispatcher } from '../session-dispatcher'
+import { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HostParts } from './parts'

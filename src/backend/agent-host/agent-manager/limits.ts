@@ -3,12 +3,12 @@
 import { mkdir } from 'node:fs/promises'
 import type { LimitsErrorAction, PlanLimit } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import { antigravityLimitsErrorAction } from '../antigravity-usage'
+import { antigravityLimitsErrorAction } from '../antigravity/antigravity-usage'
 import { pruneStaleCodexSpendLimits } from '../codex/account'
 import { AgentRequestError } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { hasContextReport, limitsReport, type LimitsReport, runReport } from '../reports'
+import { hasContextReport, limitsReport, type LimitsReport, runReport } from '../turns/reports'
 import {
   allowedLimit,
   coverWithExtraUsage,

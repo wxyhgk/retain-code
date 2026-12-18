@@ -12,7 +12,7 @@ import {
 import type { HarnessId } from '@shared/thread'
 import type { ModelProvider } from '@shared/providers'
 import { compactWindows, contextWindow } from '../claude/compact-window'
-import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import { configBackupsLedgerFile, SealedConfigBackups } from '../agent-config/config-backup'
 import {
   buildOfficialClaudeIsolationEnv,
   buildOpenCodeProviderEntry,

@@ -18,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { findCommand, isExecutableFile, type Env } from '../../../common/node/find-command'
 import type { AgentManager } from '../agents'
-import { backupKey } from '../config-backup'
+import { backupKey } from '../agent-config/config-backup'
 import { HostError } from '../errors'
 import {
   EXTENSION_WAIT_MS,

@@ -4,7 +4,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
-import { uniqueAtomicTempPath } from '../settings-file'
+import { uniqueAtomicTempPath } from '../agent-config/settings-file'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import {
   PROVIDER_ID_RE,
@@ -44,7 +44,7 @@ import {
   type ProviderUpdatePatch,
 } from '@shared/providers'
 import { HostError } from '../errors'
-import type { Fetch } from '../proxy-fetch'
+import type { Fetch } from '../system/proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import type { ProviderLibraryService } from './index'
 import {

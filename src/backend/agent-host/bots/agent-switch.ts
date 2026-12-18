@@ -8,7 +8,7 @@ import { harnessOf, type AgentId } from '@shared/agents'
 import type { Bot, BotChanges } from '@shared/bots'
 import { modelHasNoLevels } from '@shared/effort'
 import { isConfigValue } from '@shared/thread'
-import { resolveModelChoiceValue } from '../agent-options'
+import { resolveModelChoiceValue } from '../agent-config/agent-options'
 
 function isBotEffortCompatibleOnTarget(
   targetOptions: AgentOptions | null,

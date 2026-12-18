@@ -1,5 +1,5 @@
 import type { AgentDefinition } from '../catalog'
-import { qwenFolderHold } from '../folder-holds'
+import { qwenFolderHold } from '../projects/folder-holds'
 
 export const QWEN: AgentDefinition = {
   id: 'qwen',

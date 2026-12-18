@@ -7,7 +7,7 @@ import {
   runHiddenLightTask,
   type LightTask,
   type RunHiddenLightTaskResult,
-} from '../light-model'
+} from '../small-model/light-model'
 import type { SessionRecord } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { SessionManagerDeps } from './deps'

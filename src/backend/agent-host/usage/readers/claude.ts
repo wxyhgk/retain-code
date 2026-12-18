@@ -8,7 +8,7 @@ import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
-import { configLocations } from '../../agent-details'
+import { configLocations } from '../../agent-config/agent-details'
 import { getEnv } from '../../../../common/node/find-command'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {

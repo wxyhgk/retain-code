@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { HiddenRuntime } from '../reports'
+import type { HiddenRuntime } from '../turns/reports'
 import { parsePlannedWorkflow, planWorkflowPrompt, writePlannedWorkflow } from './planner'
 
 function fakeRuntime(replies: string[]): { runtime: HiddenRuntime; prompts: string[] } {

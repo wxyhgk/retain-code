@@ -28,18 +28,23 @@ import {
 import { randomUUID } from 'node:crypto'
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import { allowOnceOption, liveQuickOptions, permissionDiffCounts, requestText } from '../attention'
-import { hasSettledAnswersPayload } from '../carried-context'
-import { riskyRequest } from '../command-safety'
+import {
+  allowOnceOption,
+  liveQuickOptions,
+  permissionDiffCounts,
+  requestText,
+} from '../turns/attention'
+import { hasSettledAnswersPayload } from '../turns/carried-context'
+import { riskyRequest } from '../turns/command-safety'
 import type { PermissionAnswer, PermissionRequest } from '../connection'
-import { answeredFields, checkedValues } from '../elicitation'
+import { answeredFields, checkedValues } from '../turns/elicitation'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
-import { planRevision, reachesApprovedPlan, type PlanRevision } from '../plan-revision'
+import { planRevision, reachesApprovedPlan, type PlanRevision } from '../turns/plan-revision'
 import { denialAnswer, requestFacts } from '../plugin-runtime/hooks'
-import { questionsResult } from '../question-answers'
+import { questionsResult } from '../turns/question-answers'
 import { resolvedScopeAnswer, withinResolvedScope } from '../routines/scope'
-import { isRanked, modeRank } from '../started-mode'
+import { isRanked, modeRank } from '../turns/started-mode'
 import type { PendingSessionRequest } from '../workflow/engine'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot, SessionManagerDeps } from './deps'
 import type { Live, PendingRequest } from './live'

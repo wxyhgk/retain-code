@@ -10,11 +10,11 @@ import {
   type SessionProviderView,
   type UserContent,
 } from '@shared/thread'
-import { isValueOf } from '../agent-options'
+import { isValueOf } from '../agent-config/agent-options'
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
 import { ProtocolConversionError } from '../bridge'
-import { carriedContext, type CarriedContext } from '../carried-context'
+import { carriedContext, type CarriedContext } from '../turns/carried-context'
 import type { AgentConnection, PromptBlock } from '../connection'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'

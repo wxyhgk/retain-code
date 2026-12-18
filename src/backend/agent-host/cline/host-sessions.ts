@@ -6,7 +6,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { SERVICE_NAME } from '../service-name'
-import { GATEWAY_TOOL } from '../tool-gateway'
+import { GATEWAY_TOOL } from '../turns/tool-gateway'
 import {
   ERROR,
   METHOD,

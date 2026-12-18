@@ -13,11 +13,11 @@ import {
   type PromptResult,
   type SessionTarget,
 } from '../connection'
-import { Diagnostics } from '../diagnostics'
+import { Diagnostics } from '../agent-config/diagnostics'
 import { setLocale } from '../i18n'
 import type { PluginHooks } from '../plugin-runtime/hooks'
-import type { Projects } from '../projects'
-import type { ScratchFolders } from '../scratch'
+import type { Projects } from '../projects/projects'
+import type { ScratchFolders } from '../projects/scratch'
 import {
   SessionManager,
   type SessionEvents,

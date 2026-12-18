@@ -13,7 +13,7 @@ import type { Env } from '../../../common/node/find-command'
 import { setLocale } from '../i18n'
 import { PluginsService } from '../plugins/service'
 import { emptyPluginsFile } from '../plugins/store'
-import { applyProxy } from '../shell-env'
+import { applyProxy } from '../system/shell-env'
 import { PluginFiles } from './files'
 import {
   FETCH_REQUEST_BYTES,

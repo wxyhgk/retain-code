@@ -21,10 +21,10 @@ import {
 } from '@shared/thread'
 import { pathKey, samePath } from '../../../common/node/paths'
 import { agentEntryBefore } from '../artifacts/entries'
-import { latestTurnReply } from '../carried-context'
+import { latestTurnReply } from '../turns/carried-context'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
-import { sanitizedTitle } from '../session-titles'
+import { sanitizedTitle } from '../small-model/session-titles'
 import type { ToolChoices, ToolMode, ToolSession } from '../session-tools'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { SshSessionMode } from '../ssh/policy'
@@ -35,7 +35,7 @@ import {
   starterRank,
   type ModeRank,
   type StartedScope,
-} from '../started-mode'
+} from '../turns/started-mode'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'

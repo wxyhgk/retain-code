@@ -19,13 +19,13 @@ import {
   inspectGeminiSavedAuth,
   isGeminiOAuthPromptStderr,
 } from '../acp/gemini-auth'
-import type { AgentRun, ExitInfo } from '../agent-process'
+import type { AgentRun, ExitInfo } from '../system/agent-process'
 import {
   AGY_ISOLATION_MIN_VERSION,
   sanitizeAgyIsolatedEnv,
   stripAgyFileTokenEnv,
   supportsAgyIsolation,
-} from '../antigravity-token'
+} from '../antigravity/antigravity-token'
 import { EXTENSIONS_FOLDER, type LaunchSpec } from '../catalog'
 import { fingerprintClaudeUserConfig } from '../claude/config-fingerprint'
 import { fingerprintCodexCatalog, withCodexOriginator } from '../codex/originator'
@@ -33,9 +33,9 @@ import { type AgentConnection, type AgentInit, AgentRequestError } from '../conn
 import type { AgentDriver } from '../driver'
 import { driverOf, preferredProtocol, protocolFor } from '../drivers'
 import { HostError } from '../errors'
-import { HostedRun } from '../hosted-run'
+import { HostedRun } from '../lifecycle/hosted-run'
 import { t } from '../i18n'
-import { installsOnStart } from '../install-offer'
+import { installsOnStart } from '../install/install-offer'
 import { fingerprintOpenCodeUserConfig } from '../opencode/config-fingerprint'
 import { applyZCodeEnvCompat, ZCODE_HTTP_PROXY_VAR, ZCODE_NO_PROXY_VAR } from '../zcode/credentials'
 import { agentError } from './agent-error'

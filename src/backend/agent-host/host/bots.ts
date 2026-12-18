@@ -23,7 +23,7 @@ import {
   type SystemProxyResolver,
 } from '../../../common/node/proxy-resolve'
 import { pinnedConnect } from '../../../common/node/relay-net'
-import { toArrayBuffer } from '../attachments'
+import { toArrayBuffer } from '../files/attachments'
 import { BotManager } from '../bots/manager'
 import { BotTools } from '../bots/tools'
 import { WebhookConnector, webhookHostId } from '../bots/webhooks'

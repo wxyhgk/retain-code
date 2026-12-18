@@ -40,8 +40,8 @@ import { isAgyProcessLostError } from '../acp/agy-access'
 import { isAgyPoisonedModelError } from '../acp/agy-model'
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import { blockBytes } from '../attachments'
-import { changedFiles, extractExitCode, replySummary } from '../attention'
+import { blockBytes } from '../files/attachments'
+import { changedFiles, extractExitCode, replySummary } from '../turns/attention'
 import {
   AgentRequestError,
   type AgentConnection,
@@ -49,13 +49,17 @@ import {
   type PromptBlock,
   type PromptResult,
 } from '../connection'
-import { isCompactCommand, isContextOverflowError, isContextWindowFull } from '../context-overflow'
+import {
+  isCompactCommand,
+  isContextOverflowError,
+  isContextWindowFull,
+} from '../turns/context-overflow'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { agySuggestMode } from '../next-message'
-import { isOutOfCredit } from '../out-of-credit'
+import { agySuggestMode } from '../turns/next-message'
+import { isOutOfCredit } from '../turns/out-of-credit'
 import { attachmentText, type PluginAttachment } from '../plugin-runtime/hooks'
-import { fallbackTitle } from '../session-titles'
+import { fallbackTitle } from '../small-model/session-titles'
 import { addTokenTotals, newTurnScope, type MapperEffect } from '../session-updates'
 import { normalizeModel, priceFor } from '../usage/model'
 import { buildTurnUsage, recordRows } from '../usage/record'

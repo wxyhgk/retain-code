@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
-import type { SignedManifest } from '../harness-manifest'
+import type { SignedManifest } from '../install/harness-manifest'
 
 /** A throwaway manifest key: its public half as the app keeps one, and a signer with it. */
 export function manifestSigner(): { key: string; sign(document: unknown): SignedManifest } {

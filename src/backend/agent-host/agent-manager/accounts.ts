@@ -6,8 +6,8 @@ import path from 'node:path'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { type Env, getEnv } from '../../../common/node/find-command'
-import { runProgram } from '../adapter-install'
-import { configLocations } from '../agent-details'
+import { runProgram } from '../install/adapter-install'
+import { configLocations } from '../agent-config/agent-details'
 import {
   configuredClaudeAccount,
   hasClaudeAuthToken,
@@ -20,8 +20,8 @@ import { configuredCodexAccount } from '../codex/account'
 import { readCodexConfig, resolveCodexHome } from '../codex/originator'
 import type { ConnectionHooks } from '../connection'
 import { protocolFor } from '../drivers'
-import { claudeJsonPath, readClaudeProfile } from '../plan-tier'
-import { readSettings } from '../settings-file'
+import { claudeJsonPath, readClaudeProfile } from '../agent-config/plan-tier'
+import { readSettings } from '../agent-config/settings-file'
 import { antigravityLimitsRead } from '../vendor-usage/antigravity'
 import {
   accountIdentityChanged,

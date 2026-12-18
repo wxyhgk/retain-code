@@ -7,7 +7,7 @@ import { type AgentId, AUTO_AGENT_HARNESSES, type HarnessId, harnessOf } from '@
 import { carriesAgents } from '../catalog'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
-import { type Fetch, proxyFetch } from '../proxy-fetch'
+import { type Fetch, proxyFetch } from '../system/proxy-fetch'
 import {
   AGENT_TIMINGS,
   type AgentManagerDeps,

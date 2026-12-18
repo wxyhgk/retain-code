@@ -19,10 +19,10 @@ import {
   type SessionOptions,
   type SessionTarget,
 } from '../connection'
-import { Diagnostics } from '../diagnostics'
+import { Diagnostics } from '../agent-config/diagnostics'
 import { setLocale } from '../i18n'
-import type { Projects } from '../projects'
-import { ScratchFolders } from '../scratch'
+import type { Projects } from '../projects/projects'
+import { ScratchFolders } from '../projects/scratch'
 import { SessionManager, type SessionEvents, type SessionManagerDeps } from '../sessions'
 import { JsonFile, parseSessionsFile, returnedFile, type SessionsFile } from '../storage'
 import type { StoredThread } from '../threads/model'

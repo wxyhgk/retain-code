@@ -13,9 +13,9 @@ import type { Platform } from '@shared/platform'
 import type { AutoArchiveSettings } from '@shared/session-auto-archive'
 import type { StartedSessionLimits } from '@shared/started-sessions'
 import type { AgentId, FromSession, SessionStatus } from '@shared/thread'
-import type { HistoryPage } from '../carried-context'
-import type { SessionDispatcher } from '../session-dispatcher'
-import type { ModeRank, StartedScope } from '../started-mode'
+import type { HistoryPage } from '../turns/carried-context'
+import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
+import type { ModeRank, StartedScope } from '../turns/started-mode'
 
 /** A session's permission mode as the tools show it. */
 export interface ToolMode {

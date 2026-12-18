@@ -10,15 +10,15 @@ import {
 } from '@shared/browser'
 import { isControlOutcome, isControlStep, type ControlOutcome } from '@shared/control'
 import { isExternalStarter } from '@shared/external-mcp'
-import { MAIN_BROWSER_SOURCE, SessionBrowserTabs } from '../browser-tabs'
-import { BrowserTurns } from '../browser-turns'
+import { MAIN_BROWSER_SOURCE, SessionBrowserTabs } from '../browser/browser-tabs'
+import { BrowserTurns } from '../browser/browser-turns'
 import {
   answerOf,
   BROWSER_GONE,
   browserTarget,
   DeviceBrowserCalls,
   type BrowserTarget,
-} from '../device-browser'
+} from '../browser/device-browser'
 import { HostError } from '../errors'
 import type { RequestContext } from '../rpc'
 import { fromDevice } from './common'

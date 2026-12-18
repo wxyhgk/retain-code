@@ -8,7 +8,7 @@ import { START_MODE_CHARS, harnessOf, isAgentId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import { pluginStarter } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
-import { cutStart, trimTurnAssistant, type HistoryPage } from '../carried-context'
+import { cutStart, trimTurnAssistant, type HistoryPage } from '../turns/carried-context'
 import { samePath } from '../../../common/node/paths'
 import {
   LIST_DEFAULT,
@@ -20,7 +20,7 @@ import {
   type ToolDelivery,
   type ToolSession,
 } from '../session-tools'
-import { isRanked, startableModes, STARTED_MAX } from '../started-mode'
+import { isRanked, startableModes, STARTED_MAX } from '../turns/started-mode'
 import type { PluginApiCall } from './call'
 
 const READ_DEFAULT = 5

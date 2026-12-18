@@ -4,7 +4,7 @@ import os from 'node:os'
 import type { PlanLimit, ResetsError, ResetSpendCode } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { compareVersions, versionAtLeast } from '../../../common/node/versions'
-import { runProgram } from '../adapter-install'
+import { runProgram } from '../install/adapter-install'
 import {
   chatGptPlanLabel,
   mergeCodexWhamSupplement,
@@ -13,7 +13,7 @@ import {
 } from '../codex/account'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { limitsReport } from '../reports'
+import { limitsReport } from '../turns/reports'
 import { mergeReadLimits } from '../session-updates'
 import { readAuggieAccount } from '../vendor-usage/auggie'
 import {

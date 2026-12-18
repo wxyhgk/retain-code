@@ -17,7 +17,7 @@ import {
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
-import type { ProgramOptions, ProgramRun } from '../adapter-install'
+import type { ProgramOptions, ProgramRun } from '../install/adapter-install'
 import {
   AgentRequestError,
   RewindPointMissingError,
@@ -28,7 +28,7 @@ import {
   type SideTurnSteerHandle,
 } from '../connection'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
-import { TextRing } from '../ring'
+import { TextRing } from '../system/ring'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import {
   FAKE_MODELS,
@@ -37,7 +37,7 @@ import {
   threadResponse,
   turn,
 } from '../testing/fake-app-server'
-import { SIDE_INSTRUCTIONS } from '../side-chat'
+import { SIDE_INSTRUCTIONS } from '../lifecycle/side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
 import type { Model } from './protocol'
 import {

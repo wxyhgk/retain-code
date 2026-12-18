@@ -10,7 +10,7 @@ import type { AgentId } from '@shared/thread'
 import { getEnv } from '../../../common/node/find-command'
 import { pathKey } from '../../../common/node/paths'
 import { versionAtLeast } from '../../../common/node/versions'
-import { AntigravityLoginManager } from '../antigravity-login'
+import { AntigravityLoginManager } from '../antigravity/antigravity-login'
 import {
   AGY_ISOLATION_MIN_VERSION,
   antigravityTokenFile,
@@ -21,16 +21,16 @@ import {
   readAgyTokenSummary,
   readDefaultAgyObservedIdentity,
   supportsAgyIsolation,
-} from '../antigravity-token'
+} from '../antigravity/antigravity-token'
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
   readAntigravityUsage,
-} from '../antigravity-usage'
+} from '../antigravity/antigravity-usage'
 import { AgentRequestError } from '../connection'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
-import { withHome } from '../shell-env'
+import { withHome } from '../system/shell-env'
 import {
   ANTIGRAVITY_ACP_USAGE_VERSION,
   ANTIGRAVITY_USAGE_VERSION,

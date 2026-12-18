@@ -11,7 +11,7 @@ import {
   runProgram,
   type ProgramOptions,
   type ProgramRun,
-} from '../adapter-install'
+} from '../install/adapter-install'
 import type { PluginListResponse } from '../codex/protocol'
 import type { CodexRequest } from '../codex/rpc'
 import type { Env } from '../../../common/node/find-command'

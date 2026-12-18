@@ -2,7 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AgentDefinition } from '../catalog'
 import { getEnv } from '../../../common/node/find-command'
-import type { AdapterCli } from '../installed-cli'
+import type { AdapterCli } from '../install/installed-cli'
 
 // Pi runs as found, a `.cmd` shim on Windows included: npm installs it as a script, which Kettu
 // starts through the shell as it does any other. Its official managed installer links `~/.local/bin/pi`

@@ -38,7 +38,7 @@ import {
   parseReplayedText,
   replayedAttachment,
   upgradeContext,
-} from '../replayed-content'
+} from '../turns/replayed-content'
 import {
   addEntry,
   closeThoughts,

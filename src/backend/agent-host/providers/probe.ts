@@ -21,8 +21,8 @@ import {
   type ProviderTestResult,
 } from '@shared/providers'
 import { createRedactor } from '@shared/log/redact'
-import type { Fetch } from '../proxy-fetch'
-import { readLimited } from '../registry'
+import type { Fetch } from '../system/proxy-fetch'
+import { readLimited } from '../install/registry'
 
 const PROBE_TIMEOUT_MS = 15_000
 const LOCAL_MODELS_REFRESH_TIMEOUT_MS = 5_000

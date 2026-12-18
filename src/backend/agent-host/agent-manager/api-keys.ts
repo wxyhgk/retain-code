@@ -5,7 +5,12 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AgentId } from '@shared/thread'
 import { type Env, getEnv } from '../../../common/node/find-command'
-import { type ApiKeyInput, checkApiKey, clearCodebuddyKey, writeCodebuddyKey } from '../api-key'
+import {
+  type ApiKeyInput,
+  checkApiKey,
+  clearCodebuddyKey,
+  writeCodebuddyKey,
+} from '../agent-config/api-key'
 import { EXTENSIONS_FOLDER } from '../catalog'
 import type { AgentConnection, AgentInit } from '../connection'
 import { clearApiKey as clearDshKey, writeApiKey as writeDshKey } from '../dsh/credentials'

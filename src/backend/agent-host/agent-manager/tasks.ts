@@ -3,7 +3,7 @@
 import type { AgentTask } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { HostError } from '../errors'
-import { QUIT_REASON } from '../process-tree'
+import { QUIT_REASON } from '../system/process-tree'
 import type { AgentManagerDeps } from './deps'
 import type { Harness } from './harness'
 import type { AgentCore } from './core'

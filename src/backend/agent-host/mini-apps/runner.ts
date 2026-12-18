@@ -13,7 +13,7 @@ import path from 'node:path'
 import type { NodeRuntime } from '@shared/host-control'
 import type { AppDev, AppRunState } from '@shared/mini-apps'
 import type { Platform } from '@shared/platform'
-import type { AgentTrees } from '../agent-trees'
+import type { AgentTrees } from '../system/agent-trees'
 import {
   deleteEnv,
   findCommand,
@@ -28,7 +28,7 @@ import {
   type ProcessControl,
   type ProcessId,
   type Terminated,
-} from '../process-tree'
+} from '../system/process-tree'
 import { quoteCmd } from '../../../common/node/quote'
 import type { LogFn } from '../storage'
 

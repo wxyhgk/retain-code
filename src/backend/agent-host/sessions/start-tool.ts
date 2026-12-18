@@ -35,7 +35,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { samePath } from '../../../common/node/paths'
-import { startModeIn } from '../agent-options'
+import { startModeIn } from '../agent-config/agent-options'
 import { agentEntryBefore, startedPatch } from '../artifacts/entries'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
@@ -53,7 +53,7 @@ import {
   startedMode,
   type ModeRank,
   type RankedHarness,
-} from '../started-mode'
+} from '../turns/started-mode'
 import type { SessionRecord, WorktreeRecord } from '../storage'
 import { workflowOptionsFromConfig } from '../workflow/host-agents'
 import type { SessionManagerDeps } from './deps'

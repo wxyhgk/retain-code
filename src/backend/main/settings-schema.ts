@@ -173,7 +173,7 @@ import {
   validateScratchRootOnDisk,
   validateScratchRootPath,
   type ScratchRootIssue,
-} from '../agent-host/scratch'
+} from '../agent-host/projects/scratch'
 import {
   AUTO_AGENT_HARNESSES,
   HARNESS_IDS,

@@ -2,7 +2,7 @@
 // and whether the computer runs on battery.
 
 import type { AgentProcess } from '@shared/host-control'
-import { buildHostActivitySnapshot } from '../live-activity'
+import { buildHostActivitySnapshot } from '../turns/live-activity'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HostParts } from './parts'

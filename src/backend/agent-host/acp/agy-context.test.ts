@@ -3,9 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ProgramRun } from '../adapter-install'
+import type { ProgramRun } from '../install/adapter-install'
 import type { McpServer } from '../connection'
-import { TextRing } from '../ring'
+import { TextRing } from '../system/ring'
 import {
   AgyContextEstimator,
   estimateAgySkills,

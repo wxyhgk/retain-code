@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { RELAY_LINKS_ENV, RELAY_MODE_ENV } from '@shared/remote/own-relay'
-import { applyProxy } from '../../backend/agent-host/shell-env'
+import { applyProxy } from '../../backend/agent-host/system/shell-env'
 import { HELP, parseCommand } from './args'
 import { ownRelayBypassUrls } from './proxy'
 import { buildProxyReport, formatProxyReport } from './proxy-cli'

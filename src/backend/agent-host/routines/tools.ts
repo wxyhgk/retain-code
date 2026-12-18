@@ -47,7 +47,7 @@ import type {
   RoutineChangeOutcome,
 } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
-import { pickedValues, type StartPick } from '../started-options'
+import { pickedValues, type StartPick } from '../turns/started-options'
 import { modelOption } from '../workflow/host-agents'
 import { routineName } from './manager'
 

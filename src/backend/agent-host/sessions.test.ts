@@ -19,10 +19,10 @@ import {
   type TurnUsage,
 } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
-import { agentOptionsFile, AgentOptionsStore } from './agent-options'
+import { agentOptionsFile, AgentOptionsStore } from './agent-config/agent-options'
 import type { AgentManager, AgentRuntime, AgentSessionHooks } from './agents'
-import { writeAgyTokenFile } from './antigravity-token'
-import { Attachments } from './attachments'
+import { writeAgyTokenFile } from './antigravity/antigravity-token'
+import { Attachments } from './files/attachments'
 import { CLAUDE_CODE, DEEPSEEK } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
 import type { SdkMessage } from './claude/sdk'
@@ -38,7 +38,7 @@ import {
   type SessionOptions,
   type SessionTarget,
 } from './connection'
-import { Diagnostics } from './diagnostics'
+import { Diagnostics } from './agent-config/diagnostics'
 import { createExec } from './git/exec'
 import { createGitService } from './git/service'
 import { agentInboxFile, AgentInboxStore } from './inbox/store'
@@ -46,14 +46,14 @@ import type { HostedContext } from './driver'
 import { OpenCodeFolders } from './opencode/folders'
 import type { RunningServer } from './opencode/server'
 import { FakeServer } from './opencode/testing'
-import type { LastRequest, OutsideReader } from './outside-sessions'
+import type { LastRequest, OutsideReader } from './lifecycle/outside-sessions'
 import { pathKey } from '../../common/node/paths'
-import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
-import { ProjectHooksAnswers } from './project-hooks'
-import { ProjectMcpAnswers } from './project-mcp'
-import { folderServers, folderSettings } from './project-settings'
-import { Projects } from './projects'
-import { ScratchFolders } from './scratch'
+import { preparedFile, PreparedRecords, type PreparedFile } from './lifecycle/prepared'
+import { ProjectHooksAnswers } from './projects/project-hooks'
+import { ProjectMcpAnswers } from './projects/project-mcp'
+import { folderServers, folderSettings } from './projects/project-settings'
+import { Projects } from './projects/projects'
+import { ScratchFolders } from './projects/scratch'
 import { HostError } from './errors'
 import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
@@ -73,7 +73,7 @@ import {
 } from './sessions/limits'
 import { entryHolds } from './sessions/prompts'
 import { opensWithCommand } from './sessions/turns'
-import { fallbackTitle } from './session-titles'
+import { fallbackTitle } from './small-model/session-titles'
 import {
   projectHooksFile,
   projectMcpFile,
@@ -91,7 +91,7 @@ import {
 } from './testing/fake-app-server'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
-import { formatHistoryTurn, historyPage } from './carried-context'
+import { formatHistoryTurn, historyPage } from './turns/carried-context'
 import {
   EMPTY_SESSION,
   type PositionedEntry,
@@ -28823,7 +28823,7 @@ describe('session.beforeSend slash command handling', () => {
 
     // Unlisted slash prompts carrying a real task body or attachment also allow session.beforeSend.
     expect(
-      opensWithCommand([{ type: 'text', text: '/team-workflow audit src/backend/agent-host' }], []),
+      opensWithCommand([{ type: 'text', text: '/team-workflow audit src/agent-host' }], []),
     ).toBe(false)
     expect(opensWithCommand([{ type: 'text', text: '/team-workflow\nCheck all tests' }], [])).toBe(
       false,
@@ -29028,11 +29028,11 @@ describe('session.beforeSend slash command handling', () => {
     expect(bareSkill[1]?.text).toContain('Pick a concise session title.')
 
     // 3. Unlisted slash invocation carrying a real task prompt fires session.beforeSend.
-    const unlistedWithTask = await sendAndWait('/custom-workflow analyze src/backend/agent-host')
+    const unlistedWithTask = await sendAndWait('/custom-workflow analyze src/agent-host')
     expect(unlistedWithTask).toHaveLength(2)
     expect(unlistedWithTask[0]).toEqual({
       type: 'text',
-      text: '/custom-workflow analyze src/backend/agent-host',
+      text: '/custom-workflow analyze src/agent-host',
     })
     expect(unlistedWithTask[1]?.text).toContain('Pick a concise session title.')
 
@@ -29057,7 +29057,7 @@ describe('session.beforeSend slash command handling', () => {
     expect(seenBeforeSend).toEqual([
       '/dsh-team inspect project layout and stack',
       '/dsh-team',
-      '/custom-workflow analyze src/backend/agent-host',
+      '/custom-workflow analyze src/agent-host',
     ])
 
     const snap = await sessions.open(created.id)

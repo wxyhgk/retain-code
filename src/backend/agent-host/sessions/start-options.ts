@@ -22,7 +22,12 @@ import { piPermissionModesEnabled } from '@shared/settings'
 import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
 import { samePath } from '../../../common/node/paths'
 import { isValidAgyModelId } from '../acp/agy-model'
-import { isValueOf, resolveStartOption, startModeIn, startOrder } from '../agent-options'
+import {
+  isValueOf,
+  resolveStartOption,
+  startModeIn,
+  startOrder,
+} from '../agent-config/agent-options'
 import { agentError } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
 import { allowsBypassPermissions as allowsClaudeBypass } from '../claude/config'
@@ -50,7 +55,7 @@ import {
   unrankedModeAllowed,
   type ModeRank,
   type StartedScope,
-} from '../started-mode'
+} from '../turns/started-mode'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live, StartedModeHold } from './live'

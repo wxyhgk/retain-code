@@ -4,8 +4,8 @@
 
 import path from 'node:path'
 import type { SessionOptions } from '../connection'
-import { mapLimit } from '../map-limit'
-import { hashPromptPrefixPayload, PromptPrefixStore } from '../prompt-prefix-store'
+import { mapLimit } from '../system/map-limit'
+import { hashPromptPrefixPayload, PromptPrefixStore } from '../turns/prompt-prefix-store'
 import type { PromptPrefixPayload, PromptPrefixSnapshot, SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { SessionCore } from './core'

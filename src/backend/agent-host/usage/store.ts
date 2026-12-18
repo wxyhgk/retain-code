@@ -3,7 +3,7 @@
 import type { Worker } from 'node:worker_threads'
 import type { AgentId, TurnUsage } from '@shared/thread'
 import type { ClockRequest, ScanProgress, TokenParts } from '@shared/usage'
-import { isDiskFullText } from '../disk-full'
+import { isDiskFullText } from '../system/disk-full'
 import { t } from '../i18n'
 import { notifyStorageWrite, type LogFn } from '../storage'
 import type { DbSummary, DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'

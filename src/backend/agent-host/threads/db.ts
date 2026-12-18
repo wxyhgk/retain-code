@@ -57,7 +57,7 @@ import type {
 import type { RuntimeCall } from '../artifacts/runtime/calls'
 import type { RoutineCall, RoutineCalls, RoutineRunStats } from '../routines/calls'
 import { indexedMessage, type IndexedMessage } from '../search/messages'
-import { isDiskFullError } from '../disk-full'
+import { isDiskFullError } from '../system/disk-full'
 import { transaction } from '../sqlite'
 import { taskRecordOf, type TaskCall, type TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCalls } from '../autofix/calls'

@@ -3,9 +3,9 @@
 
 import type { AgentProcess } from '@shared/host-control'
 import type { AgentId } from '@shared/thread'
-import type { AgentRun, ExitInfo, SpawnedAgent } from '../agent-process'
-import { HostedRun, type HostedRunHooks } from '../hosted-run'
-import { QUIT_REASON, type ToolOptions } from '../process-tree'
+import type { AgentRun, ExitInfo, SpawnedAgent } from '../system/agent-process'
+import { HostedRun, type HostedRunHooks } from '../lifecycle/hosted-run'
+import { QUIT_REASON, type ToolOptions } from '../system/process-tree'
 import type { AgentManagerDeps } from './deps'
 import { describeExit } from './launch'
 import type { Slot } from './slot'

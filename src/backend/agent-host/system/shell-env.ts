@@ -1,0 +1,864 @@
+// The environment agents run in: the login shell's, resolved once the way VS Code does it,
+// because apps started from the Dock or a desktop launcher get a minimal PATH.
+
+import { execFile, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import os from 'node:os'
+import path from 'node:path'
+import type { EnvironmentInfo } from '@shared/agent-host'
+import type { NodeRuntime } from '@shared/host-control'
+import { withLongPaths } from '@shared/git'
+import type { Platform } from '@shared/platform'
+import {
+  resolveEffectiveAgentProxy,
+  type AgentProxySettings,
+  type ProxySettings,
+} from '@shared/settings'
+import type { AgentId } from '@shared/thread'
+import {
+  deleteEnv,
+  findCommand,
+  getEnv,
+  isExecutableFile,
+  pathEntries,
+  type Env,
+} from '../../../common/node/find-command'
+import { t, translate, type HostMessage } from '../i18n'
+import { runTool } from './process-tree'
+import {
+  withPosixToolchainPaths,
+  type NpmGlobalPrefixReader,
+  type PosixToolchainFs,
+} from './posix-toolchain-path'
+import { quotePosix } from '../../../common/node/quote'
+import { withWindowsGitBashEnv, type WindowsGitBashFs } from './windows-git-bash'
+import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
+
+export const SHELL_ENV_TIMEOUT_MS = 10_000
+/** The first wait before a read that fell back is tried again; each one after it doubles it. */
+const RETRY_MS = 5_000
+const MAX_RETRY_MS = 5 * 60_000
+const MAX_PROBE_OUTPUT = 8 * 1024 * 1024
+
+function isUsableShell(shell: string | null | undefined): shell is string {
+  return (
+    typeof shell === 'string' &&
+    path.posix.isAbsolute(shell) &&
+    !/(?:^|\/)(?:nologin|false)$/.test(shell)
+  )
+}
+
+function loginUserShell(platform: Platform): string | null {
+  if (platform === 'win32' || platform !== process.platform) return null
+  try {
+    const shell = os.userInfo().shell
+    return isUsableShell(shell) ? shell : null
+  } catch {
+    return null
+  }
+}
+
+export function defaultShell(
+  platform: Platform,
+  env: Env,
+  userShell: string | null = loginUserShell(platform),
+): string {
+  const shell = env.SHELL
+  if (shell && path.posix.isAbsolute(shell)) return shell
+  if (isUsableShell(userShell)) return userShell
+  return platform === 'darwin' ? '/bin/zsh' : '/bin/sh'
+}
+
+/**
+ * Arguments that make `shell` print the environment between two markers through `node`, the
+ * program that runs as Node.js. csh and tcsh accept `-l` only as their sole flag, so they run
+ * interactive without it (`-ic`), as in VS Code; pwsh and nu need their own syntax.
+ */
+export function shellProbeArgs(shell: string, node: string, mark: string): string[] {
+  const name = path.posix.basename(shell).replace(/\.exe$/i, '')
+  const exe = quotePosix(node)
+  if (/^(?:pwsh|powershell)(?:-preview)?$/.test(name)) {
+    const ps = `'${node.replace(/'/g, "''")}'`
+    return [
+      '-Login',
+      '-Command',
+      `& ${ps} -p '''${mark}'' + JSON.stringify(process.env) + ''${mark}'''`,
+    ]
+  }
+  const command = `${name === 'nu' ? '^' : ''}${exe} -p '"${mark}" + JSON.stringify(process.env) + "${mark}"'`
+  if (name === 'tcsh' || name === 'csh') return ['-ic', command]
+  return ['-i', '-l', '-c', command]
+}
+
+/** The environment printed between the markers, or null when the output has none. */
+export function parseProbeOutput(stdout: string, mark: string): Env | null {
+  const start = stdout.indexOf(mark)
+  if (start < 0) return null
+  const end = stdout.indexOf(mark, start + mark.length)
+  if (end < 0) return null
+  try {
+    const parsed: unknown = JSON.parse(stdout.slice(start + mark.length, end))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    const env: Env = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'string') env[key] = value
+    }
+    return env
+  } catch {
+    return null
+  }
+}
+
+/** Removes Electron's variables, which would make an agent's Node.js behave like Electron. */
+export function withoutElectronVars(env: Env, platform: Platform): Env {
+  const out: Env = {}
+  for (const [key, value] of Object.entries(env)) {
+    const upper = platform === 'win32' ? key.toUpperCase() : key
+    if (upper.startsWith('ELECTRON_') || value === undefined) continue
+    out[key] = value
+  }
+  return out
+}
+
+const PROXY_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'] as const
+const ALL_PROXY_UPPER = new Set<string>(PROXY_NAMES)
+const PROXY_TARGET_NAMES = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'])
+const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1', '::1'] as const
+const LOOPBACK_LOWER = new Set<string>(LOOPBACK_NO_PROXY)
+
+/** Removes all proxy environment variables (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY) in any case. */
+export function stripProxyEnv(env: Env): Env {
+  const out: Env = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (ALL_PROXY_UPPER.has(key.toUpperCase())) continue
+    out[key] = value
+  }
+  return out
+}
+
+export interface ApplyProxyOptions {
+  /** Legacy primary self-hosted relay URL whose hostname/IP should automatically bypass the proxy. */
+  ownRelayUrl?: string | null
+  /** All active self-hosted relay URLs whose hostnames/IPs should automatically bypass the proxy. */
+  ownRelayUrls?: readonly string[]
+  /** Additional hostnames or IPs to merge into NO_PROXY when a proxy is active. */
+  extraNoProxy?: readonly string[]
+}
+
+/**
+ * Extracts a bare, lowercased hostname or IP suitable for `NO_PROXY` from a URL (stripping
+ * IPv6 brackets and trailing dots), or returns `null` when the input is empty or invalid.
+ */
+export function extractNoProxyHost(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  const parsed = URL.parse(trimmed)
+  if (!parsed || !parsed.hostname) return null
+  const normalized = parsed.hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
+    .toLowerCase()
+  return normalized || null
+}
+
+function extraNoProxyHosts(options?: ApplyProxyOptions): string[] {
+  const hosts: string[] = []
+  const relayHost = extractNoProxyHost(options?.ownRelayUrl)
+  if (relayHost) hosts.push(relayHost)
+  if (options?.ownRelayUrls) {
+    for (const url of options.ownRelayUrls) {
+      const host = extractNoProxyHost(url)
+      if (host && !hosts.includes(host)) hosts.push(host)
+    }
+  }
+  if (options?.extraNoProxy) {
+    for (const entry of options.extraNoProxy) {
+      if (typeof entry === 'string' && entry.trim() !== '') hosts.push(entry)
+    }
+  }
+  return hosts
+}
+
+/**
+ * 合并用户原有绕过列表与本机回环地址（`localhost`、`127.0.0.1`、`::1`）以及额外直连主机：
+ * - 兼容逗号、Windows 分号与换行分隔，并统一规范化为标准逗号分隔；
+ * - 保留用户原有项与 Windows `<local>` 标记，按大小写无关去重；
+ * - 保证本地 MCP、回调等回环流量与自建中继在任意代理环境下始终直连。
+ */
+export function mergeLoopbackNoProxy(
+  noProxy: string | readonly string[],
+  extraHosts: readonly string[] = [],
+): string {
+  const inputs = typeof noProxy === 'string' ? [noProxy] : noProxy
+  const entries: string[] = []
+  const seen = new Set<string>()
+  const add = (value: string): void => {
+    const trimmed = value.trim()
+    if (!trimmed) return
+    const lower = trimmed.toLowerCase()
+    if (seen.has(lower)) return
+    seen.add(lower)
+    entries.push(lower === '<local>' || LOOPBACK_LOWER.has(lower) ? lower : trimmed)
+  }
+  for (const raw of inputs) {
+    for (const item of raw.split(/[,;\r\n]+/)) add(item)
+  }
+  for (const loopback of LOOPBACK_NO_PROXY) add(loopback)
+  for (const extra of extraHosts) {
+    for (const item of extra.split(/[,;\r\n]+/)) add(item)
+  }
+  return entries.join(',')
+}
+
+/** 判断环境变量中是否存在任意非空代理变量（大小写不敏感）。 */
+function hasProxyEnv(env: Env): boolean {
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      PROXY_TARGET_NAMES.has(key.toUpperCase()) &&
+      typeof value === 'string' &&
+      value.trim() !== ''
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** 按稳定顺序收集环境中所有大小写变体的非空 `NO_PROXY` 值。 */
+function collectNoProxyValues(env: Env): string[] {
+  const values: string[] = []
+  const push = (value: string | undefined): void => {
+    if (typeof value === 'string' && value.trim() !== '') values.push(value)
+  }
+  push(env.NO_PROXY)
+  push(env.no_proxy)
+  for (const [key, value] of Object.entries(env)) {
+    if (key === 'NO_PROXY' || key === 'no_proxy') continue
+    if (key.toUpperCase() === 'NO_PROXY') push(value)
+  }
+  return values
+}
+
+/**
+ * 若最终环境中存在任意代理变量（大小写不敏感），强制将本机回环地址合并进 `NO_PROXY`：
+ * - Windows 下清除所有大小写变体后仅写入 `NO_PROXY`，避免大小写不敏感环境键冲突；
+ * - 非 Windows 平台同时写入 `NO_PROXY` 与 `no_proxy`，兼容不同 HTTP 客户端。
+ */
+export function ensureLoopbackNoProxy(
+  env: Env,
+  platform: Platform,
+  extraHosts: readonly string[] = [],
+): Env {
+  if (!hasProxyEnv(env)) return env
+  const merged = mergeLoopbackNoProxy(collectNoProxyValues(env), extraHosts)
+  const out = { ...env }
+  deleteEnv(out, 'NO_PROXY', platform)
+  if (platform !== 'win32') deleteEnv(out, 'no_proxy', platform)
+  out.NO_PROXY = merged
+  if (platform !== 'win32') out.no_proxy = merged
+  return out
+}
+
+function applyCustomProxy(
+  env: Env,
+  rawUrl: string,
+  rawNoProxy: string,
+  platform: Platform,
+  extraHosts: readonly string[] = [],
+): Env {
+  const out = stripProxyEnv(env)
+  const url = rawUrl.trim()
+  const values: [string, string][] = []
+  if (url !== '') {
+    values.push(['HTTP_PROXY', url], ['HTTPS_PROXY', url])
+    if (/^socks/i.test(url)) values.push(['ALL_PROXY', url])
+  }
+  if (rawNoProxy.trim() !== '') values.push(['NO_PROXY', rawNoProxy.trim()])
+  for (const [name, value] of values) {
+    out[name] = value
+    if (platform !== 'win32') out[name.toLowerCase()] = value
+  }
+  return ensureLoopbackNoProxy(out, platform, extraHosts)
+}
+
+/**
+ * 应用 Kettu 代理设置并确保代理生效时本机回环地址与自建中继始终绕过代理：
+ * - `off` 模式清除所有代理环境变量以强制直连；
+ * - 自定义代理覆盖大小写代理变量（Windows 仅写大写键防止冲突）；
+ * - 继承环境代理时同样为任意大小写代理变量强制补全回环及自建中继 `NO_PROXY`。
+ */
+export function applyProxy(
+  env: Env,
+  proxy: ProxySettings,
+  platform: Platform,
+  options?: ApplyProxyOptions,
+): Env {
+  if (proxy.mode === 'off') return stripProxyEnv(env)
+  const extra = extraNoProxyHosts(options)
+  if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform, extra)
+  return applyCustomProxy(env, proxy.url, proxy.noProxy, platform, extra)
+}
+
+/**
+ * Applies the effective proxy policy for a single agent instance:
+ * - `follow` (or absent): delegates to global proxy handling;
+ * - `direct`: strips every proxy variable (upper/lower/mixed case) so the agent connects directly;
+ * - `custom`: replaces every proxy variable with the agent's custom URL and loopback-safe NO_PROXY.
+ */
+export function applyAgentProxy(
+  env: Env,
+  globalProxy: ProxySettings,
+  agentProxy: AgentProxySettings | undefined,
+  platform: Platform,
+  options?: ApplyProxyOptions,
+): Env {
+  const effective = resolveEffectiveAgentProxy(globalProxy, agentProxy)
+  if (effective.kind === 'direct') return stripProxyEnv(env)
+  const extra = extraNoProxyHosts(options)
+  if (effective.kind === 'custom') {
+    return applyCustomProxy(env, effective.url, effective.noProxy, platform, extra)
+  }
+  return ensureLoopbackNoProxy(env, platform, extra)
+}
+
+/** An agent's own configuration folder, which wins over the same variable from the shell. */
+export function applyConfigFolder(
+  env: Env,
+  folder: ConfigFolder | undefined,
+  platform: Platform,
+): Env {
+  if (!folder) return env
+  const out = { ...env }
+  deleteEnv(out, folder.variable, platform)
+  out[folder.variable] = folder.path
+  return out
+}
+
+/**
+ * `env` with the home folder moved to `home`, as a program reads it: USERPROFILE on Windows, HOME
+ * elsewhere. Only for a command that runs nothing of the user's, whose tools read the home folder.
+ */
+export function withHome(env: Env, home: string, platform: Platform): Env {
+  const name = platform === 'win32' ? 'USERPROFILE' : 'HOME'
+  const out = { ...env }
+  deleteEnv(out, name, platform)
+  out[name] = home
+  return out
+}
+
+/** The variable that moves an agent's configuration folder, and the folder picked for it. */
+export interface ConfigFolder {
+  variable: string
+  path: string
+}
+
+export interface ShellEnvironment {
+  env: Env
+  source: EnvironmentInfo['source']
+  shell: string | null
+  durationMs: number
+  // Kept as a message so Settings shows it in the language chosen later.
+  warning: HostMessage | null
+}
+
+export interface ResolveOptions {
+  platform: Platform
+  nodeRuntime: NodeRuntime
+  baseEnv: Env
+  timeoutMs?: number
+  /**
+   * Read again, as on Reload environment or after an install: on Windows, the user's and the
+   * system's PATH are read from the registry, where an installer leaves its changes.
+   */
+  again?: boolean
+  /** Windows 首次全新安装启动时读取一次注册表 PATH，避免从旧进程安装器拉起时继承过时 PATH。 */
+  readRegistryOnStart?: boolean
+  /** The registry's environment values; read through PowerShell when not given. */
+  readRegistry?(env: Env, timeoutMs: number): Promise<RegistryEnvironment>
+  /** Windows toolchain directory probe filesystem implementation (injectable for tests). */
+  toolchainFs?: WindowsToolchainFs
+  /** POSIX toolchain directory probe filesystem implementation (injectable for tests). */
+  posixToolchainFs?: PosixToolchainFs
+  /** Override for querying `npm prefix -g` on POSIX; pass `null` to skip spawning `npm`. */
+  readNpmGlobalPrefix?: NpmGlobalPrefixReader | null
+  /** Configured Kettu terminal shell path (`terminal.shellPath`), used on Windows for Git Bash. */
+  terminalShellPath?: string | null
+  /** Windows Git Bash probe filesystem implementation (injectable for tests). */
+  gitBashFs?: WindowsGitBashFs
+  /** Called when a configured Windows Git Bash path is invalid or missing. */
+  onGitBashWarning?: (warning: string) => void
+}
+
+/** A value of the user's or the system's environment as the registry keeps it, unexpanded. */
+export interface RegistryValue {
+  name: string
+  value: string
+  /** A `REG_EXPAND_SZ`, whose `%NAME%` references Windows expands. */
+  expand: boolean
+}
+
+export interface RegistryEnvironment {
+  system: RegistryValue[]
+  user: RegistryValue[]
+}
+
+const SYSTEM_KEY = 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'
+
+// Each string value of the two keys, unexpanded, as `<scope> <e|s> <name> <value>` with the name
+// and the value in base64 of UTF-8, so the console's code page cannot change a non-ASCII path.
+const REGISTRY_SCRIPT = [
+  '$utf8 = [Text.Encoding]::UTF8',
+  '$raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames',
+  "$keys = @(@('system', [Microsoft.Win32.Registry]::LocalMachine, '" + SYSTEM_KEY + "'),",
+  "  @('user', [Microsoft.Win32.Registry]::CurrentUser, 'Environment'))",
+  'foreach ($k in $keys) {',
+  '  $key = $k[1].OpenSubKey($k[2])',
+  '  if ($null -eq $key) { continue }',
+  '  foreach ($name in $key.GetValueNames()) {',
+  "    if ($name -eq '') { continue }",
+  '    $kind = [string]$key.GetValueKind($name)',
+  "    if ($kind -ne 'String' -and $kind -ne 'ExpandString') { continue }",
+  "    $value = [string]$key.GetValue($name, '', $raw)",
+  "    $flag = if ($kind -eq 'ExpandString') { 'e' } else { 's' }",
+  '    $n = [Convert]::ToBase64String($utf8.GetBytes($name))',
+  '    $v = [Convert]::ToBase64String($utf8.GetBytes($value))',
+  '    "$($k[0]) $flag $n $v"',
+  '  }',
+  '  $key.Close()',
+  '}',
+].join('\n')
+
+/** What the registry script printed. */
+export function parseRegistryEnvironment(text: string): RegistryEnvironment {
+  const found: RegistryEnvironment = { system: [], user: [] }
+  const decode = (base64: string): string => Buffer.from(base64, 'base64').toString('utf8')
+  for (const line of text.split(/\r?\n/)) {
+    // An empty value leaves its field empty, which trimming the line takes with its space.
+    const match = /^(system|user) ([es]) ([A-Za-z0-9+/=]+)(?: ([A-Za-z0-9+/=]*))?$/.exec(
+      line.trim(),
+    )
+    const [, scope, kind, name = '', value = ''] = match ?? []
+    if (scope !== 'system' && scope !== 'user') continue
+    found[scope].push({ name: decode(name), value: decode(value), expand: kind === 'e' })
+  }
+  return found
+}
+
+/** `%NAME%` references replaced as Windows does: names in any case, an unknown one kept. */
+export function expandWindows(value: string, vars: ReadonlyMap<string, string>): string {
+  return value.replace(/%([^%]+)%/g, (whole, name: string) => vars.get(name.toUpperCase()) ?? whole)
+}
+
+/** 按 Windows 顺序展开注册表中的系统与用户环境变量，拆分出 PATH 片段与其他变量。 */
+function collectRegistryVars(
+  env: Env,
+  registry: RegistryEnvironment,
+): { vars: Map<string, string>; paths: string[] } {
+  const vars = new Map<string, string>()
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined) vars.set(name.toUpperCase(), value)
+  }
+  const paths: string[] = []
+  for (const scope of [registry.system, registry.user]) {
+    // A scope's plain values are set before its expandable ones are expanded, as Windows does.
+    for (const expanding of [false, true]) {
+      for (const { name, value, expand } of scope) {
+        if (expand !== expanding) continue
+        const resolved = expand ? expandWindows(value, vars) : value
+        if (name.toUpperCase() === 'PATH') paths.push(resolved)
+        else vars.set(name.toUpperCase(), resolved)
+      }
+    }
+  }
+  return { vars, paths }
+}
+
+/**
+ * The environment with PATH as a new process would get it now: the system's PATH, then the
+ * user's, each expanded as Windows expands it, then the entries of `env`'s own PATH they lack,
+ * such as those the program that started Kettu added. Unchanged when the registry names no PATH.
+ */
+export function withRegistryPath(env: Env, registry: RegistryEnvironment): Env {
+  const { paths } = collectRegistryVars(env, registry)
+  if (paths.length === 0) return env
+  const fresh = pathEntries({ PATH: paths.join(';') }, 'win32')
+  const key = (entry: string): string => entry.toLowerCase().replace(/[\\/]+$/, '')
+  const known = new Set(fresh.map(key))
+  const kept = pathEntries(env, 'win32').filter((entry) => !known.has(key(entry)))
+  const name = Object.keys(env).find((candidate) => candidate.toUpperCase() === 'PATH') ?? 'Path'
+  const out = { ...env }
+  deleteEnv(out, 'PATH', 'win32')
+  out[name] = [...fresh, ...kept].join(';')
+  return out
+}
+
+/** Reads the environment values of the registry through Windows PowerShell. */
+async function readRegistryEnvironment(env: Env, timeoutMs: number): Promise<RegistryEnvironment> {
+  const root = getEnv(env, 'SystemRoot', 'win32')
+  const powershell = root
+    ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe'
+  const encoded = Buffer.from(REGISTRY_SCRIPT, 'utf16le').toString('base64')
+  const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
+  return parseRegistryEnvironment(await runTool(powershell, args, timeoutMs))
+}
+
+function runProbe(shell: string, options: ResolveOptions, timeoutMs: number): Promise<Env> {
+  const mark = randomBytes(8).toString('hex')
+  const args = shellProbeArgs(shell, options.nodeRuntime.command, mark)
+  return new Promise((resolve, reject) => {
+    const child = spawn(shell, args, {
+      // No controlling terminal, so an interactive profile cannot stop the probe for input.
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...options.baseEnv, ...options.nodeRuntime.env },
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const finish = (error: Error | null, env?: Env): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) reject(error)
+      else resolve(env!)
+    }
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        child.kill('SIGKILL')
+      }
+      finish(new Error(t('environment.shellTimeout', { seconds: timeoutMs / 1000 })))
+    }, timeoutMs)
+    child.stdout.setEncoding('utf8').on('data', (data: string) => {
+      if (stdout.length < MAX_PROBE_OUTPUT) stdout += data
+    })
+    child.stderr.setEncoding('utf8').on('data', (data: string) => {
+      if (stderr.length < 64 * 1024) stderr += data
+    })
+    child.on('error', (error) => finish(error))
+    child.on('close', (code, signal) => {
+      const env = parseProbeOutput(stdout, mark)
+      if (env) return finish(null, env)
+      const reason = signal
+        ? t('environment.signal', { signal })
+        : t('environment.exitCode', { code: String(code) })
+      const detail = stderr.trim().split('\n').slice(-3).join(' ')
+      const shellName = path.posix.basename(shell)
+      finish(
+        new Error(
+          detail
+            ? t('environment.noEnvironmentDetail', { shell: shellName, reason, detail })
+            : t('environment.noEnvironment', { shell: shellName, reason }),
+        ),
+      )
+    })
+  })
+}
+
+/**
+ * The login shell's environment on macOS and Linux, and the inherited one on Windows. On
+ * timeout or failure the inherited environment is used, with a warning for Settings.
+ */
+export async function resolveShellEnvironment(options: ResolveOptions): Promise<ShellEnvironment> {
+  const started = Date.now()
+  const { platform, baseEnv } = options
+  if (platform === 'win32') {
+    const inherited = withoutElectronVars(baseEnv, platform)
+    const result = (env: Env, warning: HostMessage): ShellEnvironment => ({
+      env,
+      source: 'inherited',
+      shell: null,
+      durationMs: Date.now() - started,
+      warning,
+    })
+    const finishWindows = async (env: Env, warning: HostMessage): Promise<ShellEnvironment> => {
+      const { env: withBash, resolution } = await withWindowsGitBashEnv(env, {
+        terminalShellPath: options.terminalShellPath,
+        fs: options.gitBashFs,
+      })
+      if (resolution.warning) options.onGitBashWarning?.(resolution.warning)
+      return result(withBash, warning)
+    }
+    // Reuse inherited env on routine cold starts; refresh registry PATH on reload or fresh install.
+    if (!options.again && !options.readRegistryOnStart) {
+      const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      return await finishWindows(env, { key: 'environment.inherited' })
+    }
+    try {
+      const read = options.readRegistry ?? readRegistryEnvironment
+      const registry = await read(inherited, options.timeoutMs ?? SHELL_ENV_TIMEOUT_MS)
+      const { vars } = collectRegistryVars(inherited, registry)
+      const lookupEnv: Env = Object.fromEntries(vars)
+      const env = await withWindowsToolchainPaths(
+        withRegistryPath(inherited, registry),
+        options.toolchainFs,
+        lookupEnv,
+      )
+      return await finishWindows(env, { key: 'environment.inherited' })
+    } catch (error) {
+      const params = { error: (error as Error).message }
+      const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      return await finishWindows(env, { key: 'environment.registryFailed', params })
+    }
+  }
+  const shell = defaultShell(platform, baseEnv)
+  const posixToolchain = {
+    ...(options.posixToolchainFs ? { fs: options.posixToolchainFs } : {}),
+    ...(options.readNpmGlobalPrefix !== undefined
+      ? { readNpmGlobalPrefix: options.readNpmGlobalPrefix }
+      : {}),
+  }
+  try {
+    const env = await runProbe(shell, options, options.timeoutMs ?? SHELL_ENV_TIMEOUT_MS)
+    return {
+      env: await withPosixToolchainPaths(withoutElectronVars(env, platform), posixToolchain),
+      source: 'login-shell',
+      shell,
+      durationMs: Date.now() - started,
+      warning: null,
+    }
+  } catch (error) {
+    return {
+      env: await withPosixToolchainPaths(withoutElectronVars(baseEnv, platform), posixToolchain),
+      source: 'fallback',
+      shell,
+      durationMs: Date.now() - started,
+      warning: {
+        key: 'environment.fallback',
+        params: { shell, error: (error as Error).message },
+      },
+    }
+  }
+}
+
+export interface NodeProbe {
+  nodeVersion: string | null
+  npmPath: string | null
+  nodePath: string | null
+  /** Why the node found did not say its version, empty when it printed nothing; absent otherwise. */
+  nodeError?: string
+}
+
+/** Finds `node` and `npm` and asks `node --version`, with the agent environment. */
+export async function probeNode(env: Env, platform: Platform): Promise<NodeProbe> {
+  const lookup = { platform, env, isExecutable: (file: string) => isExecutableFile(file, platform) }
+  const [nodePath, npmPath] = await Promise.all([
+    findCommand('node', lookup),
+    findCommand('npm', lookup),
+  ])
+  if (!nodePath) return { nodeVersion: null, npmPath, nodePath }
+  const answer = await new Promise<{ version: string } | { error: string }>((resolve) => {
+    execFile(
+      nodePath,
+      ['--version'],
+      { env: env as NodeJS.ProcessEnv, timeout: 10_000, windowsHide: true },
+      (error, stdout) => {
+        const version = stdout.trim()
+        // An empty error is a node that printed nothing.
+        if (error || !version) resolve({ error: error?.message ?? '' })
+        else resolve({ version })
+      },
+    )
+  })
+  return 'version' in answer
+    ? { nodeVersion: answer.version, npmPath, nodePath }
+    : { nodeVersion: null, npmPath, nodePath, nodeError: answer.error }
+}
+
+/** Whether a `v24.1.0`-style version satisfies a `>=22.19.0`-style requirement, or a bare `22`. */
+export function satisfiesNode(version: string, requirement: string): boolean {
+  const have = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(version.trim())
+  const need = /^(?:>=)?\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(requirement.trim())
+  if (!have || !need) return false
+  for (let part = 1; part <= 3; part++) {
+    const [a, b] = [Number(have[part] ?? 0), Number(need[part] ?? 0)]
+    if (a !== b) return a > b
+  }
+  return true
+}
+
+export interface EnvironmentServiceDeps {
+  platform: Platform
+  nodeRuntime: NodeRuntime
+  baseEnv: Env
+  /** Windows 首次全新安装启动时读取注册表最新 PATH，确保不遗漏刚写入系统/用户环境的 CLI。 */
+  readRegistryOnStart?: boolean
+  /** Configured Kettu terminal shell path (`terminal.shellPath`), forwarded on Windows. */
+  terminalShellPath?: string | null
+  /** Windows Git Bash probe filesystem implementation (injectable for tests). */
+  gitBashFs?: WindowsGitBashFs
+  /** POSIX toolchain directory probe filesystem implementation (injectable for tests). */
+  posixToolchainFs?: PosixToolchainFs
+  /** Override for querying `npm prefix -g` on POSIX; pass `null` to skip spawning `npm`. */
+  readNpmGlobalPrefix?: NpmGlobalPrefixReader | null
+  /** Called when a configured Windows Git Bash path is invalid or missing. */
+  onGitBashWarning?: (warning: string) => void
+  resolve?: (options: ResolveOptions) => Promise<ShellEnvironment>
+  probe?: (env: Env, platform: Platform) => Promise<NodeProbe>
+}
+
+/**
+ * Resolves the environment once, in the background, and caches it for the life of the
+ * host. Agents wait for it; `reload` resolves it again. A read that fell back is tried again in
+ * the background until the login shell answers, since one at a busy start can time out.
+ */
+export class EnvironmentService {
+  private resolved: ShellEnvironment | null = null
+  private node: NodeProbe = { nodeVersion: null, npmPath: null, nodePath: null }
+  private current: Promise<void> | null = null
+  private proxy: ProxySettings = { mode: 'environment' }
+  private ownRelayUrls: string[] = []
+  private terminalShellPath: string | null = null
+  private agentProxies: Partial<Record<AgentId, AgentProxySettings>> = {}
+  private configFolders: Partial<Record<AgentId, ConfigFolder>> = {}
+  private resolvedAt: number | null = null
+  private listeners = new Set<(info: EnvironmentInfo) => void>()
+  private recoveredListeners = new Set<() => void>()
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retries = 0
+
+  constructor(private readonly deps: EnvironmentServiceDeps) {
+    this.terminalShellPath = deps.terminalShellPath ?? null
+  }
+
+  /** Starts resolving if nothing has yet; returns when the environment is known. */
+  ready(): Promise<void> {
+    this.current ??= this.run()
+    return this.current
+  }
+
+  reload(): Promise<void> {
+    this.retries = 0
+    this.current = this.run(true)
+    return this.current
+  }
+
+  private async run(again = false): Promise<void> {
+    const resolve = this.deps.resolve ?? resolveShellEnvironment
+    this.resolved = await resolve({
+      platform: this.deps.platform,
+      nodeRuntime: this.deps.nodeRuntime,
+      baseEnv: this.deps.baseEnv,
+      ...(again ? { again } : {}),
+      ...(!again && this.deps.readRegistryOnStart ? { readRegistryOnStart: true } : {}),
+      ...(this.terminalShellPath !== null ? { terminalShellPath: this.terminalShellPath } : {}),
+      ...(this.deps.gitBashFs ? { gitBashFs: this.deps.gitBashFs } : {}),
+      ...(this.deps.posixToolchainFs ? { posixToolchainFs: this.deps.posixToolchainFs } : {}),
+      ...(this.deps.readNpmGlobalPrefix !== undefined
+        ? { readNpmGlobalPrefix: this.deps.readNpmGlobalPrefix }
+        : {}),
+      ...(this.deps.onGitBashWarning ? { onGitBashWarning: this.deps.onGitBashWarning } : {}),
+    })
+    this.node = await (this.deps.probe ?? probeNode)(this.resolved.env, this.deps.platform)
+    this.resolvedAt = Date.now()
+    const info = this.info()
+    for (const listener of this.listeners) listener(info)
+    this.retryLater()
+  }
+
+  private retryLater(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
+    if (this.resolved?.source !== 'fallback') {
+      this.retries = 0
+      return
+    }
+    const delay = Math.min(RETRY_MS * 2 ** this.retries, MAX_RETRY_MS)
+    this.retries++
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      this.current = this.run().then(() => {
+        if (this.resolved?.source === 'fallback') return
+        for (const listener of this.recoveredListeners) listener()
+      })
+    }, delay)
+    this.retryTimer.unref?.()
+  }
+
+  setProxy(proxy: ProxySettings): void {
+    this.proxy = proxy
+  }
+
+  setOwnRelayUrl(url: string | null): void {
+    this.ownRelayUrls = url ? [url] : []
+  }
+
+  setOwnRelayUrls(urls: readonly string[]): void {
+    this.ownRelayUrls = urls.filter((url) => typeof url === 'string' && url.trim().length > 0)
+  }
+
+  /** Updates the configured terminal shell path and re-normalizes Windows Git Bash env live. */
+  setTerminalShellPath(shellPath: string | null): Promise<void> {
+    if (this.terminalShellPath === shellPath) return Promise.resolve()
+    this.terminalShellPath = shellPath
+    if (this.deps.platform === 'win32' && this.current !== null) {
+      this.current = this.run(false)
+      return this.current
+    }
+    return Promise.resolve()
+  }
+
+  setAgentProxies(proxies: Partial<Record<AgentId, AgentProxySettings>>): void {
+    this.agentProxies = proxies
+  }
+
+  setConfigFolders(folders: Partial<Record<AgentId, ConfigFolder>>): void {
+    this.configFolders = folders
+  }
+
+  /**
+   * The environment for agents and git: resolved, without Electron's variables, with the proxy.
+   * An agent's own adds its per-agent proxy override and configuration folder; git, commands,
+   * harness installs/updates and the terminal use only the global proxy.
+   */
+  agentEnv(agentId?: AgentId): Env {
+    const { platform } = this.deps
+    const base = this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, platform)
+    const proxyOptions =
+      this.ownRelayUrls.length > 0
+        ? { ownRelayUrl: this.ownRelayUrls[0], ownRelayUrls: this.ownRelayUrls }
+        : undefined
+    const applied = agentId
+      ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
+      : applyProxy(base, this.proxy, platform, proxyOptions)
+    // Worktrees sit a level deeper than their projects, which passes MAX_PATH sooner on Windows.
+    const env = withLongPaths(applied, platform)
+    return agentId ? applyConfigFolder(env, this.configFolders[agentId], platform) : env
+  }
+
+  nodeProbe(): NodeProbe {
+    return this.node
+  }
+
+  info(): EnvironmentInfo {
+    const resolved = this.resolved
+    return {
+      source: resolved?.source ?? 'pending',
+      shell: resolved?.shell ?? null,
+      resolvedAt: this.resolvedAt,
+      durationMs: resolved?.durationMs ?? null,
+      warning: resolved?.warning ? translate(resolved.warning) : null,
+      nodeVersion: this.node.nodeVersion,
+      npmPath: this.node.npmPath,
+    }
+  }
+
+  get(name: string, agentId?: AgentId): string | undefined {
+    return getEnv(this.agentEnv(agentId), name, this.deps.platform)
+  }
+
+  onChange(listener: (info: EnvironmentInfo) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /** A background read replaced a fallback with the login shell's environment. */
+  onRecovered(listener: () => void): () => void {
+    this.recoveredListeners.add(listener)
+    return () => this.recoveredListeners.delete(listener)
+  }
+}

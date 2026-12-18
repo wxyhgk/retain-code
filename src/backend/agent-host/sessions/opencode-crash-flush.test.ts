@@ -8,7 +8,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, PatchBatch, ThreadEntry } from '@shared/thread'
 import { queryWords } from '@shared/search-fold'
-import type { ExitInfo } from '../agent-process'
+import type { ExitInfo } from '../system/agent-process'
 import type { AgentManager, AgentSessionHooks } from '../agents'
 import {
   AgentRequestError,
@@ -16,10 +16,10 @@ import {
   type LatestTurnReply,
   type SessionTarget,
 } from '../connection'
-import { Diagnostics } from '../diagnostics'
+import { Diagnostics } from '../agent-config/diagnostics'
 import { setLocale } from '../i18n'
-import type { Projects } from '../projects'
-import type { ScratchFolders } from '../scratch'
+import type { Projects } from '../projects/projects'
+import type { ScratchFolders } from '../projects/scratch'
 import { SessionManager, type SessionEvents, type SessionManagerDeps } from '../sessions'
 import { JsonFile, parseSessionsFile, returnedFile, type SessionsFile } from '../storage'
 import { inThreadWorker } from '../testing/thread-worker'

@@ -20,10 +20,10 @@ import type { Platform } from '@shared/platform'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
-import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
+import type { SealedConfigBackups, SealedConfigBackupSummary } from '../agent-config/config-backup'
 import { AgentRequestError } from '../connection'
 import { getEnv, type Env } from '../../../common/node/find-command'
-import type { ModelPick } from '../outline-titles'
+import type { ModelPick } from '../small-model/outline-titles'
 import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,

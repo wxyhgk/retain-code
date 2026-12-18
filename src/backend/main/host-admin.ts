@@ -113,7 +113,7 @@ import {
   type UpdateInitiator,
   type UpdateStatus,
 } from '@shared/updates'
-import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
+import { isDesktopAppBinary } from '../agent-host/install/desktop-app-binary'
 import { isAbsolutePath } from '../../common/node/paths'
 import type { AgentFolders } from './agent-folders'
 import type { Avatars } from './avatars'

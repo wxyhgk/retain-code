@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConfigOption } from '@shared/thread'
-import { resolveModelChoiceValue, withFreshModels } from '../agent-options'
+import { resolveModelChoiceValue, withFreshModels } from '../agent-config/agent-options'
 import {
   allowsBypassPermissions,
   buildConfig,

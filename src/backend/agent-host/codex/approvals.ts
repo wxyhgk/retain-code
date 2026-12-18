@@ -10,11 +10,11 @@ import type {
   ToolContent,
   ToolEntry,
 } from '@shared/thread'
-import { commandSteps, unsafeArgvPrefix, unsafeCommand } from '../command-safety'
+import { commandSteps, unsafeArgvPrefix, unsafeCommand } from '../turns/command-safety'
 import type { OptionAnswer, PermissionAnswer, PermissionRequest } from '../connection'
-import { formFields, isWebUrl } from '../elicitation'
+import { formFields, isWebUrl } from '../turns/elicitation'
 import { t } from '../i18n'
-import { answerWords } from '../question-answers'
+import { answerWords } from '../turns/question-answers'
 import { findActiveToolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
 import { replyText, type AsyncQuestionItem, type QuestionReply } from './async-questions'
 import { commandFacts, type ThreadMapper } from './mapper'

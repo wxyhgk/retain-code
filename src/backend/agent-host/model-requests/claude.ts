@@ -11,7 +11,7 @@ import {
   type RequestsSystem,
 } from '@shared/model-requests'
 import { harnessOf } from '@shared/thread'
-import { findClaudeTranscript } from '../prompt-cache'
+import { findClaudeTranscript } from '../agent-config/prompt-cache'
 import { projectsFolder } from '../usage/readers/claude'
 import { t } from '../i18n'
 import { eachLine, fileSource, openLog } from '../usage/lines'

@@ -37,7 +37,7 @@ import {
 } from '@shared/updates'
 import type { RunningWork } from '@shared/ipc'
 import { quotePosix } from '../../common/node/quote'
-import { applyProxy } from '../../backend/agent-host/shell-env'
+import { applyProxy } from '../../backend/agent-host/system/shell-env'
 import type { AdminUpdates } from '../../backend/main/host-admin'
 import { createLogger } from '../../common/node/log'
 import type { SettingsSection } from '../../backend/main/settings-schema'

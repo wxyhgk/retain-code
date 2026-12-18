@@ -4,7 +4,7 @@
 // without it.
 
 import type { HostedContext } from '../driver'
-import { FolderConnections } from '../folder-connections'
+import { FolderConnections } from '../projects/folder-connections'
 import { OpenCodeConnection } from './connection'
 import { startServer, type StartServer } from './server'
 

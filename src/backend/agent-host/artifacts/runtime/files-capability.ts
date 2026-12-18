@@ -7,7 +7,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
 import type { Platform } from '@shared/platform'
-import { readBytes } from '../../files'
+import { readBytes } from '../../files/files'
 import { pathKey } from '../../../../common/node/paths'
 import { CapabilityError, type CapabilityHandler } from './dispatcher'
 

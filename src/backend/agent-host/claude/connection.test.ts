@@ -28,8 +28,8 @@ import {
 } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
-import { askSmallModelWithModel } from '../outline-titles'
-import { planMarkdown } from '../plan-revision'
+import { askSmallModelWithModel } from '../small-model/outline-titles'
+import { planMarkdown } from '../turns/plan-revision'
 import {
   newTurnScope,
   type MapperContext,
@@ -37,9 +37,9 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
-import { AgentOptionsStore, agentOptionsFile } from '../agent-options'
-import { offered, pickedValues } from '../started-options'
-import { NATIVE_SIDE_BOUNDARY, nativeSidePrompt } from '../side-chat'
+import { AgentOptionsStore, agentOptionsFile } from '../agent-config/agent-options'
+import { offered, pickedValues } from '../turns/started-options'
+import { NATIVE_SIDE_BOUNDARY, nativeSidePrompt } from '../lifecycle/side-chat'
 import { ClaudeConnection, promptContent, type ClaudeConnectionOptions } from './connection'
 import { claudeSdkDriver } from './driver'
 import { ANSWER_IN_REPLY, QUESTION_UNREADABLE, QUESTIONS_SKIPPED } from './permissions'

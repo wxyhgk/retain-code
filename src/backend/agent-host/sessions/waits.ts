@@ -4,11 +4,15 @@
 
 import type { StopReason } from '@shared/thread'
 import { agentEntryBefore } from '../artifacts/entries'
-import { changedFiles, replySummary, turnEndedSoundScenario } from '../attention'
+import { changedFiles, replySummary, turnEndedSoundScenario } from '../turns/attention'
 import type { AgentConnection, PromptResult } from '../connection'
-import { isCompactCommand, isContextOverflowError, isContextWindowFull } from '../context-overflow'
+import {
+  isCompactCommand,
+  isContextOverflowError,
+  isContextWindowFull,
+} from '../turns/context-overflow'
 import { t } from '../i18n'
-import { isSleepToolEntry } from '../interruptible-wait'
+import { isSleepToolEntry } from '../turns/interruptible-wait'
 import type { SessionManagerDeps } from './deps'
 import type { Live, SilentStallState, Turn } from './live'
 import { canSend } from './records'

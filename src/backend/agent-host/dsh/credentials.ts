@@ -9,7 +9,7 @@ import { isMap, parseDocument } from 'yaml'
 import type { AgentAccount } from '@shared/agent-host'
 import type { Env } from '../../../common/node/find-command'
 import { t } from '../i18n'
-import { uniqueAtomicTempPath, withSettingsFileLock } from '../settings-file'
+import { uniqueAtomicTempPath, withSettingsFileLock } from '../agent-config/settings-file'
 
 export const API_KEY = 'DEEPSEEK_API_KEY'
 const FILE = '.credentials.yaml'

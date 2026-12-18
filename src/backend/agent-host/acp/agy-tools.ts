@@ -9,12 +9,12 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { compactDiffItem } from '@shared/diff-hunks'
 import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
 import { fenced } from '../codex/mapper'
-import { unsafeCommand, type Shell } from '../command-safety'
+import { unsafeCommand, type Shell } from '../turns/command-safety'
 import type { McpServer } from '../connection'
 import { GUIDE_TOOL } from '../guide/guide'
 import { SERVICE_NAME } from '../service-name'
 import { findActiveToolEntryId, toLf, type MapperContext, type TurnScope } from '../session-updates'
-import { GATEWAY_TOOL } from '../tool-gateway'
+import { GATEWAY_TOOL } from '../turns/tool-gateway'
 
 const RESULT =
   /^(?:Created At: [^\n]*\n)?(?:Completed At: [^\n]*\n)?(Command exited with code (-?\d+)\.|Command was terminated by signal or canceled\.)\n\n/

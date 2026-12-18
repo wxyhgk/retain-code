@@ -8,8 +8,8 @@ import path from 'node:path'
 import type { AgentAccount } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { deleteEnv, getEnv, type Env } from '../../../common/node/find-command'
-import { uniqueAtomicTempPath } from '../settings-file'
-import { mergeLoopbackNoProxy } from '../shell-env'
+import { uniqueAtomicTempPath } from '../agent-config/settings-file'
+import { mergeLoopbackNoProxy } from '../system/shell-env'
 import { notifyStorageWrite } from '../storage'
 
 /** ZCode 用于隔离数据基目录（凭据、个人 provider 配置等）的环境变量。 */

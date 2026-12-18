@@ -4,7 +4,7 @@
 // Claude Code's do, since the host shows them itself; a memory write that failed keeps its row.
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
-import { isRowlessCall, isRowWhenFailed } from '../plan-tool'
+import { isRowlessCall, isRowWhenFailed } from '../turns/plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import {
   findActiveToolEntryId,

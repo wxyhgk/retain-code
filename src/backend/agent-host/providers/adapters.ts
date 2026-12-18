@@ -40,11 +40,11 @@ import {
   isOfficialOpenAIEndpoint,
   resolveCodexHome,
 } from '../codex/originator'
-import type { SealedConfigBackups } from '../config-backup'
+import type { SealedConfigBackups } from '../agent-config/config-backup'
 import { getEnv, type Env } from '../../../common/node/find-command'
 import { openCodeUserConfigFiles } from '../opencode/config-fingerprint'
 import { piAgentDir } from '../pi/session-files'
-import { isObject, readSettings } from '../settings-file'
+import { isObject, readSettings } from '../agent-config/settings-file'
 import {
   formatAnthropicCustomHeaders,
   hostLabelOf,

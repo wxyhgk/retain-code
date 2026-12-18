@@ -7,7 +7,7 @@ import type { Platform } from '@shared/platform'
 import { getEnv, type Env } from '../../../common/node/find-command'
 import { t } from '../i18n'
 import { WINDOW_LABELS } from '../session-updates'
-import { isObject } from '../settings-file'
+import { isObject } from '../agent-config/settings-file'
 import type { AccountInfo, ContextUsageAnswer, UsageAnswer, UsageWindow } from './sdk'
 
 const EXTERNAL_PROVIDERS: Record<string, string> = {

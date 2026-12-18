@@ -111,7 +111,11 @@ import type {
   SshTestResult,
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
-import { processControl, stopTrees, type ProcessId } from '../../backend/agent-host/process-tree'
+import {
+  processControl,
+  stopTrees,
+  type ProcessId,
+} from '../../backend/agent-host/system/process-tree'
 import { readOsSystemProxy } from '../../common/node/proxy-resolve'
 import {
   botRemoteSessionUpdateEvent,

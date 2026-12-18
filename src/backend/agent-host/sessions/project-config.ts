@@ -29,7 +29,7 @@ import { HELPER_SETTINGS } from '../claude/project-hooks'
 import type { ProjectHooksGate } from '../connection'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
-import type { AnsweredServer } from '../project-mcp'
+import type { AnsweredServer } from '../projects/project-mcp'
 import {
   folderHandOff,
   folderServers,
@@ -37,7 +37,7 @@ import {
   type FolderNotice,
   type FolderServer,
   type FolderSettings,
-} from '../project-settings'
+} from '../projects/project-settings'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'

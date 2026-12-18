@@ -12,7 +12,7 @@ import {
 import type { HostBridgeTarget } from '@shared/host-dispatch'
 import type { AgentId } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
-import type { SessionDispatcher } from '../session-dispatcher'
+import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import type { SessionToolsDeps } from './deps'
 import { mapHostError, SessionToolError } from './errors'
 import type { SessionToolParts } from './parts'

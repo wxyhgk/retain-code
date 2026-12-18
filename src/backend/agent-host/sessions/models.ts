@@ -3,7 +3,7 @@
 
 import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
 import { pathKey } from '../../../common/node/paths'
-import { hasModelOption, withFreshModels } from '../agent-options'
+import { hasModelOption, withFreshModels } from '../agent-config/agent-options'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'

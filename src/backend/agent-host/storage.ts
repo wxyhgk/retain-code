@@ -77,8 +77,8 @@ import {
   type RoutineRef,
 } from '@shared/routines'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
-import type { StorageWriteOutcome } from './disk-full'
-import { RESTART_RESUME_LOOP_MAX } from './restart-resume'
+import type { StorageWriteOutcome } from './system/disk-full'
+import { RESTART_RESUME_LOOP_MAX } from './lifecycle/restart-resume'
 import { isVersion } from '../../common/node/versions'
 
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void

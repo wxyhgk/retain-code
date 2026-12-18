@@ -26,8 +26,8 @@ import {
   type PermissionRequest,
   type SessionTarget,
 } from '../../connection'
-import { SUGGEST_QUESTION } from '../../next-message'
-import { forkPrompt } from '../../side-chat'
+import { SUGGEST_QUESTION } from '../../turns/next-message'
+import { forkPrompt } from '../../lifecycle/side-chat'
 import {
   newTurnScope,
   type MapperContext,

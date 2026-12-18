@@ -226,7 +226,7 @@ describe('agy-auto-policy: 终端命令词法解析与风险判定', () => {
       'gh pr create --title "feat: agy auto"',
       'git status && git diff --stat',
       'git add src/a.ts && git commit -m "chore: update"',
-      'CI=1 pnpm vitest run src/backend/agent-host/acp/antigravity.test.ts',
+      'CI=1 pnpm vitest run src/agent-host/acp/antigravity.test.ts',
       'node /tmp/kettu-driver/verify.mjs',
       'python3 scripts/check.py',
       "sed -i '' 's|/etc/hosts|example|g' src/a.ts",

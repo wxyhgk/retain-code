@@ -4,7 +4,7 @@
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
-import { withHome } from '../../shell-env'
+import { withHome } from '../../system/shell-env'
 import { agyDirectCli } from '../agy-clean'
 import { AgyContextEstimator, readAgyContextSnapshot, readAgyMaxGenIdx } from '../agy-context'
 import { DEFAULT_AGY_APP_DATA_DIR, resolveAgyAppDataDir } from '../agy-store'

@@ -22,18 +22,18 @@ describe('resolveMarkdownFileLink (#4927)', () => {
       absolute: false,
     })
 
-    expect(resolveMarkdownFileLink('../../src/backend/main/index.ts#L42', POSIX_CTX)).toEqual({
-      path: 'src/backend/main/index.ts',
-      candidates: ['src/backend/main/index.ts'],
+    expect(resolveMarkdownFileLink('../../src/main/index.ts#L42', POSIX_CTX)).toEqual({
+      path: 'src/main/index.ts',
+      candidates: ['src/main/index.ts'],
       line: 42,
       endLine: null,
       trailingSlash: false,
       absolute: false,
     })
 
-    expect(resolveMarkdownFileLink('../../src/backend/main/index.ts#L10-L24', POSIX_CTX)).toEqual({
-      path: 'src/backend/main/index.ts',
-      candidates: ['src/backend/main/index.ts'],
+    expect(resolveMarkdownFileLink('../../src/main/index.ts#L10-L24', POSIX_CTX)).toEqual({
+      path: 'src/main/index.ts',
+      candidates: ['src/main/index.ts'],
       line: 10,
       endLine: 24,
       trailingSlash: false,
@@ -80,10 +80,10 @@ describe('resolveMarkdownFileLink (#4927)', () => {
   })
 
   it('provides project-root fallback candidate for bare paths inside nested Markdown docs', () => {
-    const resolved = resolveMarkdownFileLink('src/common/shared/files.ts#L12', POSIX_CTX)
+    const resolved = resolveMarkdownFileLink('src/shared/files.ts#L12', POSIX_CTX)
     expect(resolved).toEqual({
-      path: 'docs/guides/src/common/shared/files.ts',
-      candidates: ['docs/guides/src/common/shared/files.ts', 'src/common/shared/files.ts'],
+      path: 'docs/guides/src/shared/files.ts',
+      candidates: ['docs/guides/src/shared/files.ts', 'src/shared/files.ts'],
       line: 12,
       endLine: null,
       trailingSlash: false,
@@ -91,10 +91,10 @@ describe('resolveMarkdownFileLink (#4927)', () => {
     })
 
     const picked = selectMarkdownFileTarget(resolved!, {
-      known: new Set(['src/common/shared/files.ts']),
+      known: new Set(['src/shared/files.ts']),
     })
     expect(picked).toEqual({
-      path: 'src/common/shared/files.ts',
+      path: 'src/shared/files.ts',
       kind: 'file',
       line: 12,
       endLine: null,
@@ -185,33 +185,33 @@ describe('resolveMarkdownFileLink (#4927)', () => {
   })
 
   it('recognizes folder links with trailing slash or matching known folders', () => {
-    const trailing = resolveMarkdownFileLink('../../src/common/shared/', POSIX_CTX)
+    const trailing = resolveMarkdownFileLink('../../src/shared/', POSIX_CTX)
     expect(trailing).toEqual({
-      path: 'src/common/shared',
-      candidates: ['src/common/shared'],
+      path: 'src/shared',
+      candidates: ['src/shared'],
       line: null,
       endLine: null,
       trailingSlash: true,
       absolute: false,
     })
     expect(selectMarkdownFileTarget(trailing!)).toEqual({
-      path: 'src/common/shared',
+      path: 'src/shared',
       kind: 'folder',
       line: null,
       endLine: null,
     })
 
     // Trailing slash combined with line suffix is invalid
-    expect(resolveMarkdownFileLink('../../src/common/shared/#L10', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('../../src/shared/#L10', POSIX_CTX)).toBeNull()
 
     // Known folder without trailing slash resolves as folder when no line is given
-    const bareFolder = resolveMarkdownFileLink('src/common/shared', POSIX_CTX)
+    const bareFolder = resolveMarkdownFileLink('src/shared', POSIX_CTX)
     expect(
       selectMarkdownFileTarget(bareFolder!, {
-        knownFolders: new Set(['src/common/shared']),
+        knownFolders: new Set(['src/shared']),
       }),
     ).toEqual({
-      path: 'src/common/shared',
+      path: 'src/shared',
       kind: 'folder',
       line: null,
       endLine: null,

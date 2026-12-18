@@ -1392,7 +1392,7 @@ describe('BotManager & BotTools', () => {
     }
 
     // 4b. workspaceRead media grants (local) vs mediaFile descriptors (paired remote device).
-    const { MediaService } = await import('../media')
+    const { MediaService } = await import('../files/media')
     const grantedRecords: { token: string; path: string; mimeType: string }[] = []
     const mediaService = new MediaService({
       platform: 'darwin',

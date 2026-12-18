@@ -8,9 +8,9 @@ import type {
   WorkflowPlanPrefs,
   WorkflowProblem,
 } from '@shared/workflow'
-import { askSmallModel, type ModelPick } from '../outline-titles'
+import { askSmallModel, type ModelPick } from '../small-model/outline-titles'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
-import type { HiddenRuntime } from '../reports'
+import type { HiddenRuntime } from '../turns/reports'
 import { parseWorkflow } from './format'
 
 const SUMMARY_CHARS = 320

@@ -41,7 +41,7 @@ import {
   toolsFile,
   trustedSource,
 } from '../mcp-router/tool-changes'
-import type { FolderServer } from '../project-settings'
+import type { FolderServer } from '../projects/project-settings'
 import type { McpHanded } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'

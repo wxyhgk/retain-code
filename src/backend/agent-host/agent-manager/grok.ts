@@ -3,7 +3,7 @@
 import os from 'node:os'
 import type { AgentAccount } from '@shared/agent-host'
 import { versionAtLeast } from '../../../common/node/versions'
-import { type ProgramRun, runProgram } from '../adapter-install'
+import { type ProgramRun, runProgram } from '../install/adapter-install'
 import { type AgentConnection, type AgentInit, AgentRequestError } from '../connection'
 import { t } from '../i18n'
 import type { VendorUsage } from '../vendor-usage/common'

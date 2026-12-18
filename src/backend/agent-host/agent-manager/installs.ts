@@ -9,15 +9,20 @@ import type { AgentId } from '@shared/thread'
 import { type Env, findCommand, isExecutableFile } from '../../../common/node/find-command'
 import { formatCommand } from '../../../common/node/quote'
 import { compareVersions } from '../../../common/node/versions'
-import { programFailure, removeInstall, runNpm, runProgram } from '../adapter-install'
-import { installArchive } from '../archive-install'
-import { installedFolder, type InstallPlan, uninstallPlan } from '../binary-install'
-import { isDesktopAppBinary } from '../desktop-app-binary'
+import { programFailure, removeInstall, runNpm, runProgram } from '../install/adapter-install'
+import { installArchive } from '../install/archive-install'
+import { installedFolder, type InstallPlan, uninstallPlan } from '../install/binary-install'
+import { isDesktopAppBinary } from '../install/desktop-app-binary'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
-import { installOffer, type NpmConfig, npmConfigKeys, parseNpmConfig } from '../install-offer'
-import { installManifestBinary, manifestUpdateCommand } from '../manifest-binary-update'
-import { uvxFetchArgs, writeUvxVersion } from '../uvx-install'
+import {
+  installOffer,
+  type NpmConfig,
+  npmConfigKeys,
+  parseNpmConfig,
+} from '../install/install-offer'
+import { installManifestBinary, manifestUpdateCommand } from '../install/manifest-binary-update'
+import { uvxFetchArgs, writeUvxVersion } from '../install/uvx-install'
 import type { AgentManagerDeps } from './deps'
 import { type Harness, InstallCancelled } from './harness'
 import type { AgentCore } from './core'

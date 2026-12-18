@@ -32,7 +32,7 @@ import {
   toArrayBuffer,
   type AttachmentRecord,
   type Attachments,
-} from '../attachments'
+} from '../files/attachments'
 import type { CommandNeeds } from '../commands/format'
 import { promptBlocks, skillNotice, type PromptBlock } from '../connection'
 import { HostError, invalidParams, notFound } from '../errors'

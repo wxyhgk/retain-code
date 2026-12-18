@@ -62,12 +62,12 @@ import {
   isAgyExplicitAuthRejection,
   isAgyTokenRefreshFailure,
   isAgyTransientNetworkError,
-} from '../../antigravity-token'
+} from '../../antigravity/antigravity-token'
 import type { AgentTransport } from '../../driver'
 import { getEnv } from '../../../../common/node/find-command'
 import { t } from '../../i18n'
 import { normalizeLocalPath } from '../../../../common/node/paths'
-import { base64Size, fileBaseName } from '../../replayed-content'
+import { base64Size, fileBaseName } from '../../turns/replayed-content'
 import { addTokenTotals, findToolEntryId, isStopReason, mergeConfig } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'

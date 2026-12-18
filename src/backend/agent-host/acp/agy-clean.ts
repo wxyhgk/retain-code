@@ -5,10 +5,10 @@ import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
+import { runProgram, type ProgramOptions, type ProgramRun } from '../install/adapter-install'
 import type { LaunchSpec } from '../catalog'
 import type { Env } from '../../../common/node/find-command'
-import { withHome } from '../shell-env'
+import { withHome } from '../system/shell-env'
 import { agyGeminiDir, DEFAULT_AGY_APP_DATA_DIR, isSafeAgySessionId } from './agy-store'
 
 /** 通知 session-router 在返回 `session/close` 前等待子进程彻底退出，避免清理命中活跃锁。 */

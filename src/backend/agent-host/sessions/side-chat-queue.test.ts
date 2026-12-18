@@ -13,9 +13,9 @@ import {
   type SideQuestion,
   type SideTurnSteerHandle,
 } from '../connection'
-import { Diagnostics } from '../diagnostics'
-import type { Projects } from '../projects'
-import type { ScratchFolders } from '../scratch'
+import { Diagnostics } from '../agent-config/diagnostics'
+import type { Projects } from '../projects/projects'
+import type { ScratchFolders } from '../projects/scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 

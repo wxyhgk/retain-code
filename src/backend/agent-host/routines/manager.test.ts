@@ -10,10 +10,10 @@ import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
 import { nextRuns, validateSchedule } from '@shared/schedule'
 import type { AgentManager } from '../agents'
 import type { AgentConnection } from '../connection'
-import { Diagnostics } from '../diagnostics'
+import { Diagnostics } from '../agent-config/diagnostics'
 import { setLocale } from '../i18n'
-import type { Projects } from '../projects'
-import type { ScratchFolders } from '../scratch'
+import type { Projects } from '../projects/projects'
+import type { ScratchFolders } from '../projects/scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import {
   returnedFile,

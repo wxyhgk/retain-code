@@ -15,7 +15,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { agentError } from '../agents'
 import { quotedDataBlock } from '../bots/channel-chats'
 import type { PromptBlock, RequeuedMessage } from '../connection'
-import { isCompactCommand, isContextOverflowError, isContextWindowFull } from '../context-overflow'
+import {
+  isCompactCommand,
+  isContextOverflowError,
+  isContextWindowFull,
+} from '../turns/context-overflow'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import type { StepSendDelivery } from '../workflow/engine'

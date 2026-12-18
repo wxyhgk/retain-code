@@ -20,7 +20,7 @@ import {
   type ExecResult,
 } from '../git/exec'
 import { t } from '../i18n'
-import { mapLimit } from '../map-limit'
+import { mapLimit } from '../system/map-limit'
 import {
   canonicalizePath,
   folderName,
@@ -28,7 +28,7 @@ import {
   pathKey,
   samePath,
 } from '../../../common/node/paths'
-import { processControl, type ProcessControl } from '../process-tree'
+import { processControl, type ProcessControl } from '../system/process-tree'
 import type { WorktreeRecord } from '../storage'
 import type {
   AddRepositoryRequest,

@@ -1,5 +1,5 @@
 import type { AgentDefinition } from '../catalog'
-import { geminiFolderHold } from '../folder-holds'
+import { geminiFolderHold } from '../projects/folder-holds'
 
 export const GEMINI: AgentDefinition = {
   id: 'gemini',

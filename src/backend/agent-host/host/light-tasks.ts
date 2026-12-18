@@ -11,7 +11,7 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { CapabilityError } from '../artifacts/runtime/dispatcher'
 import type { SampleAgent, SampleQuestion } from '../artifacts/runtime/sample-capability'
-import { writeCommitMessage } from '../commit-message'
+import { writeCommitMessage } from '../small-model/commit-message'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import {
@@ -28,12 +28,12 @@ import {
   THOUGHT_TRANSLATION_ERROR_KEYS,
   type LightAgentCandidateInfo,
   type LightTarget,
-} from '../light-model'
+} from '../small-model/light-model'
 import { logText } from '../localized-error'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
-import { writePullRequestDraft } from '../pull-request-draft'
-import { reportDraftPrompt, writeReportDraft } from '../report-draft'
-import { runThoughtTranslationWithFallback } from '../thought-translation'
+import { writePullRequestDraft } from '../small-model/pull-request-draft'
+import { reportDraftPrompt, writeReportDraft } from '../small-model/report-draft'
+import { runThoughtTranslationWithFallback } from '../small-model/thought-translation'
 import { writePlannedWorkflow } from '../workflow/planner'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'

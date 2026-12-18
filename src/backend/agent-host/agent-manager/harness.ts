@@ -1,9 +1,9 @@
 // A harness: its detection, installs and updates, shared by its agents.
 
 import type { AgentStatus, AgentTask, AgentUpdate, ProgramMethod } from '@shared/agent-host'
-import type { GlobalInstall, InstallPlan } from '../binary-install'
+import type { GlobalInstall, InstallPlan } from '../install/binary-install'
 import type { AgentDefinition, Detection } from '../catalog'
-import { TextRing } from '../ring'
+import { TextRing } from '../system/ring'
 
 /** An install that was stopped on purpose, which leaves the agent as it was rather than failed. */
 export class InstallCancelled extends Error {}

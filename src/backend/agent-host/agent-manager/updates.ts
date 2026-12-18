@@ -15,13 +15,13 @@ import {
   OMIT_CLI_ARG,
   programFailure,
   runProgram,
-} from '../adapter-install'
-import { selfUpdatePlan, type UpdatePlan, updatePlan } from '../binary-install'
+} from '../install/adapter-install'
+import { selfUpdatePlan, type UpdatePlan, updatePlan } from '../install/binary-install'
 import { HostError, invalidParams } from '../errors'
-import type { TargetRelease } from '../harness-versions'
+import type { TargetRelease } from '../install/harness-versions'
 import { t } from '../i18n'
-import { installManifestBinary, manifestUpdateCommand } from '../manifest-binary-update'
-import { uvxFetchArgs } from '../uvx-install'
+import { installManifestBinary, manifestUpdateCommand } from '../install/manifest-binary-update'
+import { uvxFetchArgs } from '../install/uvx-install'
 import type { AgentManagerDeps } from './deps'
 import type { Harness } from './harness'
 import type { AgentCore } from './core'

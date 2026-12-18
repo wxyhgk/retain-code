@@ -4,7 +4,7 @@ import { execFile, type ChildProcess, type ExecFileException } from 'node:child_
 import { stat } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 import { t, tEnglish } from '../i18n'
-import { descendantsOf, processControl, type ProcessControl } from '../process-tree'
+import { descendantsOf, processControl, type ProcessControl } from '../system/process-tree'
 import { findWindowsExecutable } from './executable'
 
 export type ExecFailure =

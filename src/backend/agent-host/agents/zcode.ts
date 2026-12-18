@@ -1,6 +1,6 @@
 import { CONFIG_VARIABLES } from '@shared/settings'
 import type { AgentDefinition } from '../catalog'
-import { ZCODE_CLI } from '../installed-cli'
+import { ZCODE_CLI } from '../install/installed-cli'
 import { ZCODE_PAGE_SIGN_INS } from '../zcode/auth'
 
 // ZCode（zai-org/ZCode）CLI Harness：同时支持独立 ZCode CLI 与 ZCode Desktop 自带 CLI

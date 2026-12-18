@@ -9,7 +9,7 @@ import {
   sessionWorkspace,
   workspacePromptBlock,
   type SessionWorkspace,
-} from '../session-workspace'
+} from '../lifecycle/session-workspace'
 import type { SessionRecord, WorktreeRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import { cloneWorktreeRecord, isWorktreeFolderAllowed } from './records'

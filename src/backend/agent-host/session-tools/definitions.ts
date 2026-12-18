@@ -4,7 +4,7 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { START_MODE_CHARS } from '@shared/agents'
 import { BOT_FOLDER_ACCESS_LEVELS, BOT_GRANT_LEVELS } from '@shared/bots'
-import { HISTORY_TOOL } from '../carried-context'
+import { HISTORY_TOOL } from '../turns/carried-context'
 import type { ToolSessionOrigin } from './deps'
 import type { SessionToolErrorCode } from './errors'
 import { AGENT_STATUSES, TOOL_STATUSES } from './rules'

@@ -5,7 +5,7 @@ import JSZip from 'jszip'
 import type { AgentId } from '@shared/agents'
 import type { Bot, BotMoveFile } from '@shared/bots'
 import { safeName } from '@shared/file-name'
-import type { RenderedTurn } from '../carried-context'
+import type { RenderedTurn } from '../turns/carried-context'
 import { t } from '../i18n'
 
 export interface BotExportChat {

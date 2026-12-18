@@ -5,12 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PatchBatch, PendingInterSessionTask, StopReason, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptBlock, PromptOptions, SessionTarget } from '../connection'
-import { Diagnostics } from '../diagnostics'
-import { Projects } from '../projects'
+import { Diagnostics } from '../agent-config/diagnostics'
+import { Projects } from '../projects/projects'
 import { combineReportTexts } from '../session-tools'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
-import type { ScratchFolders } from '../scratch'
+import type { ScratchFolders } from '../projects/scratch'
 
 interface Deferred<T> {
   promise: Promise<T>

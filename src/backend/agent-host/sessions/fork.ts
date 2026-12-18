@@ -19,7 +19,7 @@ import { AGY_FORK_MIN_VERSION, isAgyForkInvalidPointError } from '../acp/agy-for
 import { isValidAgyModelId } from '../acp/agy-model'
 import { agentError, type AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
-import { lostValues, lostValuesNotice } from '../config-notice'
+import { lostValues, lostValuesNotice } from '../agent-config/config-notice'
 import { AgentRequestError, type AgentConnection, type SessionOptions } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'

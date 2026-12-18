@@ -2,7 +2,7 @@
 // the sessions it started: the limits on started sessions and the refusal of a repeated task.
 
 import type { SessionUsage } from '@shared/thread'
-import { similarTasks } from '../similar-task'
+import { similarTasks } from '../turns/similar-task'
 import { MAX_IDLE_CHILD_SUMMARIES } from './definitions'
 import type { SessionToolsDeps, ToolSession } from './deps'
 import { limitError, SessionToolError } from './errors'

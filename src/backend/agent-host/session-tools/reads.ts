@@ -4,8 +4,8 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { SessionSummary } from '@shared/agent-host'
 import type { RemoteHistoryTurn } from '@shared/host-dispatch'
 import { type Caller, folded } from '../artifacts/tools'
-import { formatHistoryTurn } from '../carried-context'
-import type { SessionDispatcher } from '../session-dispatcher'
+import { formatHistoryTurn } from '../turns/carried-context'
+import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import {
   type Args,
   hostArg,

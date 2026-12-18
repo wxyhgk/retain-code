@@ -1,8 +1,8 @@
 // The adapters Kettu installs into its data folder for the harnesses that need one, and the old
 // versions it cleans up.
 
-import { installAdapter, removeStaleInstalls } from '../adapter-install'
-import { listArchiveInstalls, removeStaleArchives } from '../archive-install'
+import { installAdapter, removeStaleInstalls } from '../install/adapter-install'
+import { listArchiveInstalls, removeStaleArchives } from '../install/archive-install'
 import type { LaunchSpec } from '../catalog'
 import { HostError } from '../errors'
 import { t } from '../i18n'

@@ -24,8 +24,8 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { agentError, type AgentRuntime } from '../agents'
-import { modelImageType } from '../attachments'
-import { compactedTurns, sideContext } from '../carried-context'
+import { modelImageType } from '../files/attachments'
+import { compactedTurns, sideContext } from '../turns/carried-context'
 import {
   SideQuestionUnsupported,
   type PromptImageBlock,
@@ -60,7 +60,7 @@ import {
   sideOverridesDiffer,
   sideRoute,
   sideRouteWith,
-} from '../side-chat'
+} from '../lifecycle/side-chat'
 import { SIDE_ENTRIES } from '../threads/side-chat'
 import { recordRows } from '../usage/record'
 import type { SessionManagerDeps } from './deps'

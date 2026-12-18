@@ -20,7 +20,7 @@ import {
 import { diffHunks, fenced } from '../codex/mapper'
 import type { RewindPoint } from '../connection'
 import { t } from '../i18n'
-import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
+import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../turns/plan-tool'
 import {
   appendContent,
   base64Size,
@@ -28,7 +28,7 @@ import {
   attachmentCount,
   parseReplayedText,
   replayedAttachment,
-} from '../replayed-content'
+} from '../turns/replayed-content'
 import {
   addEntry,
   commandDescription,
