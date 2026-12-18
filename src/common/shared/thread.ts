@@ -2047,6 +2047,11 @@ export interface SettingChangeItem {
   /** What an always-asking row opens up, said on the card. */
   warning?: string
   /**
+   * A secret the agent sets or clears (`write`) or is shown (`read`). Its values are only whether it
+   * is set, its texts only a mask; it has no undo, since its old value is never kept.
+   */
+  secret?: 'write' | 'read'
+  /**
    * Where View in Settings opens: the section, an agent's or harness's page, and the row; for a
    * plugin's setting, `marketplace` and the plugin's page there. Lines written before have
    * `plugins` for those.

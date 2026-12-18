@@ -1,10 +1,14 @@
 // The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, and changes rows for them. Interactive user sessions (outside read-only
-// or plan mode) apply ordinary settings at once and leave a line with Undo in the thread; read-only
-// or plan sessions, delegated/background/external sessions, and high-risk security boundary rows
-// always wait for the user's answer in a card. Secrets, paths and actions never change through
-// them, and a secret's value never leaves the host.
+// takes the user to a row, changes rows for them, and reads a secret's value. Interactive user
+// sessions (outside read-only or plan mode) apply ordinary settings at once and leave a line with
+// Undo in the thread; read-only or plan sessions, delegated/background/external sessions, and
+// high-risk security boundary rows always wait for the user's answer in a card. Secrets (agents'
+// API keys, plugins' secrets, model providers' keys) are set, cleared and read only through a card
+// in every mode, never undone: the card, the thread and the results of a write hold only a mask of
+// the value, which stays in memory only until the card settles, and only an allowed read_secret's
+// result carries it. Paths, actions and the Cloudflare account never change through them.
 
+import { createHash } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
@@ -40,13 +44,15 @@ import {
 import type { ControlChange } from '@shared/control-tree'
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
 import { matchesWords } from '@shared/word-match'
+import { checkApiKey } from '../agent-config/api-key'
 import type { Caller } from '../artifacts/tools'
 
 export const FIND_SETTINGS = 'find_settings'
 export const OPEN_SETTINGS = 'open_settings'
 export const CHANGE_SETTINGS = 'change_settings'
+export const READ_SECRET = 'read_secret'
 /** Allowed when the agent starts: Kettu's own card is the only ask. */
-export const SETTINGS_TOOL_NAMES = [FIND_SETTINGS, OPEN_SETTINGS, CHANGE_SETTINGS]
+export const SETTINGS_TOOL_NAMES = [FIND_SETTINGS, OPEN_SETTINGS, CHANGE_SETTINGS, READ_SECRET]
 /** How long a card waits before nothing changes. */
 export const SETTINGS_WAIT_MS = 10 * 60_000
 /** The rows one call may change. */
@@ -56,6 +62,18 @@ const MAX_FOUND = 40
 const QUERY_CHARS = 200
 const ID_CHARS = 200
 const VALUE_CHARS = 2048
+/**
+ * The secrets agents may set, clear and read, each through a card. The Cloudflare account is not
+ * one: Cloudflare checks it, and an account may need picking, on the page.
+ */
+const AGENT_SECRETS: ReadonlySet<SettingId> = new Set<SettingId>([
+  'agents.api-key',
+  'plugins.secret',
+  'providers.key',
+])
+/** A secret shows its last characters on a card only when it is long enough to keep it secret. */
+const MASK_MIN_CHARS = 12
+const MASK_CHARS = 4
 
 export const SETTINGS_TOOLS: Tool[] = [
   {
@@ -120,8 +138,12 @@ export const SETTINGS_TOOLS: Tool[] = [
       'update download source) wait for the user to answer a card in this session (up to 10 ' +
       'minutes). This call returns within a minute: if it says the user has not answered yet, ' +
       'call it again with the same changes, which shows no second card and returns what became of ' +
-      'this one. A value the row does not take is an error that lists the values it does. Secrets, ' +
-      'paths and actions never change here: use open_settings so the user does them.',
+      'this one. A value the row does not take is an error that lists the values it does. A ' +
+      'secret find_settings says you may set (an agent’s API key, a plugin’s secret, a model ' +
+      'provider’s key) takes the secret as one word, or null to clear it: it always asks in a ' +
+      'card, in every mode, has no undo, and the card and thread show only a mask of it. Paths, ' +
+      'actions and the Cloudflare account never change here: use open_settings so the user does ' +
+      'them.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -143,7 +165,7 @@ export const SETTINGS_TOOLS: Tool[] = [
                 description:
                   'One of the values find_settings lists for the row: true or false for a ' +
                   'switch, a choice’s value, a whole number or a text; null for a choice’s ' +
-                  'default where it has one.',
+                  'default where it has one. For a secret, the secret itself, or null to clear it.',
               },
             },
             required: ['id', 'value'],
@@ -155,6 +177,33 @@ export const SETTINGS_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: READ_SECRET,
+    title: 'Read a secret of Kettu’s settings',
+    description:
+      'Gives you the value of a secret of Kettu’s settings that find_settings says you may set ' +
+      '(an agent’s API key, a plugin’s secret, a model provider’s key), only when the user asked ' +
+      'for it. Every call first asks the user in a card in this session, in every mode, Full ' +
+      'access too, and gives the value only when they allow it. Only an interactive session the ' +
+      'user started, outside read-only or plan mode, may call it, not a subagent. This call ' +
+      'returns within a minute: if it says the user has not answered yet, call it again with the ' +
+      'same id, which shows no second card. Use the value only for what the user asked, and do ' +
+      'not repeat it in your replies.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          minLength: 1,
+          maxLength: ID_CHARS,
+          description: 'The secret’s id from find_settings, such as providers.key:openai.',
+        },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
 ]
 
@@ -183,6 +232,7 @@ export interface LocalFacts {
   modes: CatalogContext['modes']
   plugins: CatalogContext['plugins']
   memoryBackends?: CatalogContext['memoryBackends']
+  providers?: CatalogContext['providers']
   facts: SettingFacts
 }
 
@@ -209,6 +259,15 @@ export interface SettingsToolsDeps {
   directAccess(sessionId: string): boolean
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
+  /**
+   * Whether the session may read a secret once the user allows it: a session the user started and
+   * talks to, outside read-only or plan mode. Strict permissions do not matter, since it always asks.
+   */
+  secretAccess?(sessionId: string): boolean
+  /** Sets or, with null, clears a secret where Kettu keeps it; throws why it cannot. */
+  setSecret?(id: SettingId, item: string, value: string | null): Promise<void>
+  /** A secret's value where Kettu keeps it; null while it is not set. */
+  readSecret?(id: SettingId, item: string): Promise<string | null>
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
   ask(
     sessionId: string,
@@ -265,12 +324,22 @@ interface Row {
   entry: CatalogEntry
 }
 
-/** A card a call opened, which the agent's next call with the same changes picks up. */
+/** What a row is to hold; for a secret, its value, which lives only until the card settles. */
+interface Pending {
+  row: Row
+  to: SettingScalar
+  secret?: { value: string | null }
+}
+
+/** A card a call opened, which the agent's next call with the same arguments picks up. */
 interface CardJob {
+  /** A digest of the arguments, so a secret among them is not kept for the next call. */
   key: string
   count: number
   confirmed: boolean
   result: Promise<CallToolResult>
+  /** It is read_secret's. */
+  read?: true
 }
 
 class Refusal extends Error {
@@ -322,6 +391,34 @@ function fields(input: unknown, allowed: readonly string[]): Record<string, unkn
   return o
 }
 
+/** A digest of the arguments, which a secret among them cannot be read back from. */
+function digest(value: unknown): string {
+  return createHash('sha256').update(stable(value)).digest('hex')
+}
+
+/** A secret as an agent gives it: one word, or null to clear it. */
+function secretValue(value: unknown): { value: string | null } | { error: string } {
+  if (value === null) return { value: null }
+  const error = {
+    error: `takes the secret as one word (no spaces, line breaks or control characters, at most ${VALUE_CHARS} characters), or null to clear it`,
+  }
+  if (typeof value !== 'string') return error
+  const trimmed = value.trim()
+  try {
+    checkApiKey({ key: trimmed })
+  } catch {
+    return error
+  }
+  const control = [...trimmed].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)
+  if (trimmed.length > VALUE_CHARS || control) return error
+  return { value: trimmed }
+}
+
+/** A text with every secret in it masked, for a refusal that may quote what it was given. */
+function hide(text: string, secrets: readonly (string | null)[]): string {
+  return secrets.reduce<string>((out, secret) => (secret ? out.split(secret).join('…') : out), text)
+}
+
 /** Keys in a fixed order, so two equal objects read the same. */
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
@@ -357,6 +454,8 @@ export class SettingsTools {
           return await this.openRow(caller, input)
         case CHANGE_SETTINGS:
           return await this.change(caller, input, deadline)
+        case READ_SECRET:
+          return await this.readSecret(caller, input, deadline)
         default:
           throw new Error(`Unknown tool ${name}`)
       }
@@ -377,6 +476,11 @@ export class SettingsTools {
     const memoryItems: { row: Row; to: SettingScalar }[] = []
     for (const item of items) {
       const row = this.rowOf(item.id, ctx)
+      if (item.secret !== undefined || row?.entry.kind === 'secret') {
+        throw new Refusal(
+          `${item.place} › ${item.name} is a secret, which has no undo: Kettu never keeps its old value.`,
+        )
+      }
       if (
         !row ||
         !(row.entry.patch || row.entry.store === 'plugin' || row.entry.store === 'memory')
@@ -448,21 +552,28 @@ export class SettingsTools {
     await this.applyItems(null, [{ row, to: coerced.value }], snapshot)
   }
 
-  /** Applies what the rows are to hold, to the settings file, plugin records, and memory routing. */
+  /**
+   * Applies what the rows are to hold, to where secrets are kept, the settings file, plugin records,
+   * and memory routing.
+   */
   private applyItems(
     sessionId: string | null,
-    items: { row: Row; to: SettingScalar }[],
+    items: readonly Pending[],
     snapshot: Snapshot,
   ): Promise<void> {
-    const plugins = items.filter(({ row }) => row.entry.store === 'plugin')
-    const memoryItems = items.filter(({ row }) => row.entry.store === 'memory')
-    const patches = items
+    const secrets = items.flatMap(({ row, secret }) =>
+      secret ? [{ row, value: secret.value }] : [],
+    )
+    const settings = items.filter(({ secret }) => !secret)
+    const plugins = settings.filter(({ row }) => row.entry.store === 'plugin')
+    const memoryItems = settings.filter(({ row }) => row.entry.store === 'memory')
+    const patches = settings
       .filter(({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory')
       .map(({ row, to }) => ({
         row,
         patch: row.entry.patch!(to, fileOf(row.entry, snapshot), row.item),
       }))
-    return this.applyAll(sessionId, snapshot, patches, plugins, memoryItems)
+    return this.applyAll(sessionId, snapshot, patches, plugins, memoryItems, secrets)
   }
 
   /** Applies the file's patches, plugin settings, and memory backend routing settings. */
@@ -472,7 +583,13 @@ export class SettingsTools {
     patches: { row: Row; patch: SettingsPatch }[],
     plugins: { row: Row; to: SettingScalar }[],
     memoryItems: { row: Row; to: SettingScalar }[] = [],
+    secrets: { row: Row; value: string | null }[] = [],
   ): Promise<void> {
+    // First, since writing a secret's file is what fails most, before the rest has changed.
+    for (const { row, value } of secrets) {
+      if (!this.deps.setSecret) throw new Refusal('Secrets cannot be set on this host.')
+      await this.deps.setSecret(row.id, row.item!, value)
+    }
     const own: SettingsPatch[] = []
     const page: SettingsPatch[] = []
     for (const { row, patch } of patches) {
@@ -520,6 +637,7 @@ export class SettingsTools {
       modes: local.modes,
       plugins: local.plugins,
       ...(local.memoryBackends ? { memoryBackends: local.memoryBackends } : {}),
+      ...(local.providers ? { providers: local.providers } : {}),
     }
   }
 
@@ -612,6 +730,9 @@ export class SettingsTools {
       const id = row.item.slice(0, row.item.indexOf(':'))
       return ctx.plugins.find((plugin) => plugin.id === id)?.title ?? id
     }
+    if (row.entry.item === 'provider') {
+      return ctx.providers?.find((provider) => provider.id === row.item)?.name ?? row.item
+    }
     return (
       (row.entry.item === 'agent'
         ? ctx.agents.find((agent) => agent.id === row.item)?.name
@@ -690,6 +811,30 @@ export class SettingsTools {
     return String(value)
   }
 
+  /** A secret as a card shows it: whether it is set, and its last characters when it is long. */
+  private mask(value: string | null): string {
+    const words = this.deps.words
+    if (value === null) return words('agentSettings.notSet')
+    return value.length >= MASK_MIN_CHARS
+      ? words('agentSettings.setEnding', { last: value.slice(-MASK_CHARS) })
+      : words('agentSettings.set')
+  }
+
+  /**
+   * Whether agents may set, clear and read the secret through a card: one of theirs, on a host that
+   * keeps it, whose value reads as set or not (an agent that takes no key of Kettu's reads as none).
+   */
+  private keepsSecret(row: Row, value: SettingScalar | undefined): boolean {
+    return (
+      row.entry.kind === 'secret' &&
+      AGENT_SECRETS.has(row.id) &&
+      row.item !== null &&
+      this.deps.setSecret !== undefined &&
+      this.deps.readSecret !== undefined &&
+      typeof value === 'boolean'
+    )
+  }
+
   private label(
     label: Parameters<typeof optionWords>[0],
     ctx: CatalogContext,
@@ -704,8 +849,15 @@ export class SettingsTools {
   private access(
     row: Row,
     file: SettingsSnapshot['file'],
+    value: SettingScalar | undefined,
   ): { may: 'yes' | 'asks' | 'no'; how: string } {
     const { entry } = row
+    if (this.keepsSecret(row, value)) {
+      return {
+        may: 'asks',
+        how: 'a secret: only whether it is set; when the user asks, you may set it (change_settings with the secret as one word) or clear it (null), and read_secret gives you its value; each always asks the user in a card in every mode, and a change of it has no undo',
+      }
+    }
     if (changeable(entry) && !lockedNow(row.id, file, row.item)) {
       if (entry.access === 'raise') {
         return {
@@ -725,6 +877,18 @@ export class SettingsTools {
     }
     switch (entry.kind) {
       case 'secret':
+        if (row.id === 'sharing.cloudflare') {
+          return {
+            may: 'no',
+            how: 'a sign-in the user connects on the page, where Cloudflare checks it and an account may need picking; open_settings takes them there',
+          }
+        }
+        if (row.id === 'agents.api-key' && value === null) {
+          return {
+            may: 'no',
+            how: 'this agent takes no API key that Kettu keeps; the user signs it in on its page, open_settings takes them there',
+          }
+        }
         return {
           may: 'no',
           how: 'a secret: only whether it is set; the user sets it on the page, open_settings takes them there',
@@ -767,7 +931,7 @@ export class SettingsTools {
     const place = this.place(row, ctx, t)
     const value = this.valueOf(row, snapshot, facts)
     const text = this.valueText(row, value, ctx, t)
-    const access = this.access(row, snapshot.file)
+    const access = this.access(row, snapshot.file, value)
     const initial = defaultValue(row.id)
     const takes =
       access.may === 'no'
@@ -800,7 +964,9 @@ export class SettingsTools {
             : `takes a whole number from ${entry.min} to ${entry.max}`
           : entry.kind === 'text' && access.may !== 'no'
             ? `takes a text of at most ${entry.chars} characters, "" to clear it`
-            : null,
+            : entry.kind === 'secret' && access.may !== 'no'
+              ? 'takes the secret as one word, or null to clear it'
+              : null,
       initial !== undefined && !sameValue(initial, value ?? null)
         ? `default: ${JSON.stringify(initial)} (${this.valueText(row, initial, ctx, t)})`
         : null,
@@ -883,7 +1049,7 @@ export class SettingsTools {
       }
       return { id: c.id, value: c.value }
     })
-    const key = stable([...asked].sort((a, b) => a.id.localeCompare(b.id)))
+    const key = digest(['change', [...asked].sort((a, b) => a.id.localeCompare(b.id))])
     const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
     if (waiting) return this.follow(caller.sessionId, waiting, deadline)
 
@@ -892,8 +1058,7 @@ export class SettingsTools {
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
     const seen = new Set<string>()
-    const items: { row: Row; to: SettingScalar; from: SettingScalar; item: SettingChangeItem }[] =
-      []
+    const items: (Pending & { from: SettingScalar; item: SettingChangeItem })[] = []
     const problems: string[] = []
     const unchanged: string[] = []
     for (const change of asked) {
@@ -912,8 +1077,41 @@ export class SettingsTools {
       seen.add(id)
       const place = this.place(row, ctx, this.deps.words)
       const name = this.nameOf(row, ctx, this.deps.words)
+      const current = this.valueOf(row, snapshot, facts)
+      if (this.keepsSecret(row, current)) {
+        const secret = secretValue(change.value)
+        if ('error' in secret) {
+          problems.push(`${id} (${place} › ${name}) ${secret.error}.`)
+          continue
+        }
+        const was = current === true
+        if (secret.value === null && !was) {
+          unchanged.push(`${place} › ${name}`)
+          continue
+        }
+        // Whether it is set and a mask go into the card; the value stays here until it settles.
+        items.push({
+          row,
+          from: was,
+          to: secret.value !== null,
+          secret: { value: secret.value },
+          item: {
+            id,
+            place: this.section(row, ctx, this.deps.words),
+            name,
+            from: { value: was, text: this.valueText(row, was, ctx, this.deps.words) },
+            to: { value: secret.value !== null, text: this.mask(secret.value) },
+            secret: 'write',
+            section: row.entry.section,
+            ...rowTarget(row.entry, row.item),
+          },
+        })
+        continue
+      }
       if (!changeable(row.entry) || lockedNow(row.id, snapshot.file, row.item)) {
-        problems.push(`${id} (${place} › ${name}): ${this.access(row, snapshot.file).how}.`)
+        problems.push(
+          `${id} (${place} › ${name}): ${this.access(row, snapshot.file, current).how}.`,
+        )
         continue
       }
       const coerced = coerce(row.entry, ctx, row.item, change.value)
@@ -926,7 +1124,7 @@ export class SettingsTools {
         problems.push(`${id} (${place} › ${name}): ${taken}.`)
         continue
       }
-      const from = this.valueOf(row, snapshot, facts) ?? null
+      const from = current ?? null
       if (sameValue(from, coerced.value)) {
         unchanged.push(`${place} › ${name}`)
         continue
@@ -964,7 +1162,9 @@ export class SettingsTools {
       )
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
-    const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
+    const askAlways = items.some(
+      ({ row, from, to, secret }) => secret !== undefined || asksAlways(row.entry, from, to),
+    )
     if (this.deps.directAccess(caller.sessionId) && !askAlways) {
       try {
         await this.applyItems(caller.sessionId, items, snapshot)
@@ -997,7 +1197,7 @@ export class SettingsTools {
   private async answered(
     sessionId: string,
     entryId: string,
-    items: { row: Row; to: SettingScalar; item: SettingChangeItem }[],
+    items: (Pending & { item: SettingChangeItem })[],
     answer: SettingsAnswer,
     already: string,
   ): Promise<CallToolResult> {
@@ -1013,7 +1213,11 @@ export class SettingsTools {
     try {
       await this.applyItems(sessionId, items, await this.read(sessionId))
     } catch (error) {
-      const message = (error as Error).message
+      // Kept in the thread, so a secret an error quotes is masked.
+      const message = hide(
+        (error as Error).message,
+        items.map(({ secret }) => secret?.value ?? null),
+      )
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })
       throw new Refusal(`The user pressed Change, but Kettu could not apply it: ${message}`)
     }
@@ -1022,6 +1226,124 @@ export class SettingsTools {
       items.map(({ item }) => item),
       true,
       already,
+    )
+  }
+
+  private async readSecret(
+    caller: Caller,
+    input: unknown,
+    deadline: number,
+  ): Promise<CallToolResult> {
+    if (this.deps.isBotWork?.(caller.sessionId)) {
+      throw new Refusal(
+        'A Bot work session cannot read secrets or show settings confirmation cards. ' +
+          'Report the request back to the Bot main conversation so it can handle it with the user.',
+      )
+    }
+    if (
+      caller.external !== undefined ||
+      caller.subagent === true ||
+      !this.deps.readSecret ||
+      this.deps.secretAccess?.(caller.sessionId) !== true
+    ) {
+      throw new Refusal(
+        'Only a session the user started and talks to, outside read-only or plan mode, may read ' +
+          'a secret, and not a subagent. Tell the user where it is instead; open_settings takes ' +
+          'them there.',
+      )
+    }
+    const o = fields(input, ['id'])
+    if (typeof o.id !== 'string' || o.id.length === 0 || o.id.length > ID_CHARS) {
+      throw new Refusal('id must be a secret’s id from find_settings.')
+    }
+    const key = digest(['read', o.id])
+    const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
+    if (waiting) return this.follow(caller.sessionId, waiting, deadline)
+
+    const snapshot = await this.read(caller.sessionId)
+    const local = await this.deps.local()
+    const ctx = this.context(snapshot, local)
+    const facts = { ...snapshot.facts, ...local.facts }
+    const row = this.rowOf(o.id, ctx)
+    if (!row) {
+      throw new Refusal(
+        `There is no setting ${o.id} on this computer. Call find_settings for the rows.`,
+      )
+    }
+    const id = toolId(row.id, row.item)
+    const words = this.deps.words
+    const what = `${this.place(row, ctx, words)} › ${this.nameOf(row, ctx, words)}`
+    const set = this.valueOf(row, snapshot, facts)
+    if (!this.keepsSecret(row, set)) {
+      throw new Refusal(
+        row.entry.kind === 'secret'
+          ? `${id} (${what}): ${this.access(row, snapshot.file, set).how}.`
+          : `${id} (${what}) is no secret: find_settings gives its value.`,
+      )
+    }
+    const notSet = reply(`${what} is not set, so there is nothing to read.`, { revealed: false })
+    if (set !== true) return notSet
+    // Read once for the card's mask only; the value the user allows is read again then.
+    const shown = await this.deps.readSecret(row.id, row.item!)
+    if (shown === null) return notSet
+    const item: SettingChangeItem = {
+      id,
+      place: this.section(row, ctx, words),
+      name: this.nameOf(row, ctx, words),
+      from: { value: true, text: this.mask(shown) },
+      to: { value: true, text: this.mask(shown) },
+      secret: 'read',
+      warning: words('agentSettings.warning.readSecret'),
+      section: row.entry.section,
+      ...rowTarget(row.entry, row.item),
+    }
+    const card = this.deps.ask(caller.sessionId, { items: [item] })
+    if (!card) throw new Refusal('This session is not open, so it shows no card.')
+    const job: CardJob = { key, count: 1, confirmed: false, result: null!, read: true }
+    job.result = card.answer.then((answer) => {
+      job.confirmed = answer.decision === 'change'
+      return this.revealed(caller.sessionId, card.entryId, row, what, answer)
+    })
+    job.result.catch(() => {})
+    this.jobs.set(caller.sessionId, [...(this.jobs.get(caller.sessionId) ?? []), job])
+    return this.follow(caller.sessionId, job, deadline)
+  }
+
+  /** The secret's value once the user allowed it, read as it is then; else what became of the card. */
+  private async revealed(
+    sessionId: string,
+    entryId: string,
+    row: Row,
+    what: string,
+    answer: SettingsAnswer,
+  ): Promise<CallToolResult> {
+    if (answer.decision !== 'change') {
+      const text =
+        answer.decision === 'keep'
+          ? 'The user chose not to show it, so you were not given its value. Do not ask again unless they do.'
+          : answer.decision === 'expired'
+            ? 'The user did not answer within 10 minutes, so you were not given its value.'
+            : 'The turn ended before the user answered, so you were not given its value.'
+      return reply(text, { revealed: false })
+    }
+    let value: string | null
+    try {
+      value = await this.deps.readSecret!(row.id, row.item!)
+    } catch (error) {
+      const message = (error as Error).message
+      this.deps.settle(sessionId, entryId, { kind: 'failed', message })
+      throw new Refusal(`The user allowed it, but Kettu could not read it: ${message}`)
+    }
+    if (value === null) {
+      const message = `${what} is no longer set.`
+      this.deps.settle(sessionId, entryId, { kind: 'failed', message })
+      return reply(`The user allowed it, but ${message}`, { revealed: false })
+    }
+    this.deps.settle(sessionId, entryId, { kind: 'changed' })
+    return reply(
+      `The user allowed you to see ${what}. Its value:\n${value}\n` +
+        'Use it only for what the user asked, and do not repeat it in your replies.',
+      { revealed: true, id: toolId(row.id, row.item), value },
     )
   }
 
@@ -1068,16 +1390,23 @@ function changedResult(
   const lines = items.map(
     (item) => `${item.place} › ${item.name}: ${item.from.text} → ${item.to.text}`,
   )
+  const secrets = items.some((item) => item.secret !== undefined)
   const text =
     `${asked ? 'The user pressed Change. ' : ''}Changed ${lines.join('; ')}.${already} ` +
-    'It takes effect at once; the thread shows a line the user can undo.'
+    (secrets
+      ? 'It takes effect at once; a secret’s change has no undo.'
+      : 'It takes effect at once; the thread shows a line the user can undo.')
   return reply(text, { changed: true, rows: items.map((item) => item.id) })
 }
 
 function stillWaiting(job: CardJob): CallToolResult {
   const rows = `${job.count} setting${job.count === 1 ? '' : 's'}`
-  const text = job.confirmed
-    ? `The user pressed Change and Kettu is applying it. Call change_settings again with the same changes for the outcome.`
-    : `The user has not answered the card to change ${rows} yet, and nothing changed. Call change_settings again with the same changes to keep waiting on the same card; it shows no second one.`
+  const text = job.read
+    ? job.confirmed
+      ? 'The user allowed it and Kettu is reading it. Call read_secret again with the same id for its value.'
+      : 'The user has not answered the card to show you the secret yet. Call read_secret again with the same id to keep waiting on the same card; it shows no second one.'
+    : job.confirmed
+      ? `The user pressed Change and Kettu is applying it. Call change_settings again with the same changes for the outcome.`
+      : `The user has not answered the card to change ${rows} yet, and nothing changed. Call change_settings again with the same changes to keep waiting on the same card; it shows no second one.`
   return reply(text, { waiting: true, confirmed: job.confirmed })
 }

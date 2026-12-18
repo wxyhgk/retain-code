@@ -98,6 +98,7 @@ import {
 import {
   CHANGE_SETTINGS,
   isSettingsToolName,
+  READ_SECRET,
   SETTINGS_TOOL_NAMES,
   SETTINGS_TOOLS,
   type SettingsTools,
@@ -372,6 +373,7 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_DELETE,
   ...EXTENSION_ASKING_TOOLS,
   CHANGE_SETTINGS,
+  READ_SECRET,
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,
   ...BOT_ASKING_TOOLS,

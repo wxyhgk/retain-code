@@ -65,6 +65,11 @@ export const SettingsChangeEntry = memo(function SettingsChangeEntry({
   )
 })
 
+/** A card or line that shows the agent a secret instead of changing anything. */
+function readsSecret(items: readonly SettingChangeItem[]): boolean {
+  return items.length > 0 && items.every((item) => item.secret === 'read')
+}
+
 /** Settings at the row, on the host the change was for. */
 function viewInSettings(hostId: string | null, item: SettingChangeItem): void {
   const parsed = parseToolId(item.id)
@@ -84,18 +89,24 @@ function SettingsRows({ items }: { items: SettingChangeItem[] }) {
               {item.name}
             </span>
             <span className="ks-settings-rows__value">
-              <del>{item.from.text}</del>
-              <span aria-hidden className="ks-settings-rows__arrow">
-                →
-              </span>
-              <ins>{item.to.text}</ins>
+              {item.secret === 'read' ? (
+                <span>{item.to.text}</span>
+              ) : (
+                <>
+                  <del>{item.from.text}</del>
+                  <span aria-hidden className="ks-settings-rows__arrow">
+                    →
+                  </span>
+                  <ins>{item.to.text}</ins>
+                </>
+              )}
             </span>
           </div>
           {item.warning && (
             <p className="ks-settings-rows__warn">
               <Icon icon={Shield01Icon} size={14} />
               <span>
-                {item.warning} {t('settingsChange.alwaysAsks')}
+                {item.secret ? item.warning : `${item.warning} ${t('settingsChange.alwaysAsks')}`}
               </span>
             </p>
           )}
@@ -142,12 +153,19 @@ function SettingsCard({
   }
 
   const count = entry.items.length
+  const read = readsSecret(entry.items)
   const who =
     name !== null
-      ? t('settingsChange.whoOther', { agent: agentName, computer: name })
+      ? t(read ? 'settingsChange.readWhoOther' : 'settingsChange.whoOther', {
+          agent: agentName,
+          computer: name,
+        })
       : isMac
-        ? t('settingsChange.whoMac', { agent: agentName })
-        : t('settingsChange.whoComputer', { agent: agentName })
+        ? t(read ? 'settingsChange.readWhoMac' : 'settingsChange.whoMac', { agent: agentName })
+        : t(read ? 'settingsChange.readWhoComputer' : 'settingsChange.whoComputer', {
+            agent: agentName,
+          })
+  const title = read ? t('settingsChange.readTitle') : t('settingsChange.title', { count })
   const first = entry.items[0]
 
   return (
@@ -156,7 +174,7 @@ function SettingsCard({
         <PermissionRequest
           className="ks-permission ks-settings-card"
           agent={{ name: agentName, avatar: <Icon icon={Settings02Icon} size={16} /> }}
-          action={t('settingsChange.title', { count })}
+          action={title}
           target={who}
           risk="risky"
           scopes={['once']}
@@ -179,18 +197,24 @@ function SettingsCard({
             )
           }
           labels={{
-            title: () => <b>{t('settingsChange.title', { count })}</b>,
+            title: () => <b>{title}</b>,
             risk: () => t('status.needsApproval'),
             allow: () => (
               <>
                 <Icon icon={Tick02Icon} size={14} />
-                {changing ? t('settingsChange.changing') : t('settingsChange.change')}
+                {read
+                  ? changing
+                    ? t('settingsChange.revealing')
+                    : t('settingsChange.reveal')
+                  : changing
+                    ? t('settingsChange.changing')
+                    : t('settingsChange.change')}
               </>
             ),
             deny: (
               <>
                 <Icon icon={Cancel01Icon} size={14} />
-                {t('settingsChange.keep')}
+                {read ? t('settingsChange.noReveal') : t('settingsChange.keep')}
               </>
             ),
           }}
@@ -242,25 +266,31 @@ function SettingsLine({
   const outcome = entry.outcome!
   const changed = outcome.kind === 'changed'
   const undone = changed && outcome.undone === true
-  const live = changed && !undone && outcome.stale !== true
-  const stands = useStands(hostId, entry.items, live)
   const items = entry.items
+  const read = readsSecret(items)
+  // A secret's change has no undo: its old value is never kept.
+  const live = changed && !undone && outcome.stale !== true && !items.some((item) => item.secret)
+  const stands = useStands(hostId, items, live)
   const one = items.length === 1 ? items[0]! : null
   const what = (item: SettingChangeItem) => `${item.place} › ${item.name}`
   const values = one
     ? { what: what(one), from: one.from.text, to: one.to.text }
     : { count: items.length }
-  const key = undone
-    ? one
-      ? 'settingsChange.undone'
-      : 'settingsChange.undoneMany'
-    : changed
+  const key = read
+    ? changed
+      ? 'settingsChange.revealed'
+      : 'settingsChange.notRevealed'
+    : undone
       ? one
-        ? 'settingsChange.changed'
-        : 'settingsChange.changedMany'
-      : one
-        ? 'settingsChange.notChanged'
-        : 'settingsChange.notChangedMany'
+        ? 'settingsChange.undone'
+        : 'settingsChange.undoneMany'
+      : changed
+        ? one
+          ? 'settingsChange.changed'
+          : 'settingsChange.changedMany'
+        : one
+          ? 'settingsChange.notChanged'
+          : 'settingsChange.notChangedMany'
   const notes = [
     name,
     entry.device ? t('settingsChange.answeredOn', { device: entry.device.name }) : null,

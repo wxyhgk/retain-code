@@ -429,6 +429,10 @@ export class AgentManager {
     return this.parts.apiKeys.clearApiKey(agentId)
   }
 
+  readApiKey(agentId: AgentId): Promise<string | null> {
+    return this.parts.apiKeys.readApiKey(agentId)
+  }
+
   agentEnvChanged(agentId: AgentId): Promise<void> {
     return this.parts.apiKeys.agentEnvChanged(agentId)
   }

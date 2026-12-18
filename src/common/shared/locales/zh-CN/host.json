@@ -423,6 +423,7 @@
       "run": "想运行 Kettu 里的 {{path}}"
     },
     "settingsChange_other": "想修改 {{count}} 项设置",
+    "secretRead": "想读取 Kettu 设置中的一项密钥",
     "sshAccess_other": "请求 SSH 访问 {{count}} 台服务器",
     "sshExec_other": "请求在 {{count}} 台服务器执行 SSH 命令",
     "sshExecProd_other": "生产环境 SSH 命令待审核（{{count}} 台）",

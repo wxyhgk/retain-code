@@ -4535,6 +4535,7 @@
     "system": "跟随系统",
     "set": "已设置",
     "notSet": "未设置",
+    "setEnding": "已设置（结尾 …{{last}}）",
     "unlimited": "无限制",
     "agent": {
       "account": "登录",
@@ -4550,6 +4551,7 @@
       "memory": "记忆条目"
     },
     "warning": {
+      "readSecret": "智能体将看到这项密钥的完整内容。",
       "cloud": "Kettu 的账号、中继、推送、分享到 Kettu 和问题报告会跟着开或关。",
       "computer": "智能体将能读取并操作这台电脑上的应用。",
       "passwords": "智能体将可以在终端、网页和设备里输入密码和验证码。",

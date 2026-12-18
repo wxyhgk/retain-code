@@ -127,6 +127,8 @@ describe('the servers a session attaches with', () => {
       'find_settings',
       'open_settings',
       'change_settings',
+      // It shows a secret only after the user allows it in Kettu's card, in every mode.
+      'read_secret',
       // They change nothing but a new app's own folder; what an app may do, the user allows.
       'list_apps',
       'create_app',

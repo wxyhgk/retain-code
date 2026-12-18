@@ -34,6 +34,7 @@ import { SESSION_TIMINGS, type SessionManagerDeps, type SessionTimings } from '.
 import type { Live, TurnSender } from './live'
 import { agentValues, isSyntheticOnlyConfig } from './option-values'
 import { workDir } from './records'
+import { SecretScrub } from './secret-scrub'
 import { CONTINUE_AFTER_RESET_MS, knownUsed } from './thread-entries'
 import type { SessionParts } from './parts'
 
@@ -139,6 +140,8 @@ export class SessionCore {
   stopped = false
   /** The sessions in the index at launch: the only ones `removeEmpty` may remove. */
   private readonly atLaunch = new Set<string>()
+  /** Hides secrets' values in every patch before the thread keeps or sends it. */
+  private readonly secrets = new SecretScrub()
   /** When `removeEmpty` ran, kept in the index; null before that. */
   private emptySessionsRemovedAt: number | null = null
   /** Server-authoritative identity of this host for cross-host scope checks. */
@@ -592,7 +595,7 @@ export class SessionCore {
     let activity = false
     let becameNonEmpty = false
     for (const rawPatch of patches) {
-      let patch = rawPatch
+      let patch = this.secrets.scrub(live, rawPatch, (id) => live.thread.byId[id])
       if (
         patch.op === 'session.update' &&
         'lastRequest' in patch.changes &&

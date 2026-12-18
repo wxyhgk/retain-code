@@ -638,7 +638,9 @@ export class SessionAsks {
       this.core.titleOf(live),
       ask.control
         ? t(`attention.controlTree.${ask.control.kind}`, { path: ask.control.path })
-        : t('attention.settingsChange', { count: ask.items.length }),
+        : ask.items.some((item) => item.secret === 'read')
+          ? t('attention.secretRead')
+          : t('attention.settingsChange', { count: ask.items.length }),
       { id: entry.id },
     )
     const answer = new Promise<SettingsAnswer>((resolve) => {

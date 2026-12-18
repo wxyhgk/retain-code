@@ -50,6 +50,12 @@ export async function hasGlmFileKey(file: string): Promise<boolean> {
   }
 }
 
+/** The `z_ai_api_key` that `credentials.json` holds; null when it holds none. */
+export async function readGlmFileKey(file: string): Promise<string | null> {
+  const key = (await readSettings(file))[CREDENTIAL_FIELD]
+  return typeof key === 'string' && key.trim() !== '' ? key.trim() : null
+}
+
 /**
  * Inspects whether GLM Agent has credentials configured, following `glm-acp-agent`'s own
  * precedence (`Z_AI_API_KEY` env var > `credentials.json`).

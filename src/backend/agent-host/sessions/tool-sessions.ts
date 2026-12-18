@@ -342,6 +342,19 @@ export class ToolSessions {
    */
   directConfigAccess(sessionId: string): boolean {
     if (this.deps.settings().strictPermissions === true) return false
+    return this.ownerSession(sessionId)
+  }
+
+  /**
+   * Whether the session's agent may ask to read a secret of Kettu's settings, which always asks in
+   * a card: the sessions `directConfigAccess` takes, whether or not Strict permissions are on.
+   */
+  secretAccess(sessionId: string): boolean {
+    return this.ownerSession(sessionId)
+  }
+
+  /** A session the user started and talks to, outside read-only or plan mode. */
+  private ownerSession(sessionId: string): boolean {
     const live = this.core.live.get(sessionId)
     const record = live?.record ?? this.core.records.get(sessionId)
     if (!record) return false

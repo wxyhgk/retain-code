@@ -615,9 +615,13 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 4. The call returns within a minute. When it says the user has not answered yet, call it again with the same changes: it shows no second card and returns what became of this one.
 5. When the user chooses Don't change or does not answer, nothing changed: do not change those rows again unless they ask.
 
+## Secrets
+
+find_settings reads a secret only as set or not set. The secrets it says you may set (an agent's API key, a plugin's secret, a model provider's key) take the secret as one word in \`change_settings\`, or null to clear it. \`read_secret\` with a secret's id gives you its value. Both always wait for the user's card in every mode, Full access too, and a secret's change has no undo; the card and the thread show only a mask of it. Only a session the user started, outside read-only or plan mode, may read one. Set, clear or read a secret only when the user asks, use a value you read only for what they asked, and never repeat it in your replies.
+
 ## What you cannot change
 
-Secrets (API keys, tokens, the Cloudflare token) read only as set or not set. Program paths and configuration folders are picked only in a system dialog. Actions are the user's: signing in or out, adding or removing an agent, installing or uninstalling a harness, deleting archived sessions, clearing browsing data, unpublishing, adding a host, pairing a device, restarting in debug mode. For those, open the row with open_settings and let the user do it. Lists give only their count; sessions, artifacts and memory have their own tools.`
+The Cloudflare account is connected only on the page, where Cloudflare checks it. Program paths and configuration folders are picked only in a system dialog. Actions are the user's: signing in or out, adding or removing an agent, installing or uninstalling a harness, deleting archived sessions, clearing browsing data, unpublishing, adding a host, pairing a device, restarting in debug mode. For those, open the row with open_settings and let the user do it. Lists give only their count; sessions, artifacts and memory have their own tools.`
 
 const routines = () => `# Kettu's Routines
 

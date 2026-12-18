@@ -466,8 +466,9 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('settings', flags)
       ? [
-          "Settings: find_settings, open_settings and change_settings inspect or change Kettu's settings " +
-            'only when asked (sensitive rows or Strict permissions ask in a card). Topic settings.',
+          'Settings: find_settings, open_settings, change_settings and read_secret inspect or change ' +
+            "Kettu's settings only when asked (sensitive rows, secrets or Strict permissions ask in a " +
+            'card). Topic settings.',
         ]
       : []),
     ...(isGuideGroupEnabled('artifacts', flags)

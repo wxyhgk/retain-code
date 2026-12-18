@@ -430,6 +430,7 @@
     },
     "settingsChange_one": "Wants to change {{count}} setting",
     "settingsChange_other": "Wants to change {{count}} settings",
+    "secretRead": "Wants to read a secret of Kettu’s settings",
     "sshAccess_one": "Requests SSH access to {{count}} server",
     "sshAccess_other": "Requests SSH access to {{count}} servers",
     "sshExec_one": "Requests to run an SSH command on {{count}} server",

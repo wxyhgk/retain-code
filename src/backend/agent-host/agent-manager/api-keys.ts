@@ -9,16 +9,22 @@ import {
   type ApiKeyInput,
   checkApiKey,
   clearCodebuddyKey,
+  readCodebuddyKey,
   writeCodebuddyKey,
 } from '../agent-config/api-key'
 import { EXTENSIONS_FOLDER } from '../catalog'
 import type { AgentConnection, AgentInit } from '../connection'
-import { clearApiKey as clearDshKey, writeApiKey as writeDshKey } from '../dsh/credentials'
+import {
+  clearApiKey as clearDshKey,
+  readApiKey as readDshKey,
+  writeApiKey as writeDshKey,
+} from '../dsh/credentials'
 import { invalidParams } from '../errors'
 import {
   clearGlmKey,
   GLM_API_KEY_VAR,
   glmCredentialsFile,
+  readGlmFileKey,
   readGlmSignInState,
   writeGlmKey,
 } from '../glm/credentials'
@@ -100,6 +106,23 @@ export class ApiKeys {
     slot.apiKey = false
     await this.credentialsChanged(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot)
+  }
+
+  /**
+   * The key `setApiKey` keeps for a vendor agent, as its own file holds it now; null when it holds
+   * none. A key the agent's environment gives is not Kettu's and is not read.
+   */
+  async readApiKey(agentId: AgentId): Promise<string | null> {
+    const slot = this.core.registeredSlot(agentId)
+    await this.parts.detection.detectAll()
+    if (slot.def.id === 'deepseek') {
+      return readDshKey({ DSH_HOME: this.parts.harnessSettings.dshFolder(slot) })
+    }
+    if (slot.def.id === 'codebuddy') {
+      return readCodebuddyKey(this.parts.harnessSettings.settingsFile(slot))
+    }
+    if (slot.def.id === 'glm') return readGlmFileKey(this.glmCredentialsPath(slot))
+    throw invalidParams(t('agent.noApiKey', { agent: slot.def.name }))
   }
 
   async agentEnvChanged(agentId: AgentId): Promise<void> {

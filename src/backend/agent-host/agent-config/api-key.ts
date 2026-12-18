@@ -38,6 +38,13 @@ export async function writeCodebuddyKey(file: string, input: ApiKeyInput): Promi
   })
 }
 
+/** The key writeCodebuddyKey keeps in Codebuddy Code's settings.json; null when it holds none. */
+export async function readCodebuddyKey(file: string): Promise<string | null> {
+  const settings = await readSettings(file)
+  const key = isObject(settings.env) ? settings.env.CODEBUDDY_API_KEY : undefined
+  return typeof key === 'string' && key.trim() !== '' ? key.trim() : null
+}
+
 /** 清理 writeCodebuddyKey 写入的变量；若 env 变空则一并移除 env 键。 */
 export async function clearCodebuddyKey(file: string): Promise<void> {
   await clearEnvKeys(file, CODEBUDDY_KEYS)

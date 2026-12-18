@@ -37,6 +37,7 @@ import { PluginsService } from '../plugins/service'
 import { pluginsFile as kettuPluginsFile } from '../plugins/store'
 import { PluginThemeIndex } from '../plugins/theme-index'
 import { RolesService } from '../roles/service'
+import { threadSecrets } from '../sessions/secret-scrub'
 import { connectorUrl } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
@@ -763,6 +764,10 @@ export class HostPlugins {
       )
       if (changedIds.length > 0) {
         this.pluginSecrets = held
+        threadSecrets.setSource(
+          'plugins',
+          Object.values(held).flatMap((values) => Object.values(values)),
+        )
         const external = changedIds.filter((id) => !this.pendingPluginSecrets.has(id))
         if (firstLoad) {
           this.parts.memory.memory.invalidateOverviewCache()

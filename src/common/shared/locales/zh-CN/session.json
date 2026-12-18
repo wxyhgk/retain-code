@@ -213,6 +213,7 @@
     "find_settings": "查找设置",
     "open_settings": "打开设置",
     "change_settings": "修改设置",
+    "read_secret": "读取密钥",
     "control_list": "列出控制树",
     "control_read": "读取控制树",
     "control_write": "修改控制树",
@@ -2908,6 +2909,15 @@
     "granted": "临时允许"
   },
   "settingsChange": {
+    "readTitle": "显示密钥",
+    "readWhoMac": "{{agent}} 想读取这台 Mac 上 Kettu 设置中的一项密钥",
+    "readWhoComputer": "{{agent}} 想读取这台电脑上 Kettu 设置中的一项密钥",
+    "readWhoOther": "{{agent}} 想读取 {{computer}} 上 Kettu 设置中的一项密钥",
+    "reveal": "显示",
+    "revealing": "正在显示…",
+    "noReveal": "不显示",
+    "revealed": "已向智能体显示 <b>{{what}}</b>",
+    "notRevealed": "没有显示 <b>{{what}}</b>",
     "title_other": "修改 {{count}} 项设置",
     "whoMac": "{{agent}} 想修改这台 Mac 上 Kettu 的设置",
     "whoComputer": "{{agent}} 想修改这台电脑上 Kettu 的设置",

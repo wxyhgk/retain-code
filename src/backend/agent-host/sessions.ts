@@ -2289,6 +2289,10 @@ export class SessionManager {
     return this.parts.toolSessions.directConfigAccess(sessionId)
   }
 
+  secretAccess(sessionId: string): boolean {
+    return this.parts.toolSessions.secretAccess(sessionId)
+  }
+
   relaxedSurfaceAccess(sessionId: string): boolean {
     return this.parts.toolSessions.relaxedSurfaceAccess(sessionId)
   }

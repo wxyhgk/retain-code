@@ -229,6 +229,7 @@
     "find_settings": "Find settings",
     "open_settings": "Open settings",
     "change_settings": "Change settings",
+    "read_secret": "Read a secret",
     "control_list": "List control tree",
     "control_read": "Read control tree",
     "control_write": "Change control tree",
@@ -3027,6 +3028,15 @@
     "granted": "allowed for a while"
   },
   "settingsChange": {
+    "readTitle": "Show a secret",
+    "readWhoMac": "{{agent}} wants to read a secret of Kettu’s settings on this Mac",
+    "readWhoComputer": "{{agent}} wants to read a secret of Kettu’s settings on this computer",
+    "readWhoOther": "{{agent}} wants to read a secret of Kettu’s settings on {{computer}}",
+    "reveal": "Show it",
+    "revealing": "Showing…",
+    "noReveal": "Don’t show",
+    "revealed": "Showed <b>{{what}}</b> to the agent",
+    "notRevealed": "Didn’t show <b>{{what}}</b>",
     "title_one": "Change {{count}} setting",
     "title_other": "Change {{count}} settings",
     "whoMac": "{{agent}} wants to change Kettu’s settings on this Mac",

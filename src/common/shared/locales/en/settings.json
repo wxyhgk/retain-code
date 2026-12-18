@@ -4599,6 +4599,7 @@
     "system": "System",
     "set": "Set",
     "notSet": "Not set",
+    "setEnding": "Set (ends in …{{last}})",
     "unlimited": "Unlimited",
     "agent": {
       "account": "Signed in",
@@ -4614,6 +4615,7 @@
       "memory": "Memory entries"
     },
     "warning": {
+      "readSecret": "The agent will see the whole value of this secret.",
       "cloud": "Kettu’s account, relay, push, sharing to Kettu and problem reports go on or off with it.",
       "computer": "Agents will be able to read and operate the apps on this computer.",
       "passwords": "Agents will be able to type passwords and codes into terminals, pages and devices.",

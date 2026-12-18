@@ -13,16 +13,17 @@ import type {
   ThemeCallAnswer,
   ThemeCallResult,
 } from '@shared/host-control'
-import { writeLog } from '@shared/log/process-log'
+import { addLogSecret, writeLog } from '@shared/log/process-log'
 import type { MemoryBackendId } from '@shared/memory'
 import { pluginText } from '@shared/plugins'
 import { piPermissionModesEnabled, type HostSettings, type SettingsPatch } from '@shared/settings'
-import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
+import { toolId, type CatalogPlugin, type SettingId } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
 import { randomUUID as mcpId } from 'node:crypto'
 import os from 'node:os'
 import { configFolders } from '../catalog'
 import { HostError } from '../errors'
+import { threadSecrets } from '../sessions/secret-scrub'
 import { setLocale, tSettings, tSettingsEnglish } from '../i18n'
 import {
   SETTINGS_WAIT_MS,
@@ -118,6 +119,17 @@ export class HostSettingsAccess {
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
       isBotWork: (sessionId) => this.core.sessions.isBotWork(sessionId),
+      secretAccess: (sessionId) => this.core.sessions.secretAccess(sessionId),
+      setSecret: (id, item, value) => this.setSecret(id, item, value),
+      readSecret: async (id, item) => {
+        const value = await this.readSecret(id, item)
+        // It may reach an agent, so this process's log and the threads hide it from now on.
+        if (value !== null) {
+          addLogSecret(value)
+          threadSecrets.add(value)
+        }
+        return value
+      },
       ask: (sessionId, ask) => this.core.sessions.settingsAsked(sessionId, ask, SETTINGS_WAIT_MS),
       recorded: (sessionId, items) => this.core.sessions.settingsRecorded(sessionId, items),
       settle: (sessionId, entryId, outcome) =>
@@ -126,6 +138,50 @@ export class HostSettingsAccess {
       words: tSettings,
       english: tSettingsEnglish,
     })
+  }
+
+  /**
+   * Sets or clears a secret the settings tools may change, through the same calls the Settings page
+   * makes, which check it again.
+   */
+  private async setSecret(id: SettingId, item: string, value: string | null): Promise<void> {
+    if (value !== null) {
+      addLogSecret(value)
+      threadSecrets.add(value)
+    }
+    switch (id) {
+      case 'agents.api-key':
+        if (value === null) await this.core.agents.clearApiKey(item as AgentId)
+        else await this.core.agents.setApiKey(item as AgentId, { key: value })
+        return
+      case 'plugins.secret': {
+        const at = item.indexOf(':')
+        await this.parts.plugins.setPluginSecret(item.slice(0, at), item.slice(at + 1), value)
+        return
+      }
+      case 'providers.key':
+        if (value === null) await this.parts.providers.providerLibrary.clearKey(item)
+        else await this.parts.providers.providerLibrary.setKey(item, value)
+        return
+      default:
+        throw new Error(`${id} is not a secret agents may set.`)
+    }
+  }
+
+  /** The value of a secret the settings tools may change; null while it is not set. */
+  private async readSecret(id: SettingId, item: string): Promise<string | null> {
+    switch (id) {
+      case 'agents.api-key':
+        return this.core.agents.readApiKey(item as AgentId)
+      case 'plugins.secret': {
+        const at = item.indexOf(':')
+        return this.parts.plugins.secretsOf(item.slice(0, at))[item.slice(at + 1)] || null
+      }
+      case 'providers.key':
+        return this.parts.providers.providerLibrary.getSecretKey(item)
+      default:
+        throw new Error(`${id} is not a secret agents may read.`)
+    }
   }
 
   /** Effective display name of this computer: custom `remote.name` when set, else OS hostname. */
@@ -425,6 +481,15 @@ export class HostSettingsAccess {
     const memoryBackends = this.parts.plugins.plugins
       .memoryBackends(this.core.settings.locale)
       .map(({ id, name, layers }) => ({ id, name, layers }))
+    // A plugin's provider signs in as its plugin does, so only the others take a key here.
+    const providers = this.parts.providers.providerLibrary
+      .list()
+      .filter((provider) => provider.kind !== 'plugin')
+      .map(({ id, name, key }) => {
+        // Only whether a key is set; its value stays in the provider library.
+        facts[toolId('providers.key', id)] = key.set
+        return { id, name }
+      })
     return {
       agents: statuses.map((status) => ({
         id: status.id,
@@ -435,6 +500,7 @@ export class HostSettingsAccess {
       modes,
       plugins,
       memoryBackends,
+      providers,
       facts,
     }
   }

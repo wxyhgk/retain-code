@@ -3,9 +3,11 @@ import { describe, expect, it, vi } from 'vitest'
 import type { SettingsSnapshot } from '@shared/host-control'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
 import { SETTINGS_PARTS, SETTINGS_SECTIONS, settingsPlace } from '@shared/settings-catalog'
+import type { SettingChangeItem } from '@shared/thread'
 import {
   CHANGE_SETTINGS,
   FIND_SETTINGS,
+  READ_SECRET,
   SETTINGS_TOOLS,
   SettingsTools,
   type SettingsToolsDeps,
@@ -465,5 +467,286 @@ describe('SettingsTools shortcuts', () => {
     expect((await change(tools, 'U')).isError).toBe(true)
     await change(tools, '')
     expect(readFile().shortcuts.overrides).toEqual({})
+  })
+})
+
+describe('SettingsTools secrets', () => {
+  const caller = { sessionId: 's1', agentId: 'deepseek' as const, project: '/project' }
+  const KEY = 'sk-live-0123456789abcdefWXYZ'
+
+  type Decision = 'change' | 'keep' | 'expired' | 'ended'
+
+  function makeSecretTools(
+    options: {
+      direct?: boolean
+      decision?: Decision
+      secretAccess?: boolean
+      isBotWork?: boolean
+      stored?: Record<string, string>
+    } = {},
+  ) {
+    const stored = new Map(Object.entries(options.stored ?? {}))
+    const ask = vi.fn<SettingsToolsDeps['ask']>(() => ({
+      entryId: 'ask-1',
+      answer: Promise.resolve({ decision: options.decision ?? 'change' }),
+    }))
+    const recorded = vi.fn<SettingsToolsDeps['recorded']>(() => 'rec-1')
+    const settle = vi.fn<SettingsToolsDeps['settle']>(() => {})
+    const setSecret = vi.fn(async (id: string, item: string, value: string | null) => {
+      if (value === null) stored.delete(`${id}:${item}`)
+      else stored.set(`${id}:${item}`, value)
+    })
+    const readSecret = vi.fn(
+      async (id: string, item: string) => stored.get(`${id}:${item}`) ?? null,
+    )
+    const deps: SettingsToolsDeps = {
+      platform: 'darwin',
+      read: async () => ({ file: structuredClone(DEFAULT_SETTINGS), facts: {}, desktop: true }),
+      apply: async () => ({ file: structuredClone(DEFAULT_SETTINGS), facts: {}, desktop: true }),
+      setPluginSetting: vi.fn(async () => {}),
+      local: async () => ({
+        agents: [
+          { id: 'deepseek', name: 'DeepSeek', harnessId: 'deepseek' },
+          { id: 'codex', name: 'Codex', harnessId: 'codex' },
+        ],
+        harnesses: [
+          { id: 'deepseek', name: 'DeepSeek' },
+          { id: 'codex', name: 'Codex' },
+        ],
+        modes: {},
+        plugins: [
+          {
+            id: 'p0123456789ab',
+            title: 'Weather',
+            settings: [{ key: 'token', type: 'secret', title: 'Token' }],
+          },
+        ],
+        providers: [{ id: 'openai', name: 'OpenAI' }],
+        facts: {
+          'agents.api-key:deepseek': stored.has('agents.api-key:deepseek'),
+          // Codex takes no key of Kettu's.
+          'agents.api-key:codex': null,
+          'plugins.secret:p0123456789ab:token': stored.has('plugins.secret:p0123456789ab:token'),
+          'providers.key:openai': stored.has('providers.key:openai'),
+        },
+      }),
+      directAccess: () => options.direct ?? true,
+      secretAccess: () => options.secretAccess ?? true,
+      isBotWork: () => options.isBotWork ?? false,
+      setSecret,
+      readSecret,
+      ask,
+      recorded,
+      settle,
+      open: () => true,
+      words: (key, params) => (params ? `${key} ${JSON.stringify(params)}` : key),
+      english: (key) => key,
+    }
+    return { tools: new SettingsTools(deps), ask, recorded, settle, setSecret, readSecret, stored }
+  }
+
+  type Harness = ReturnType<typeof makeSecretTools>
+
+  /** Everything the tools handed the thread, as JSON, and the result. */
+  function seen(h: Harness, result: unknown): string {
+    return JSON.stringify([h.ask.mock.calls, h.recorded.mock.calls, h.settle.mock.calls, result])
+  }
+
+  const text = (result: { content: unknown[] }): string =>
+    result.content.map((part) => (part as { text?: string }).text ?? '').join('\n')
+
+  it('sets an agent API key only through a card, even with direct access', async () => {
+    const h = makeSecretTools({ direct: true })
+    const result = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.api-key:deepseek', value: `  ${KEY}  ` }],
+    })
+    expect(result.isError).not.toBe(true)
+    expect(h.ask).toHaveBeenCalledTimes(1)
+    expect(h.recorded).not.toHaveBeenCalled()
+    expect(h.setSecret).toHaveBeenCalledWith('agents.api-key', 'deepseek', KEY)
+    expect(h.settle).toHaveBeenCalledWith('s1', 'ask-1', { kind: 'changed' })
+    const item = h.ask.mock.calls[0]![1].items[0]!
+    expect(item.secret).toBe('write')
+    expect(item.from.value).toBe(false)
+    expect(item.to.value).toBe(true)
+    expect(item.to.text).toContain('WXYZ')
+    expect(seen(h, result)).not.toContain(KEY)
+    expect(seen(h, result)).not.toContain(KEY.slice(0, -4))
+  })
+
+  it('sets plugin secrets and provider keys through the same card', async () => {
+    const h = makeSecretTools()
+    const result = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [
+        { id: 'plugins.secret:p0123456789ab:token', value: KEY },
+        { id: 'providers.key:openai', value: 'short-key' },
+      ],
+    })
+    expect(result.isError).not.toBe(true)
+    expect(h.ask).toHaveBeenCalledTimes(1)
+    expect(h.setSecret).toHaveBeenCalledWith('plugins.secret', 'p0123456789ab:token', KEY)
+    expect(h.setSecret).toHaveBeenCalledWith('providers.key', 'openai', 'short-key')
+    const items = h.ask.mock.calls[0]![1].items
+    // A short secret shows none of its characters.
+    expect(items[1]!.to.text).toBe('agentSettings.set')
+    expect(seen(h, result)).not.toContain(KEY)
+    expect(seen(h, result)).not.toContain('short-key')
+  })
+
+  it.each(['keep', 'expired', 'ended'] as const)(
+    'writes nothing when the card is %s',
+    async (decision) => {
+      const h = makeSecretTools({ decision })
+      const result = await h.tools.call(caller, CHANGE_SETTINGS, {
+        changes: [{ id: 'agents.api-key:deepseek', value: KEY }],
+      })
+      expect(h.ask).toHaveBeenCalledTimes(1)
+      expect(h.setSecret).not.toHaveBeenCalled()
+      expect(result.structuredContent).toMatchObject({ changed: false })
+      expect(seen(h, result)).not.toContain(KEY)
+    },
+  )
+
+  it('clears a secret with null, and has nothing to clear when it is not set', async () => {
+    const h = makeSecretTools({ stored: { 'agents.api-key:deepseek': KEY } })
+    const result = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.api-key:deepseek', value: null }],
+    })
+    expect(result.isError).not.toBe(true)
+    expect(h.setSecret).toHaveBeenCalledWith('agents.api-key', 'deepseek', null)
+    const item = h.ask.mock.calls[0]![1].items[0]!
+    expect(item.to).toEqual({ value: false, text: 'agentSettings.notSet' })
+    expect(seen(h, result)).not.toContain(KEY)
+
+    const again = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.api-key:deepseek', value: null }],
+    })
+    expect(again.structuredContent).toMatchObject({ changed: false })
+    expect(h.ask).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses values that are no secret, without a card', async () => {
+    for (const value of [123, true, { key: KEY }, '', '   ', 'two words', 'line\nbreak', 'nul\0']) {
+      const h = makeSecretTools()
+      const result = await h.tools.call(caller, CHANGE_SETTINGS, {
+        changes: [{ id: 'agents.api-key:deepseek', value }],
+      })
+      expect(result.isError, JSON.stringify(value)).toBe(true)
+      expect(h.ask).not.toHaveBeenCalled()
+      expect(h.setSecret).not.toHaveBeenCalled()
+    }
+  })
+
+  it('refuses an agent that takes no key, the Cloudflare account and Bot work sessions', async () => {
+    const h = makeSecretTools()
+    for (const id of ['agents.api-key:codex', 'sharing.cloudflare']) {
+      const result = await h.tools.call(caller, CHANGE_SETTINGS, { changes: [{ id, value: KEY }] })
+      expect(result.isError, id).toBe(true)
+      expect(text(result), id).not.toContain(KEY)
+    }
+    const cloudflare = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'sharing.cloudflare', value: KEY }],
+    })
+    expect(text(cloudflare)).toMatch(/on the page/)
+    const bot = makeSecretTools({ isBotWork: true })
+    const refused = await bot.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.api-key:deepseek', value: KEY }],
+    })
+    expect(refused.isError).toBe(true)
+    expect(h.ask).not.toHaveBeenCalled()
+    expect(bot.ask).not.toHaveBeenCalled()
+    expect(h.setSecret).not.toHaveBeenCalled()
+  })
+
+  it('offers no undo for a secret', async () => {
+    const h = makeSecretTools({ stored: { 'agents.api-key:deepseek': KEY } })
+    const item: SettingChangeItem = {
+      id: 'agents.api-key:deepseek',
+      place: 'Agents › DeepSeek',
+      name: 'API key',
+      from: { value: false, text: 'Not set' },
+      to: { value: true, text: 'Set' },
+      secret: 'write',
+      section: 'agents',
+      item: 'deepseek',
+      row: 'api-key',
+    }
+    await expect(h.tools.undo('s1', [item])).rejects.toThrow(/undo/i)
+    // An item written without the mark is refused as well.
+    const unmarked = { ...item }
+    delete unmarked.secret
+    await expect(h.tools.undo('s1', [unmarked])).rejects.toThrow(/undo/i)
+    expect(h.setSecret).not.toHaveBeenCalled()
+  })
+
+  it('lists secrets as set or not, and says an agent may set them through a card', async () => {
+    const h = makeSecretTools({ stored: { 'providers.key:openai': KEY } })
+    const found = await h.tools.call(caller, FIND_SETTINGS, { query: 'agents.key.row' })
+    const { rows } = found.structuredContent as {
+      rows: { id: string; valueText?: string; change: string }[]
+    }
+    expect(rows.find((row) => row.id === 'providers.key:openai')).toMatchObject({
+      valueText: 'agentSettings.set',
+      change: 'asks',
+    })
+    expect(rows.find((row) => row.id === 'agents.api-key:codex')?.change).toBe('no')
+    expect(JSON.stringify(found)).not.toContain(KEY)
+    expect(h.readSecret).not.toHaveBeenCalled()
+  })
+
+  describe('read_secret', () => {
+    it('shows the value only after the user allows it, even with direct access', async () => {
+      const h = makeSecretTools({ direct: true, stored: { 'agents.api-key:deepseek': KEY } })
+      const result = await h.tools.call(caller, READ_SECRET, { id: 'agents.api-key:deepseek' })
+      expect(result.isError).not.toBe(true)
+      expect(h.ask).toHaveBeenCalledTimes(1)
+      expect(text(result)).toContain(KEY)
+      expect(result.structuredContent).toMatchObject({ revealed: true, value: KEY })
+      const item = h.ask.mock.calls[0]![1].items[0]!
+      expect(item.secret).toBe('read')
+      expect(h.settle).toHaveBeenCalledWith('s1', 'ask-1', { kind: 'changed' })
+      expect(
+        JSON.stringify([h.ask.mock.calls, h.recorded.mock.calls, h.settle.mock.calls]),
+      ).not.toContain(KEY)
+    })
+
+    it.each(['keep', 'expired', 'ended'] as const)(
+      'gives no value when the card is %s',
+      async (decision) => {
+        const h = makeSecretTools({
+          decision,
+          stored: { 'plugins.secret:p0123456789ab:token': KEY },
+        })
+        const result = await h.tools.call(caller, READ_SECRET, {
+          id: 'plugins.secret:p0123456789ab:token',
+        })
+        expect(h.ask).toHaveBeenCalledTimes(1)
+        expect(result.structuredContent).toMatchObject({ revealed: false })
+        expect(seen(h, result)).not.toContain(KEY)
+      },
+    )
+
+    it('refuses Bot work, read-only and delegated sessions without a card', async () => {
+      for (const options of [{ isBotWork: true }, { secretAccess: false }]) {
+        const h = makeSecretTools({ ...options, stored: { 'providers.key:openai': KEY } })
+        const result = await h.tools.call(caller, READ_SECRET, { id: 'providers.key:openai' })
+        expect(result.isError, JSON.stringify(options)).toBe(true)
+        expect(h.ask).not.toHaveBeenCalled()
+        expect(h.readSecret).not.toHaveBeenCalled()
+        expect(text(result)).not.toContain(KEY)
+      }
+    })
+
+    it('says a secret that is not set has nothing to read, and refuses other rows', async () => {
+      const h = makeSecretTools()
+      const unset = await h.tools.call(caller, READ_SECRET, { id: 'providers.key:openai' })
+      expect(unset.isError).not.toBe(true)
+      expect(unset.structuredContent).toMatchObject({ revealed: false })
+      for (const id of ['sharing.cloudflare', 'general.send-key', 'agents.api-key:codex']) {
+        const refused = await h.tools.call(caller, READ_SECRET, { id })
+        expect(refused.isError, id).toBe(true)
+      }
+      expect(h.ask).not.toHaveBeenCalled()
+    })
   })
 })

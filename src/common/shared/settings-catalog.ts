@@ -229,6 +229,8 @@ export interface CatalogContext {
   plugins: readonly CatalogPlugin[]
   /** Installed pluggable memory backend plugins available for routing selection. */
   memoryBackends?: readonly CatalogMemoryBackend[]
+  /** The model providers that take a key Kettu keeps, for the row of each provider's key. */
+  providers?: readonly { id: string; name: string }[]
 }
 
 export interface CatalogEntry {
@@ -248,10 +250,10 @@ export interface CatalogEntry {
   /** Values for its words' placeholders, such as a shortcut's keys, on the host's system. */
   params?(platform: Platform): Record<string, string>
   /**
-   * A row of each agent's, harness's or plugin's own page, named by its id. A plugin's row is
-   * named `pluginId:key`, one per setting the plugin declares.
+   * A row of each agent's, harness's, plugin's or model provider's own, named by its id. A
+   * plugin's row is named `pluginId:key`, one per setting the plugin declares.
    */
-  item?: 'agent' | 'harness' | 'plugin'
+  item?: 'agent' | 'harness' | 'plugin' | 'provider'
   /**
    * For a row whose words are the plugin's own: its name and description as they are, in place of
    * the catalog's keys.
@@ -2894,6 +2896,19 @@ const ENTRIES = {
     part: 'host',
     kind: 'list',
   },
+  'providers.key': {
+    section: 'providers',
+    row: 'providers-list',
+    group: 'providers.list.group',
+    name: 'agents.key.row',
+    keywords: 'providers.keywords',
+    part: 'host',
+    kind: 'secret',
+    item: 'provider',
+    on: (ctx, item) => (ctx.providers ?? []).some((provider) => provider.id === item),
+    // The list holds every provider's key; no page of its own does.
+    target: () => ({ item: null, row: 'providers-list' }),
+  },
   'providers.discovered': {
     section: 'providers',
     row: 'providers-discovered',
@@ -4159,7 +4174,9 @@ export function presentRows(ctx: CatalogContext): { id: SettingId; item: string 
             ? ctx.plugins.flatMap((plugin) =>
                 plugin.settings.map((setting) => `${plugin.id}:${setting.key}`),
               )
-            : [null]
+            : entry.item === 'provider'
+              ? (ctx.providers ?? []).map((provider) => provider.id)
+              : [null]
     for (const item of items) if (present(entry, ctx, item)) rows.push({ id, item })
   }
   return rows

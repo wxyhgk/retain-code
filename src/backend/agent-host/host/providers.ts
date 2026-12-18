@@ -21,6 +21,7 @@ import { ProviderLibrary, type ProviderLibraryService } from '../providers'
 import { AgentProviderManager } from '../providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from '../providers/migration'
 import { createHostProviderLibraryPort } from '../providers/port'
+import { threadSecrets } from '../sessions/secret-scrub'
 import {
   agentProvidersFile,
   type AgentProvidersFile,
@@ -92,6 +93,12 @@ export class HostProviders {
     this._providers = this._providerLibrary
     this._agentProvidersStore = agentProvidersFile(options.userDataPath, log)
     this._providerLibrary.onChange(() => {
+      // The keys the threads hide follow the library, set, cleared or pushed from main.
+      const library = this._providerLibrary
+      threadSecrets.setSource(
+        'providers',
+        library.list().flatMap(({ id }) => library.getSecretKey(id) ?? []),
+      )
       this.core.hub.broadcast({ type: 'providers.changed' })
     })
   }
