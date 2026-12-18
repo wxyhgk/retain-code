@@ -1,14 +1,14 @@
 // Builds the app icons, the tray's images, the renderer's icon, fox and glyphs, the README's lockups
 // and the macOS disk image's backgrounds from the icon's drawing in tools/brand/fox.mjs, Kettu's
 // daytime snowfield illustration in tools/brand/snowfield-day.jpg and the wordmark in
-// src/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`. No dependencies but the
+// src/common/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`. No dependencies but the
 // Inter font the backgrounds' text is set in.
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { app, BrowserWindow } from 'electron'
-import { lockupGeometry, WORDMARK } from '../../src/shared/brand.ts'
+import { lockupGeometry, WORDMARK } from '../../src/common/shared/brand.ts'
 import { DMG_LAYOUT } from './dmg-layout.mjs'
 import {
   APP_ICON_VARIANTS,
@@ -277,20 +277,20 @@ async function main() {
   const write = (path, text) => writeFileSync(path, `${text}\n`)
   write(join(assets, 'lockup-horizontal.svg'), lockupSvg('horizontal', 100, INK))
   write(join(assets, 'lockup-horizontal-dark.svg'), lockupSvg('horizontal', 100, PAPER))
-  writeFileSync(join(root, 'src/renderer/src/assets/kettu-icon.svg'), foxSvg('tile'))
+  writeFileSync(join(root, 'src/frontend/renderer/src/assets/kettu-icon.svg'), foxSvg('tile'))
   for (const variant of APP_ICON_VARIANTS) {
     if (variant === 'kettu') continue
     writeFileSync(
-      join(root, `src/renderer/src/assets/kettu-icon-${variant}.svg`),
+      join(root, `src/frontend/renderer/src/assets/kettu-icon-${variant}.svg`),
       appIconSvg(variant, 'tile'),
     )
   }
   // The fox without its tile, one drawing for light and dark grounds.
-  writeFileSync(join(root, 'src/renderer/src/assets/kettu-fox.svg'), foxMarkSvg())
+  writeFileSync(join(root, 'src/frontend/renderer/src/assets/kettu-fox.svg'), foxMarkSvg())
   // The launch cover's fox, masks the renderer fills with the theme's text color.
   for (const ground of ['dark', 'light']) {
     writeFileSync(
-      join(root, `src/renderer/src/assets/kettu-glyph-on-${ground}.svg`),
+      join(root, `src/frontend/renderer/src/assets/kettu-glyph-on-${ground}.svg`),
       glyphSvg('tray', { color: '#fff', ground }),
     )
   }
@@ -317,7 +317,7 @@ async function main() {
   }
   writeFileSync(join(build, 'icon.ico'), ico(pngs))
 
-  // Runtime selectable app icons, read by src/main/app-icon.ts on macOS (Dock), Linux and Windows.
+  // Runtime selectable app icons, read by src/backend/main/app-icon.ts on macOS (Dock), Linux and Windows.
   const appIconsDir = join(root, 'resources', 'app-icons')
   rmSync(appIconsDir, { recursive: true, force: true })
   mkdirSync(appIconsDir, { recursive: true })
@@ -333,7 +333,7 @@ async function main() {
     writeFileSync(join(appIconsDir, `${variant}.ico`), ico(variantPngs))
   }
 
-  // The tray's images, read by src/main/tray.ts, all from one map: the macOS menu bar's template
+  // The tray's images, read by src/backend/main/tray.ts, all from one map: the macOS menu bar's template
   // image, and the glyph in black and in white for Windows (.ico, filling the square) and Linux
   // (PNG, padded on a 20 pt canvas). The icon is the same in every state.
   const tray = join(root, 'resources', 'tray')

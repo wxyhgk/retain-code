@@ -17,7 +17,7 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "paths": {
-      "@shared/*": ["./src/shared/*"]
+      "@shared/*": ["./src/common/shared/*"]
     }
   },
   "include": [
@@ -28,25 +28,25 @@
     "vite.daemon.config.mts",
     "vite.web.config.mts",
     "vite.viewers.config.mts",
-    "src/account-server/**/*",
-    "src/main/**/*",
+    "src/server/account-server/**/*",
+    "src/backend/main/**/*",
     "native/bridge/version.json",
-    "src/preload/**/*",
-    "src/shared/**/*",
-    "src/node/**/*",
-    "src/agent-host/**/*",
-    "src/terminal-host/**/*",
-    "src/device-host/**/*",
-    "src/plugin-host/**/*",
-    "src/remote-host/**/*",
-    "src/daemon/**/*"
+    "src/frontend/preload/**/*",
+    "src/common/shared/**/*",
+    "src/common/node/**/*",
+    "src/backend/agent-host/**/*",
+    "src/backend/terminal-host/**/*",
+    "src/backend/device-host/**/*",
+    "src/backend/plugin-host/**/*",
+    "src/backend/remote-host/**/*",
+    "src/server/daemon/**/*"
   ],
   // The page runtime runs in an artifact's page, and the web project checks it with the DOM's types.
   // The shared package's own globals are for its own check alone; Node's types replace them here.
   "exclude": [
-    "src/shared/artifact-runtime/runtime.ts",
-    "src/shared/artifact-runtime/runtime.test.ts",
-    "src/shared/runtime.d.ts",
-    "src/shared/node_modules"
+    "src/common/shared/artifact-runtime/runtime.ts",
+    "src/common/shared/artifact-runtime/runtime.test.ts",
+    "src/common/shared/runtime.d.ts",
+    "src/common/shared/node_modules"
   ]
 }

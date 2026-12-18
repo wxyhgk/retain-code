@@ -23,9 +23,9 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-const MARKS_DIR = 'src/renderer/src/components/agents/marks'
-const TOKENS = 'src/renderer/src/styles/tokens.css'
-const BRAND_FOX = 'src/renderer/src/assets/kettu-fox.svg'
+const MARKS_DIR = 'src/frontend/renderer/src/components/agents/marks'
+const TOKENS = 'src/frontend/renderer/src/styles/tokens.css'
+const BRAND_FOX = 'src/frontend/renderer/src/assets/kettu-fox.svg'
 const TEXT_COLOR = '#f2f2f7'
 const AGENT_DOTS = ['teal', 'violet', 'amber', 'rose', 'green', 'slate']
 const TOKENS_USED = [

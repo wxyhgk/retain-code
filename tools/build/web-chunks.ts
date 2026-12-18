@@ -32,7 +32,11 @@ const STAGES: readonly Stage[] = [
   },
   {
     name: 'pages',
-    roots: ['web/pairing-page.tsx', 'web/hosted/account-page.tsx', '../../shared/remote/pair.ts'],
+    roots: [
+      'web/pairing-page.tsx',
+      'web/hosted/account-page.tsx',
+      '../../../common/shared/remote/pair.ts',
+    ],
   },
   {
     name: 'app',

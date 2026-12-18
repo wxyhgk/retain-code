@@ -2,9 +2,9 @@ out
 dist
 pnpm-lock.yaml
 .worktrees
-src/renderer/src/lib/cn-tables.ts
+src/frontend/renderer/src/lib/cn-tables.ts
 native/ios-device/target
 native/mcp-bridge/target
-src/renderer/src/components/affect
+src/frontend/renderer/src/components/affect
 packages/plugin-chemistry/vendor
 packages/plugin-chemistry/sh.kettu

@@ -1,9 +1,9 @@
 // @ts-check
 // 在发版 publish 阶段生成并签名 Tier 3 客户端原生插件发版清单 `native-plugins-manifest.json`。
-// 复用与客户端 `src/main/native-plugins/manifest.ts` 完全一致的规范化 JSON 与 Ed25519 签名规则：
+// 复用与客户端 `src/backend/main/native-plugins/manifest.ts` 完全一致的规范化 JSON 与 Ed25519 签名规则：
 //   - 条目二进制签名：sign("kettu-island\n" + binaryBytes, UPDATE_SIGNING_KEY)
 //   - 清单顶层签名：sign("kettu-native-plugins-manifest-v1\n" + canonicalJson(unsigned), UPDATE_SIGNING_KEY)
-// 并用 `src/main/update-keys.json` 内置的 `release.current` 公钥反向验签自检后落盘。
+// 并用 `src/backend/main/update-keys.json` 内置的 `release.current` 公钥反向验签自检后落盘。
 // 零第三方依赖。
 
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
@@ -31,7 +31,7 @@ const DEFAULT_SIGNING_IDENTITY = 'KettuAI · Team 5PY8L3B2PV'
 const SAFE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
 
 /**
- * 递归按字典序规范化序列化 JSON，与 `src/main/native-plugins/manifest.ts` 保持字节级一致。
+ * 递归按字典序规范化序列化 JSON，与 `src/backend/main/native-plugins/manifest.ts` 保持字节级一致。
  *
  * @param {unknown} value
  * @returns {string}
@@ -48,14 +48,15 @@ export function canonicalJson(value) {
 }
 
 /**
- * 从 `src/main/island/protocol.ts` 解析 `ISLAND_PROTOCOL` 整数版本号，避免发版脚本与客户端协议漂移。
+ * 从 `src/backend/main/island/protocol.ts` 解析 `ISLAND_PROTOCOL` 整数版本号，避免发版脚本与客户端协议漂移。
  *
  * @param {string} [protocolFilePath]
  * @returns {number}
  */
 export function readIslandProtocolVersion(protocolFilePath) {
   const filePath =
-    protocolFilePath ?? fileURLToPath(new URL('../../src/main/island/protocol.ts', import.meta.url))
+    protocolFilePath ??
+    fileURLToPath(new URL('../../src/backend/main/island/protocol.ts', import.meta.url))
   const text = readFileSync(filePath, 'utf8')
   const match = /\bexport\s+const\s+ISLAND_PROTOCOL\s*=\s*(\d+)\b/.exec(text)
   if (!match) {
@@ -87,7 +88,7 @@ export function readProtocolBridgeVersion(versionFilePath) {
 
 /**
  * The release asset of one bridge build, as `protocolBridgeAssetName` in
- * `src/shared/protocol-bridge.ts` names it.
+ * `src/common/shared/protocol-bridge.ts` names it.
  *
  * @param {string} version
  * @param {string} platform
@@ -99,14 +100,15 @@ export function protocolBridgeAssetName(version, platform, arch) {
 }
 
 /**
- * 从 `src/main/update-keys.json` 读取当前发布公钥（32 字节原始 base64）。
+ * 从 `src/backend/main/update-keys.json` 读取当前发布公钥（32 字节原始 base64）。
  *
  * @param {string} [keysFilePath]
  * @returns {string}
  */
 export function readCurrentReleasePublicKey(keysFilePath) {
   const filePath =
-    keysFilePath ?? fileURLToPath(new URL('../../src/main/update-keys.json', import.meta.url))
+    keysFilePath ??
+    fileURLToPath(new URL('../../src/backend/main/update-keys.json', import.meta.url))
   /** @type {{ release?: { current?: string } }} */
   const parsed = JSON.parse(readFileSync(filePath, 'utf8'))
   const current = parsed.release?.current
@@ -134,7 +136,7 @@ function toEd25519PublicKey(rawBase64) {
 }
 
 /**
- * 拼装版本下载链接，与 `src/main/update-sources.ts` 的 `releaseFileUrl` 保持一致。
+ * 拼装版本下载链接，与 `src/backend/main/update-sources.ts` 的 `releaseFileUrl` 保持一致。
  *
  * @param {string} baseUrl
  * @param {string} version

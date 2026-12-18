@@ -13,38 +13,38 @@ const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
 // Directories where tests are disallowed by AGENTS.md (UI rendering, layout/view-models, desktop
 // chrome, copy, vendor scrapers, harness installers, request inspectors, tooling).
 const FORBIDDEN_TEST_PREFIXES = [
-  'src/renderer/src/features/',
-  'src/renderer/src/components/',
-  'src/renderer/src/app/',
-  'src/renderer/src/viewers/',
-  'src/renderer/src/lib/',
-  'src/renderer/src/stores/',
-  'src/main/island/',
-  'src/agent-host/vendor-usage/',
-  'src/agent-host/harnesses/',
-  'src/agent-host/model-requests/',
+  'src/frontend/renderer/src/features/',
+  'src/frontend/renderer/src/components/',
+  'src/frontend/renderer/src/app/',
+  'src/frontend/renderer/src/viewers/',
+  'src/frontend/renderer/src/lib/',
+  'src/frontend/renderer/src/stores/',
+  'src/backend/main/island/',
+  'src/backend/agent-host/vendor-usage/',
+  'src/backend/agent-host/harnesses/',
+  'src/backend/agent-host/model-requests/',
   'tools/',
 ]
 
 // Audited security, isolation, privacy, or sign-in boundary tests explicitly permitted inside
 // otherwise UI/non-core directories. Keep this list tight; new entries require a real boundary.
 const ALLOWED_CORE_EXCEPTIONS = new Set([
-  'src/renderer/src/app/host-sessions.test.ts',
-  'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
-  'src/renderer/src/lib/host.test.ts',
-  'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
-  'src/renderer/src/lib/protected-surface-core.test.ts',
-  'src/renderer/src/stores/artifacts-isolation.test.ts',
-  'src/renderer/src/stores/media-grants.test.ts',
-  'src/renderer/src/stores/store-sync.test.ts',
-  'src/renderer/src/stores/web-previews.test.ts',
-  'src/agent-host/harnesses/sign-in-refresh.test.ts',
-  'src/agent-host/vendor-usage/stored-sign-in.test.ts',
+  'src/frontend/renderer/src/app/host-sessions.test.ts',
+  'src/frontend/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
+  'src/frontend/renderer/src/lib/host.test.ts',
+  'src/frontend/renderer/src/lib/markdown-reader-safe-html.test.ts',
+  'src/frontend/renderer/src/lib/protected-surface-core.test.ts',
+  'src/frontend/renderer/src/stores/artifacts-isolation.test.ts',
+  'src/frontend/renderer/src/stores/media-grants.test.ts',
+  'src/frontend/renderer/src/stores/store-sync.test.ts',
+  'src/frontend/renderer/src/stores/web-previews.test.ts',
+  'src/backend/agent-host/harnesses/sign-in-refresh.test.ts',
+  'src/backend/agent-host/vendor-usage/stored-sign-in.test.ts',
 ])
 
-// Only `src/agent-host/integration/**/*.test.ts` may use a wildcard in INTEGRATION_TESTS; other
+// Only `src/backend/agent-host/integration/**/*.test.ts` may use a wildcard in INTEGRATION_TESTS; other
 // forked tests must be listed explicitly so pure unit tests are never pulled into cold forks.
-const ALLOWED_INTEGRATION_GLOBS = new Set(['src/agent-host/integration/**/*.test.ts'])
+const ALLOWED_INTEGRATION_GLOBS = new Set(['src/backend/agent-host/integration/**/*.test.ts'])
 
 const REACT_DOM_IMPORT_RE = /\bfrom\s+['"]react-dom(?:\/[^'"]+)?['"]/
 const RENDERER_LOCALE_IMPORT_RE = /\bfrom\s+['"]@shared\/locales\//
@@ -132,12 +132,12 @@ for (const rel of files) {
     }
   }
 
-  // 3. Keep src/agent-host/ root clean: root test files must pair 1:1 with a root source module.
-  if (/^src\/agent-host\/[^/]+\.test\.ts$/.test(rel)) {
+  // 3. Keep src/backend/agent-host/ root clean: root test files must pair 1:1 with a root source module.
+  if (/^src\/backend\/agent-host\/[^/]+\.test\.ts$/.test(rel)) {
     const pairedSource = rel.replace(/\.test\.ts$/, '.ts')
     if (!existsSync(join(ROOT, pairedSource))) {
       errors.push(
-        `${rel}: orphan test file in src/agent-host/ root (no matching ${pairedSource}); place under a domain subdir or src/agent-host/integration/`,
+        `${rel}: orphan test file in src/backend/agent-host/ root (no matching ${pairedSource}); place under a domain subdir or src/backend/agent-host/integration/`,
       )
     }
   }
@@ -148,7 +148,7 @@ for (const rel of files) {
   if (REACT_DOM_IMPORT_RE.test(text)) {
     errors.push(`${rel}: React DOM rendering tests are disallowed by AGENTS.md`)
   }
-  if (rel.startsWith('src/renderer/') && RENDERER_LOCALE_IMPORT_RE.test(text)) {
+  if (rel.startsWith('src/frontend/renderer/') && RENDERER_LOCALE_IMPORT_RE.test(text)) {
     errors.push(`${rel}: locale copy assertions in renderer tests are disallowed by AGENTS.md`)
   }
   if (SOURCE_CSS_TSX_READ_RE.test(text)) {

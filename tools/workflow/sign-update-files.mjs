@@ -40,7 +40,7 @@ if (key.asymmetricKeyType !== 'ed25519') fail('UPDATE_SIGNING_KEY is not an Ed25
 
 /** @type {{ release: { current: string } }} */
 const keys = JSON.parse(
-  readFileSync(new URL('../../src/main/update-keys.json', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../src/backend/main/update-keys.json', import.meta.url), 'utf8'),
 )
 const current = createPublicKey({
   key: {

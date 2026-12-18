@@ -187,7 +187,7 @@ function cuaDriverNotice(root: string): Notice | null {
 
 /** The licenses of the adapted SVG marks shipped by the renderer. */
 export function agentMarkNotice(root: string): Notice {
-  const file = 'src/renderer/src/components/agents/marks/LICENSES.txt'
+  const file = 'src/frontend/renderer/src/components/agents/marks/LICENSES.txt'
   return {
     name: 'Harness artwork',
     version: '',

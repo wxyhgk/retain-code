@@ -1,0 +1,1252 @@
+import {
+  lstat,
+  mkdir,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT, isDirectoryReadError } from '@shared/files'
+import { copyName, FilesService } from './files'
+import { createExec, type Exec } from './git/exec'
+import { tempFolder } from './testing/temp'
+
+const noGit: Exec = async () => ({
+  code: null,
+  stdout: '',
+  stderr: '',
+  failure: 'not-found',
+  message: 'git is not installed',
+})
+
+async function setup(exec: Exec = noGit) {
+  const base = await realpath(await tempFolder('kettu-files-'))
+  const root = path.join(base, 'project')
+  const outside = path.join(base, 'outside')
+  await mkdir(root)
+  await mkdir(outside)
+  const trashed: string[][] = []
+  const files = new FilesService({
+    exec,
+    platform: process.platform === 'win32' ? 'win32' : 'darwin',
+    media: async () => null,
+    describeMedia: async () => null,
+    trash: async (paths) => {
+      trashed.push(paths)
+    },
+  })
+  return { root, outside, files, trashed }
+}
+
+const exists = (file: string) =>
+  lstat(file).then(
+    () => true,
+    () => false,
+  )
+
+const rejectsWith = (run: Promise<unknown>, code: string) =>
+  expect(run).rejects.toMatchObject({ code })
+
+describe('replacing text across files', () => {
+  it('replaces literal text inside the project alone, and leaves what it cannot write', async () => {
+    const { root, outside, files } = await setup()
+    await writeFile(path.join(root, 'a.txt'), 'a.b A.B axb')
+    await writeFile(path.join(root, 'binary'), Buffer.from([0x61, 0x2e, 0x62, 0]))
+    await writeFile(path.join(root, 'latin'), Buffer.from([0x61, 0x2e, 0x62, 0xe9]))
+    await writeFile(path.join(outside, 'secret.txt'), 'a.b')
+    if (process.platform !== 'win32') await symlink(outside, path.join(root, 'away'))
+    const paths = ['a.txt', 'binary', 'latin', 'away/secret.txt', 'gone.txt']
+    expect(await files.replaceText(root, paths, 'a.b', '$&1')).toEqual({
+      replaced: 2,
+      files: 1,
+      failed: ['binary', 'latin', 'away/secret.txt', 'gone.txt'],
+    })
+    expect(await readFile(path.join(root, 'a.txt'), 'utf8')).toBe('$&1 $&1 axb')
+    expect(await readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('a.b')
+    await rejectsWith(files.replaceText(root, ['.git/config'], 'a', 'b'), 'invalid_params')
+  })
+
+  it('matches case when asked', async () => {
+    const { root, files } = await setup()
+    await writeFile(path.join(root, 'a.txt'), 'id ID')
+    expect(await files.search(root, 'ID', true)).toMatchObject({ matches: [{ text: 'id ID' }] })
+    expect(await files.search(root, 'Id', true)).toMatchObject({ matches: [] })
+    await files.replaceText(root, ['a.txt'], 'ID', 'key', true)
+    expect(await readFile(path.join(root, 'a.txt'), 'utf8')).toBe('id key')
+  })
+})
+
+describe('copyName', () => {
+  it('puts the copy before the extension, and not in a dot file or a folder', () => {
+    expect(copyName('a.ts', 1, false)).toBe('a copy.ts')
+    expect(copyName('a.test.ts', 2, false)).toBe('a.test copy 2.ts')
+    expect(copyName('.env', 1, false)).toBe('.env copy')
+    expect(copyName('v1.2', 1, true)).toBe('v1.2 copy')
+  })
+})
+
+describe('FilesService file operations', () => {
+  it('creates a file or folder with the folders above it, and never replaces one', async () => {
+    const { root, files } = await setup()
+    await files.create(root, 'a/b/c.ts', 'file')
+    expect(await readFile(path.join(root, 'a/b/c.ts'), 'utf8')).toBe('')
+    await files.create(root, 'a/d', 'folder')
+    expect((await lstat(path.join(root, 'a/d'))).isDirectory()).toBe(true)
+    await writeFile(path.join(root, 'a/b/c.ts'), 'kept')
+    await rejectsWith(files.create(root, 'a/b/c.ts', 'file'), 'conflict')
+    await rejectsWith(files.create(root, 'a/d', 'folder'), 'conflict')
+    expect(await readFile(path.join(root, 'a/b/c.ts'), 'utf8')).toBe('kept')
+  })
+
+  it('refuses paths out of the project, the project itself and .git', async () => {
+    const { root, outside, files } = await setup()
+    await mkdir(path.join(root, '.git'))
+    await symlink(outside, path.join(root, 'away'))
+    for (const bad of ['../x', '/x', 'a/../../x', '', '.', '.git/config', 'a/.git']) {
+      await rejectsWith(files.create(root, bad, 'file'), 'invalid_params')
+    }
+    await rejectsWith(files.create(root, 'away/x', 'file'), 'invalid_params')
+    await rejectsWith(files.create(root, 'away/deeper/x', 'folder'), 'invalid_params')
+    expect(await exists(path.join(outside, 'x'))).toBe(false)
+    expect(await exists(path.join(outside, 'deeper'))).toBe(false)
+  })
+
+  it('renames and moves without replacing what is there', async () => {
+    const { root, files } = await setup()
+    await writeFile(path.join(root, 'a.ts'), 'a')
+    await writeFile(path.join(root, 'b.ts'), 'b')
+    await rejectsWith(files.rename(root, 'a.ts', 'b.ts'), 'conflict')
+    expect(await readFile(path.join(root, 'b.ts'), 'utf8')).toBe('b')
+    await files.rename(root, 'a.ts', 'src/lib/a2.ts')
+    expect(await readFile(path.join(root, 'src/lib/a2.ts'), 'utf8')).toBe('a')
+    expect(await exists(path.join(root, 'a.ts'))).toBe(false)
+    await files.rename(root, 'b.ts', 'B.ts')
+    expect(await readFile(path.join(root, 'B.ts'), 'utf8')).toBe('b')
+    await rejectsWith(files.rename(root, 'missing.ts', 'm.ts'), 'not_found')
+  })
+
+  it('never moves a folder into itself, out of the project or into .git', async () => {
+    const { root, outside, files } = await setup()
+    await mkdir(path.join(root, 'src/inner'), { recursive: true })
+    await mkdir(path.join(root, '.git'))
+    await writeFile(path.join(root, 'f.ts'), 'f')
+    await symlink(outside, path.join(root, 'away'))
+    await rejectsWith(files.rename(root, 'src', 'src/inner/src'), 'invalid_params')
+    await rejectsWith(files.rename(root, 'f.ts', 'away/f.ts'), 'invalid_params')
+    await rejectsWith(files.rename(root, 'f.ts', '../f.ts'), 'invalid_params')
+    await rejectsWith(files.rename(root, 'f.ts', '.git/f.ts'), 'invalid_params')
+    await rejectsWith(files.rename(root, '.git', 'git'), 'invalid_params')
+    expect(await exists(path.join(outside, 'f.ts'))).toBe(false)
+    expect(await exists(path.join(root, 'f.ts'))).toBe(true)
+  })
+
+  it('moves a link itself, never what it points to', async () => {
+    const { root, outside, files } = await setup()
+    await writeFile(path.join(outside, 'secret'), 's')
+    await symlink(path.join(outside, 'secret'), path.join(root, 'link'))
+    await files.rename(root, 'link', 'moved')
+    expect(await readlink(path.join(root, 'moved'))).toBe(path.join(outside, 'secret'))
+    expect(await readFile(path.join(outside, 'secret'), 'utf8')).toBe('s')
+  })
+
+  it('copies under a free name, links as links, and never a folder into itself', async () => {
+    const { root, outside, files } = await setup()
+    await mkdir(path.join(root, 'dir'))
+    await writeFile(path.join(root, 'dir/a.ts'), 'a')
+    await symlink(outside, path.join(root, 'dir/away'))
+    expect(await files.copy(root, ['dir/a.ts'], 'dir')).toEqual(['dir/a copy.ts'])
+    expect(await files.copy(root, ['dir/a.ts'], 'dir')).toEqual(['dir/a copy 2.ts'])
+    expect(await files.copy(root, ['dir/a.ts', 'dir'], '')).toEqual(['a.ts', 'dir copy'])
+    expect(await readFile(path.join(root, 'dir copy/a.ts'), 'utf8')).toBe('a')
+    expect((await lstat(path.join(root, 'dir copy/away'))).isSymbolicLink()).toBe(true)
+    await rejectsWith(files.copy(root, ['dir'], 'dir'), 'invalid_params')
+    await rejectsWith(files.copy(root, ['dir/a.ts'], 'dir/away'), 'invalid_params')
+    await rejectsWith(files.copy(root, ['dir/a.ts'], '..'), 'invalid_params')
+  })
+
+  it('trashes absolute paths, deletes for good only when asked, and skips what is gone', async () => {
+    const { root, outside, files, trashed } = await setup()
+    await mkdir(path.join(root, 'dir'))
+    await writeFile(path.join(root, 'dir/a.ts'), 'a')
+    await writeFile(path.join(outside, 'kept'), 'k')
+    await symlink(path.join(outside, 'kept'), path.join(root, 'link'))
+    await files.delete(root, ['dir/a.ts', 'gone.ts', 'nowhere/gone.ts'], false)
+    expect(trashed).toEqual([[path.join(root, 'dir', 'a.ts')]])
+    expect(await exists(path.join(root, 'dir/a.ts'))).toBe(true)
+    await files.delete(root, ['dir', 'link'], true)
+    expect(await exists(path.join(root, 'dir'))).toBe(false)
+    expect(await exists(path.join(root, 'link'))).toBe(false)
+    expect(await readFile(path.join(outside, 'kept'), 'utf8')).toBe('k')
+    await mkdir(path.join(root, '.git'))
+    await rejectsWith(files.delete(root, ['.git'], true), 'invalid_params')
+    await rejectsWith(files.delete(root, ['..'], true), 'invalid_params')
+    await rejectsWith(files.delete(root, ['link/../..'], true), 'invalid_params')
+    expect(await exists(path.join(root, '.git'))).toBe(true)
+  })
+})
+
+describe("FilesService bytes for a plugin's editor", () => {
+  it('reads a file of the project and none outside it', async () => {
+    const { root, outside, files } = await setup()
+    await writeFile(path.join(root, 'a.bin'), Buffer.from([0, 255]))
+    await writeFile(path.join(outside, 'secret'), 's')
+    await symlink(path.join(outside, 'secret'), path.join(root, 'link'))
+    const read = async (offset: number, length: number) => {
+      const { bytes, size } = await files.readBytes(root, 'a.bin', offset, length)
+      return [size, ...bytes]
+    }
+    expect(await read(0, 16)).toEqual([2, 0, 255])
+    expect(await read(1, 1)).toEqual([2, 255])
+    expect(await read(9, 16)).toEqual([2])
+    await expect(files.readBytes(root, 'link', 0, 16)).rejects.toThrow()
+    await expect(files.readBytes(root, '../secret', 0, 16)).rejects.toThrow()
+  })
+})
+
+describe('FilesService uploads', () => {
+  const bytes = (text: string) => new TextEncoder().encode(text).buffer as ArrayBuffer
+
+  it('puts bytes or a granted file in a folder, over what is there only when replacing', async () => {
+    const { root, outside, files } = await setup()
+    await mkdir(path.join(root, 'dir'))
+    await files.upload(root, 'dir/a.txt', { bytes: bytes('one') }, false)
+    expect(await readFile(path.join(root, 'dir/a.txt'), 'utf8')).toBe('one')
+    await files.upload(root, 'empty', { bytes: new ArrayBuffer(0) }, false)
+    expect(await readFile(path.join(root, 'empty'), 'utf8')).toBe('')
+    await rejectsWith(files.upload(root, 'dir/a.txt', { bytes: bytes('two') }, false), 'conflict')
+    expect(await readFile(path.join(root, 'dir/a.txt'), 'utf8')).toBe('one')
+    await files.upload(root, 'dir/a.txt', { bytes: bytes('two') }, true)
+    expect(await readFile(path.join(root, 'dir/a.txt'), 'utf8')).toBe('two')
+    await writeFile(path.join(outside, 'picked.txt'), 'picked')
+    await files.upload(root, 'picked.txt', { path: path.join(outside, 'picked.txt') }, false)
+    expect(await readFile(path.join(root, 'picked.txt'), 'utf8')).toBe('picked')
+    await rejectsWith(files.upload(root, 'dir', { bytes: bytes('x') }, true), 'invalid_params')
+    expect((await lstat(path.join(root, 'dir'))).isDirectory()).toBe(true)
+    await rejectsWith(
+      files.upload(root, 'nowhere/a.txt', { bytes: bytes('x') }, false),
+      'not_found',
+    )
+    expect(await exists(path.join(root, 'nowhere'))).toBe(false)
+  })
+
+  it('replaces a link itself, and never writes through one', async () => {
+    const { root, outside, files } = await setup()
+    await writeFile(path.join(outside, 'secret'), 's')
+    await symlink(path.join(outside, 'secret'), path.join(root, 'link'))
+    await symlink(path.join(outside, 'missing'), path.join(root, 'dangling'))
+    await rejectsWith(files.upload(root, 'link', { bytes: bytes('x') }, false), 'conflict')
+    await rejectsWith(files.upload(root, 'dangling', { bytes: bytes('x') }, false), 'conflict')
+    const picked = { path: path.join(outside, 'secret') }
+    await rejectsWith(files.upload(root, 'dangling', picked, false), 'conflict')
+    expect(await exists(path.join(outside, 'missing'))).toBe(false)
+    await files.upload(root, 'link', { bytes: bytes('x') }, true)
+    expect((await lstat(path.join(root, 'link'))).isSymbolicLink()).toBe(false)
+    expect(await readFile(path.join(root, 'link'), 'utf8')).toBe('x')
+    expect(await readFile(path.join(outside, 'secret'), 'utf8')).toBe('s')
+  })
+
+  it('refuses paths out of the project, into .git or through a link that leaves', async () => {
+    const { root, outside, files } = await setup()
+    await mkdir(path.join(root, '.git'))
+    await symlink(outside, path.join(root, 'away'))
+    for (const bad of ['../x', '/x', '', '.', '.git/x', 'a/.git', 'away/x', 'a/../../x']) {
+      await rejectsWith(files.upload(root, bad, { bytes: bytes('x') }, true), 'invalid_params')
+    }
+    expect(await exists(path.join(outside, 'x'))).toBe(false)
+    expect(await exists(path.join(root, '.git/x'))).toBe(false)
+  })
+
+  it('copies a granted folder with links as links and no .git, merging only when replacing', async () => {
+    const { root, outside, files } = await setup()
+    const drop = path.join(outside, 'drop')
+    await mkdir(path.join(drop, 'sub'), { recursive: true })
+    await mkdir(path.join(drop, '.git'))
+    await writeFile(path.join(drop, 'a.txt'), 'a')
+    await writeFile(path.join(drop, 'sub/b.txt'), 'b')
+    await writeFile(path.join(drop, '.git/HEAD'), 'ref')
+    await symlink('a.txt', path.join(drop, 'link'))
+    await files.upload(root, 'drop', { path: drop }, false)
+    expect(await readFile(path.join(root, 'drop/a.txt'), 'utf8')).toBe('a')
+    expect(await readFile(path.join(root, 'drop/sub/b.txt'), 'utf8')).toBe('b')
+    expect(await readlink(path.join(root, 'drop/link'))).toBe('a.txt')
+    expect(await exists(path.join(root, 'drop/.git'))).toBe(false)
+    await rejectsWith(files.upload(root, 'drop', { path: drop }, false), 'conflict')
+    await writeFile(path.join(drop, 'a.txt'), 'new')
+    await writeFile(path.join(root, 'drop/kept.txt'), 'kept')
+    await files.upload(root, 'drop', { path: drop }, true)
+    expect(await readFile(path.join(root, 'drop/a.txt'), 'utf8')).toBe('new')
+    expect(await readFile(path.join(root, 'drop/kept.txt'), 'utf8')).toBe('kept')
+    await writeFile(path.join(root, 'file'), 'f')
+    await rejectsWith(files.upload(root, 'file', { path: drop }, true), 'invalid_params')
+    expect(await readFile(path.join(root, 'file'), 'utf8')).toBe('f')
+  })
+
+  it('never merges a folder through a link, nor copies one into itself', async () => {
+    const { root, outside, files } = await setup()
+    const drop = path.join(outside, 'drop')
+    await mkdir(path.join(drop, 'sub'), { recursive: true })
+    await writeFile(path.join(drop, 'sub/b.txt'), 'b')
+    const elsewhere = path.join(outside, 'elsewhere')
+    await mkdir(elsewhere)
+    await symlink(elsewhere, path.join(root, 'drop'))
+    await rejectsWith(files.upload(root, 'drop', { path: drop }, true), 'invalid_params')
+    await rm(path.join(root, 'drop'))
+    await mkdir(path.join(root, 'drop'))
+    await symlink(elsewhere, path.join(root, 'drop/sub'))
+    await rejectsWith(files.upload(root, 'drop', { path: drop }, true), 'invalid_params')
+    expect(await exists(path.join(elsewhere, 'b.txt'))).toBe(false)
+    await mkdir(path.join(root, 'in'))
+    await rejectsWith(files.upload(root, 'in/copy', { path: root }, false), 'invalid_params')
+    await rejectsWith(
+      files.upload(root, 'copy', { path: path.dirname(root) }, false),
+      'invalid_params',
+    )
+    expect(await exists(path.join(root, 'in/copy'))).toBe(false)
+  })
+})
+
+describe('FilesService empty folders', () => {
+  it('lists the empty folders of a folder outside git', async () => {
+    const { root, files } = await setup()
+    await mkdir(path.join(root, 'a/empty'), { recursive: true })
+    await mkdir(path.join(root, 'b'))
+    await writeFile(path.join(root, 'b/file.ts'), '')
+    expect(await files.list(root)).toEqual({
+      paths: ['b/file.ts'],
+      folders: ['a/empty'],
+      truncated: false,
+    })
+  })
+
+  it('lists empty untracked folders of a repository, not ones holding ignored files', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const git = (...args: string[]) => exec('git', args, { cwd: root, timeoutMs: 10_000 })
+    expect((await git('init', '-q')).code).toBe(0)
+    await writeFile(path.join(root, '.gitignore'), '*.log\ntmp/\n')
+    await mkdir(path.join(root, 'src/new'), { recursive: true })
+    await mkdir(path.join(root, 'src/tmp'), { recursive: true })
+    await writeFile(path.join(root, 'src/main.ts'), '')
+    await mkdir(path.join(root, 'logs'))
+    await writeFile(path.join(root, 'logs/a.log'), '')
+    await mkdir(path.join(root, 'outer/inner'), { recursive: true })
+    expect(await files.list(root)).toEqual({
+      paths: ['.gitignore', 'src/main.ts'],
+      folders: ['outer/inner', 'src/new'],
+      ignored: ['logs/a.log'],
+      ignoredFolders: ['src/tmp'],
+      truncated: false,
+    })
+  })
+
+  it('lists the files in untracked folders, whatever the folders are called', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const git = (...args: string[]) => exec('git', args, { cwd: root, timeoutMs: 10_000 })
+    await git('init', '-q')
+    const names = ['[a] b', ':(top)c', '*', 'e\u0301', 'tab\there']
+    for (const name of names) {
+      await mkdir(path.join(root, name))
+      await writeFile(path.join(root, name, 'deep.ts'), '')
+    }
+    await writeFile(path.join(root, 'top.ts'), '')
+    await mkdir(path.join(root, 'nested'))
+    await exec('git', ['init', '-q'], { cwd: path.join(root, 'nested'), timeoutMs: 10_000 })
+    await writeFile(path.join(root, 'nested/in.ts'), '')
+    const all = [...names.map((name) => `${name}/deep.ts`), 'nested/in.ts', 'top.ts']
+    const normal = (paths: string[]) => paths.map((name) => name.normalize('NFC')).sort()
+    expect(normal((await files.list(root)).paths)).toEqual(normal(all))
+  })
+
+  it('lists a folder emptied of its tracked files', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const git = (...args: string[]) => exec('git', args, { cwd: root, timeoutMs: 10_000 })
+    await git('init', '-q')
+    await mkdir(path.join(root, 'docs/deep'), { recursive: true })
+    await writeFile(path.join(root, 'docs/deep/a.md'), '')
+    await writeFile(path.join(root, 'kept.md'), '')
+    await git('add', '-A')
+    await rm(path.join(root, 'docs/deep/a.md'))
+    expect(await files.list(root)).toEqual({
+      paths: ['kept.md'],
+      folders: ['docs/deep'],
+      ignored: [],
+      ignoredFolders: [],
+      truncated: false,
+    })
+  })
+})
+
+describe('FilesService ignored entries', () => {
+  async function repository() {
+    const exec = createExec(() => process.env).exec
+    const project = await setup(exec)
+    const git = (...args: string[]) => exec('git', args, { cwd: project.root, timeoutMs: 10_000 })
+    expect((await git('init', '-q')).code).toBe(0)
+    return { ...project, git }
+  }
+
+  const write = async (root: string, relative: string) => {
+    await mkdir(path.dirname(path.join(root, relative)), { recursive: true })
+    await writeFile(path.join(root, relative), '')
+  }
+
+  it('names ignored folders once, without going into them, and ignored files apart', async () => {
+    const { root, files, git } = await repository()
+    await writeFile(path.join(root, '.gitignore'), 'dist/\nnode_modules\n*.log\n')
+    for (const file of [
+      'src/main.ts',
+      'src/debug.log',
+      'dist/a.js',
+      'dist/deep/b.js',
+      'node_modules/pkg/index.js',
+      'logs/only.log',
+      'deep/er/x.log',
+    ]) {
+      await write(root, file)
+    }
+    await git('add', '.gitignore', 'src/main.ts')
+    expect(await files.list(root)).toEqual({
+      paths: ['.gitignore', 'src/main.ts'],
+      folders: [],
+      ignored: ['deep/er/x.log', 'logs/only.log', 'src/debug.log'],
+      ignoredFolders: ['dist', 'node_modules'],
+      truncated: false,
+    })
+  })
+
+  it('goes into an ignored folder that holds a tracked file', async () => {
+    const { root, files, git } = await repository()
+    await writeFile(path.join(root, '.gitignore'), 'dist/\n')
+    await write(root, 'dist/kept.js')
+    await write(root, 'dist/built.js')
+    await write(root, 'dist/sub/c.js')
+    await git('add', '-f', 'dist/kept.js')
+    expect(await files.list(root)).toMatchObject({
+      paths: ['.gitignore', 'dist/kept.js'],
+      ignored: ['dist/built.js'],
+      ignoredFolders: ['dist/sub'],
+    })
+  })
+
+  it('counts ignored entries against the list limit', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 3 },
+    })
+    const { root } = base
+    await exec('git', ['init', '-q'], { cwd: root, timeoutMs: 10_000 })
+    await writeFile(path.join(root, '.gitignore'), '*.log\n')
+    for (const file of ['a.ts', 'a.log', 'b.log', 'c.log']) await write(root, file)
+    expect(await files.list(root)).toMatchObject({
+      paths: ['.gitignore', 'a.ts'],
+      ignored: ['a.log'],
+      ignoredFolders: [],
+      truncated: true,
+    })
+  })
+
+  it('lists the top of a project whose own folder git ignores', async () => {
+    const { root, files } = await repository()
+    await writeFile(path.join(root, '.gitignore'), 'build/\n')
+    await write(root, 'build/a.js')
+    await write(root, 'build/out/b.js')
+    expect(await files.list(path.join(root, 'build'))).toEqual({
+      paths: [],
+      folders: [],
+      ignored: ['a.js'],
+      ignoredFolders: ['out'],
+      truncated: false,
+    })
+  })
+
+  it('lists a folder by its direct children, reporting external directory symlinks separately', async () => {
+    const { root, outside, files } = await setup()
+    await write(root, 'dist/a.js')
+    await write(root, 'dist/sub/b.js')
+    await write(root, 'dist/.git/HEAD')
+    await write(root, 'src/x.ts')
+    await writeFile(path.join(outside, 'far.js'), '')
+    await symlink(path.join(root, 'src'), path.join(root, 'dist/inside'))
+    await symlink(outside, path.join(root, 'dist/away'))
+    await symlink(path.join(outside, 'far.js'), path.join(root, 'dist/far.js'))
+    expect(await files.listFolder(root, 'dist')).toEqual({
+      files: ['dist/a.js', 'dist/far.js'],
+      folders: ['dist/inside', 'dist/sub'],
+      externalSymlinks: ['dist/away'],
+      truncated: false,
+    })
+    expect(await files.listFolder(root, 'dist/sub')).toEqual({
+      files: ['dist/sub/b.js'],
+      folders: [],
+      truncated: false,
+    })
+  })
+
+  it('keeps resolveInside boundary strict for chained and prefix-colliding external directory symlinks', async () => {
+    const { root, outside, files } = await setup()
+    const sibling = `${root}-outside`
+    await mkdir(sibling, { recursive: true })
+    await writeFile(path.join(outside, 'secret.txt'), 'secret')
+    await writeFile(path.join(sibling, 'neighbor.txt'), 'neighbor')
+    await mkdir(path.join(root, 'dist'), { recursive: true })
+    await symlink(outside, path.join(root, 'dist/away'))
+    await symlink(path.join(root, 'dist/away'), path.join(root, 'dist/chain'))
+    await symlink(sibling, path.join(root, 'dist/neighbor'))
+
+    expect(await files.listFolder(root, 'dist')).toEqual({
+      files: [],
+      folders: [],
+      externalSymlinks: ['dist/away', 'dist/chain', 'dist/neighbor'],
+      truncated: false,
+    })
+
+    for (const target of ['dist/away', 'dist/chain', 'dist/neighbor']) {
+      await rejectsWith(files.listFolder(root, target), 'invalid_params')
+      await rejectsWith(files.locate(root, target), 'invalid_params')
+      await rejectsWith(files.create(root, `${target}/new.txt`, 'file'), 'invalid_params')
+    }
+    await rejectsWith(files.read(root, 'dist/away/secret.txt'), 'invalid_params')
+    await rejectsWith(files.read(root, 'dist/chain/secret.txt'), 'invalid_params')
+    await rejectsWith(files.read(root, 'dist/neighbor/neighbor.txt'), 'invalid_params')
+    await rejectsWith(files.write(root, 'dist/away/secret.txt', 'x', null), 'invalid_params')
+    await rejectsWith(files.write(root, 'dist/neighbor/neighbor.txt', 'x', null), 'invalid_params')
+  })
+
+  it('respects listFolder truncation limits with external symlinks and skips dangling links', async () => {
+    const base = await setup()
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 2 },
+    })
+    const { root, outside } = base
+    await mkdir(path.join(root, 'exact'), { recursive: true })
+    await writeFile(path.join(root, 'exact/a.txt'), '')
+    await symlink(outside, path.join(root, 'exact/ext'))
+    await symlink(path.join(outside, 'missing-target'), path.join(root, 'exact/dangling'))
+
+    // Exactly 2 valid entries (1 file + 1 external symlink); dangling link must not trip truncated.
+    expect(await files.listFolder(root, 'exact')).toEqual({
+      files: ['exact/a.txt'],
+      folders: [],
+      externalSymlinks: ['exact/ext'],
+      truncated: false,
+    })
+
+    // Adding a 3rd valid entry triggers truncation at limit = 2.
+    await mkdir(path.join(root, 'over'), { recursive: true })
+    await symlink(outside, path.join(root, 'over/a-ext'))
+    await writeFile(path.join(root, 'over/b.txt'), '')
+    await writeFile(path.join(root, 'over/c.txt'), '')
+    expect(await files.listFolder(root, 'over')).toEqual({
+      files: ['over/b.txt'],
+      folders: [],
+      externalSymlinks: ['over/a-ext'],
+      truncated: true,
+    })
+
+    // External symlink sitting past the limit also sets truncated without overflowing the budget.
+    await mkdir(path.join(root, 'tail'), { recursive: true })
+    await writeFile(path.join(root, 'tail/a.txt'), '')
+    await writeFile(path.join(root, 'tail/b.txt'), '')
+    await symlink(outside, path.join(root, 'tail/z-ext'))
+    expect(await files.listFolder(root, 'tail')).toEqual({
+      files: ['tail/a.txt', 'tail/b.txt'],
+      folders: [],
+      truncated: true,
+    })
+  })
+
+  it('reports external directory symlinks in non-git walk and git-ignored roots without recursing', async () => {
+    const { root, outside, files } = await setup()
+    await writeFile(path.join(outside, 'dataset.csv'), 'a,b\n')
+    await mkdir(path.join(root, 'local'), { recursive: true })
+    await writeFile(path.join(root, 'local/app.ts'), '')
+    await mkdir(path.join(root, 'links-only'), { recursive: true })
+    await symlink(outside, path.join(root, 'datasets'))
+    await symlink(outside, path.join(root, 'links-only/models'))
+    await symlink(path.join(root, 'local'), path.join(root, 'internal-link'))
+    await symlink(path.join(outside, 'missing'), path.join(root, 'broken'))
+
+    expect(await files.list(root)).toEqual({
+      paths: ['local/app.ts'],
+      folders: [],
+      externalSymlinks: ['datasets', 'links-only/models'],
+      truncated: false,
+    })
+
+    // Git-ignored project root uses children() and surfaces external directory symlinks too.
+    const repo = await repository()
+    await writeFile(path.join(repo.root, '.gitignore'), 'build/\n')
+    await write(repo.root, 'build/a.js')
+    await symlink(repo.outside, path.join(repo.root, 'build/ext-data'))
+    expect(await repo.files.list(path.join(repo.root, 'build'))).toEqual({
+      paths: [],
+      folders: [],
+      ignored: ['a.js'],
+      ignoredFolders: [],
+      externalSymlinks: ['ext-data'],
+      truncated: false,
+    })
+  })
+
+  it('refuses to list a folder out of the project, in .git or that is a file', async () => {
+    const { root, outside, files } = await setup()
+    await write(root, 'dist/a.js')
+    await symlink(outside, path.join(root, 'away'))
+    await rejectsWith(files.listFolder(root, '../outside'), 'invalid_params')
+    await rejectsWith(files.listFolder(root, 'away'), 'invalid_params')
+    await rejectsWith(files.listFolder(root, '.git'), 'invalid_params')
+    await rejectsWith(files.listFolder(root, 'dist/a.js'), 'invalid_params')
+    await rejectsWith(files.listFolder(root, ''), 'invalid_params')
+  })
+})
+
+describe('FilesService nested repositories', () => {
+  async function initRepo(
+    exec: Exec,
+    dir: string,
+  ): Promise<(...args: string[]) => Promise<Awaited<ReturnType<Exec>>>> {
+    await mkdir(dir, { recursive: true })
+    const git = (...args: string[]) => exec('git', args, { cwd: dir, timeoutMs: 10_000 })
+    expect((await git('init', '-q')).code).toBe(0)
+    return git
+  }
+
+  it('expands nested git repositories with subdirectory prefixes while keeping gitignored ones ignored', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, outside, files } = await setup(exec)
+    await initRepo(exec, root)
+    await writeFile(path.join(root, '.gitignore'), 'vendor/\n')
+    await writeFile(path.join(root, 'root.ts'), 'root\n')
+
+    const apiDir = path.join(root, 'packages', 'api')
+    const apiGit = await initRepo(exec, apiDir)
+    await writeFile(path.join(apiDir, '.gitignore'), 'dist/\n')
+    await mkdir(path.join(apiDir, 'src'), { recursive: true })
+    await mkdir(path.join(apiDir, 'empty-dir'), { recursive: true })
+    await mkdir(path.join(apiDir, 'dist'), { recursive: true })
+    await writeFile(path.join(apiDir, 'src', 'index.ts'), 'export {}\n')
+    await writeFile(path.join(apiDir, 'dist', 'bundle.js'), '// built\n')
+    await apiGit('add', 'src/index.ts')
+
+    // Gitignored nested repository stays in ignoredFolders instead of being expanded.
+    const vendorDir = path.join(root, 'vendor', 'lib')
+    await initRepo(exec, vendorDir)
+    await writeFile(path.join(vendorDir, 'secret.ts'), '')
+
+    // Symlinked external repository is listed by git as a link itself and never expanded into.
+    await initRepo(exec, outside)
+    await writeFile(path.join(outside, 'outside.ts'), '')
+    await symlink(outside, path.join(root, 'linked'))
+
+    const listed = await files.list(root)
+    expect(listed.paths).toEqual([
+      '.gitignore',
+      'linked',
+      'packages/api/.gitignore',
+      'packages/api/src/index.ts',
+      'root.ts',
+    ])
+    expect(listed.paths.some((entry) => entry.startsWith('linked/'))).toBe(false)
+    expect(listed.folders).toEqual(['packages/api/empty-dir'])
+    expect(listed.ignoredFolders).toEqual(['packages/api/dist', 'vendor'])
+    expect(listed.truncated).toBe(false)
+  })
+
+  it('enforces the list limit across root and nested repositories', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 3 },
+    })
+    await initRepo(exec, base.root)
+    await writeFile(path.join(base.root, 'a.ts'), '')
+    const sub = path.join(base.root, 'sub')
+    await initRepo(exec, sub)
+    await writeFile(path.join(sub, 'b.ts'), '')
+    await writeFile(path.join(sub, 'c.ts'), '')
+    await writeFile(path.join(sub, 'd.ts'), '')
+
+    const listed = await files.list(base.root)
+    expect(listed.paths).toEqual(['a.ts', 'sub/b.ts', 'sub/c.ts'])
+    expect(listed.truncated).toBe(true)
+  })
+
+  it('keeps non-git walk fallback working for a plain parent containing git repositories', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const sub = path.join(root, 'api')
+    await initRepo(exec, sub)
+    await writeFile(path.join(sub, 'server.ts'), '')
+    await writeFile(path.join(root, 'README.md'), '')
+
+    const listed = await files.list(root)
+    expect(listed.paths).toEqual(['README.md', 'api/server.ts'])
+    expect(listed.truncated).toBe(false)
+  })
+
+  it('uses git listing for child repositories under a plain parent so gitignored build output does not truncate real files', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 15 },
+    })
+
+    const repoA = path.join(base.root, 'repo-a')
+    await initRepo(exec, repoA)
+    await writeFile(path.join(repoA, '.gitignore'), 'target/\n')
+    await mkdir(path.join(repoA, 'target'), { recursive: true })
+    for (let i = 0; i < 25; i++) {
+      await writeFile(path.join(repoA, 'target', `artifact-${i}.bin`), '')
+    }
+    await mkdir(path.join(repoA, 'src'), { recursive: true })
+    await writeFile(path.join(repoA, 'src', 'app.ts'), '')
+
+    const repoB = path.join(base.root, 'repo-b')
+    await initRepo(exec, repoB)
+    await mkdir(path.join(repoB, 'src', 'nested'), { recursive: true })
+    await writeFile(path.join(repoB, 'src', 'nested', 'agent-generated.ts'), '')
+
+    const emptyRepo = path.join(base.root, 'repo-empty')
+    await initRepo(exec, emptyRepo)
+
+    const listed = await files.list(base.root)
+    expect(listed.paths).toEqual([
+      'repo-a/.gitignore',
+      'repo-a/src/app.ts',
+      'repo-b/src/nested/agent-generated.ts',
+    ])
+    expect(listed.folders).toEqual(['repo-empty'])
+    expect(listed.ignoredFolders).toEqual(['repo-a/target'])
+    expect(listed.truncated).toBe(false)
+  })
+
+  it('expands tracked git submodules (gitlinks) and includes newly created files inside them', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const parentGit = await initRepo(exec, root)
+    await parentGit('config', 'user.email', 'test@example.com')
+    await parentGit('config', 'user.name', 'Test')
+    await writeFile(path.join(root, 'root.ts'), 'root\n')
+    await parentGit('add', 'root.ts')
+    await parentGit('commit', '-q', '-m', 'init parent')
+
+    const sub = path.join(root, 'libs', 'core')
+    const subGit = await initRepo(exec, sub)
+    await subGit('config', 'user.email', 'test@example.com')
+    await subGit('config', 'user.name', 'Test')
+    await writeFile(path.join(sub, 'index.ts'), 'export {}\n')
+    await subGit('add', 'index.ts')
+    await subGit('commit', '-q', '-m', 'init sub')
+    // Add newly created untracked file inside the submodule after indexing the gitlink.
+    await parentGit('add', 'libs/core')
+    await writeFile(path.join(sub, 'agent-created.ts'), 'export const fresh = 1\n')
+
+    // Also add an uninitialized submodule gitlink backed by an empty directory on disk.
+    const uninit = path.join(root, 'libs', 'uninit')
+    const uninitGit = await initRepo(exec, uninit)
+    await uninitGit('config', 'user.email', 'test@example.com')
+    await uninitGit('config', 'user.name', 'Test')
+    await writeFile(path.join(uninit, 'stub.ts'), '')
+    await uninitGit('add', 'stub.ts')
+    await uninitGit('commit', '-q', '-m', 'init uninit')
+    await parentGit('add', 'libs/uninit')
+    await rm(uninit, { recursive: true, force: true })
+    await mkdir(uninit, { recursive: true })
+
+    const listed = await files.list(root)
+    expect(listed.paths).toEqual(['libs/core/agent-created.ts', 'libs/core/index.ts', 'root.ts'])
+    expect(listed.folders).toEqual(['libs/uninit'])
+    expect(listed.truncated).toBe(false)
+  })
+
+  it('keeps nested git repositories when sibling non-git folders exceed the list limit', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 20 },
+    })
+
+    // A non-git backup tree deep enough to exhaust the limit before a naive walk finishes.
+    await mkdir(path.join(base.root, 'backups', '2026', 'snap'), { recursive: true })
+    for (let i = 0; i < 35; i++) {
+      await writeFile(
+        path.join(base.root, 'backups', '2026', 'snap', `dump-${String(i).padStart(2, '0')}.txt`),
+        '',
+      )
+    }
+    await writeFile(path.join(base.root, 'backups', 'README.txt'), '')
+
+    // A shallow non-git docs folder.
+    await mkdir(path.join(base.root, 'docs'), { recursive: true })
+    await writeFile(path.join(base.root, 'docs', 'guide.md'), '')
+
+    // Nested git repositories whose real source files must not be starved by `backups/`.
+    const appDir = path.join(base.root, 'Electron_houtai')
+    await initRepo(exec, appDir)
+    await writeFile(path.join(appDir, '.gitignore'), 'dist/\n')
+    await mkdir(path.join(appDir, 'dist'), { recursive: true })
+    for (let i = 0; i < 20; i++) {
+      await writeFile(path.join(appDir, 'dist', `chunk-${i}.js`), '')
+    }
+    await mkdir(path.join(appDir, 'src', 'main'), { recursive: true })
+    await writeFile(path.join(appDir, 'package.json'), '{}')
+    await writeFile(path.join(appDir, 'src', 'main', 'index.ts'), '')
+
+    const listed = await files.list(base.root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(20)
+    expect(listed.paths).toContain('Electron_houtai/.gitignore')
+    expect(listed.paths).toContain('Electron_houtai/package.json')
+    expect(listed.paths).toContain('Electron_houtai/src/backend/main/index.ts')
+    expect(listed.paths).toContain('docs/guide.md')
+    expect(listed.paths).toContain('backups/README.txt')
+    expect(listed.paths.some((p) => p.startsWith('Electron_houtai/dist/'))).toBe(false)
+  })
+
+  it('keeps nested git repositories even when a sibling folder has more direct files than the limit', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 12 },
+    })
+
+    // Direct files at depth 1 in a sibling folder outnumber the entire list limit.
+    await mkdir(path.join(base.root, 'aaa-backups'), { recursive: true })
+    for (let i = 0; i < 25; i++) {
+      await writeFile(
+        path.join(base.root, 'aaa-backups', `file-${String(i).padStart(2, '0')}.bak`),
+        '',
+      )
+    }
+
+    const repo = path.join(base.root, 'zzz-app')
+    await initRepo(exec, repo)
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'src', 'app.ts'), '')
+    await writeFile(path.join(repo, 'README.md'), '')
+
+    // Also test a nested repository discovered at depth 2 beside the overflowing sibling.
+    const nested = path.join(base.root, 'projects', 'web')
+    await initRepo(exec, nested)
+    await writeFile(path.join(nested, 'index.html'), '')
+
+    const listed = await files.list(base.root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(12)
+    expect(listed.paths).toContain('zzz-app/README.md')
+    expect(listed.paths).toContain('zzz-app/src/app.ts')
+    expect(listed.paths).toContain('projects/web/index.html')
+  })
+
+  it('shares the list budget fairly across multiple nested git repositories without alphabetic starvation', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 16 },
+    })
+
+    const huge = path.join(base.root, 'aaa-huge')
+    await initRepo(exec, huge)
+    await writeFile(path.join(huge, 'root.ts'), '')
+    await mkdir(path.join(huge, 'deep', 'nested'), { recursive: true })
+    for (let i = 0; i < 30; i++) {
+      await writeFile(
+        path.join(huge, 'deep', 'nested', `item-${String(i).padStart(2, '0')}.ts`),
+        '',
+      )
+    }
+
+    const smallA = path.join(base.root, 'Electron_houtai')
+    await initRepo(exec, smallA)
+    await writeFile(path.join(smallA, 'main.ts'), '')
+    await writeFile(path.join(smallA, 'preload.ts'), '')
+
+    const smallB = path.join(base.root, 'zzz-service')
+    await initRepo(exec, smallB)
+    await writeFile(path.join(smallB, 'server.ts'), '')
+
+    const listed = await files.list(base.root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(16)
+    expect(listed.paths).toContain('aaa-huge/root.ts')
+    expect(listed.paths).toContain('Electron_houtai/main.ts')
+    expect(listed.paths).toContain('Electron_houtai/preload.ts')
+    expect(listed.paths).toContain('zzz-service/server.ts')
+  })
+
+  it('keeps nested repositories when a parent git repository has an oversized unignored folder', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 14 },
+    })
+
+    await initRepo(exec, base.root)
+    await mkdir(path.join(base.root, 'backups', 'deep'), { recursive: true })
+    await writeFile(path.join(base.root, 'backups', 'index.txt'), '')
+    for (let i = 0; i < 30; i++) {
+      await writeFile(
+        path.join(base.root, 'backups', 'deep', `old-${String(i).padStart(2, '0')}.txt`),
+        '',
+      )
+    }
+    await mkdir(path.join(base.root, 'src'), { recursive: true })
+    await writeFile(path.join(base.root, 'src', 'root-app.ts'), '')
+
+    const childRepo = path.join(base.root, 'zzz-child')
+    await initRepo(exec, childRepo)
+    await writeFile(path.join(childRepo, 'index.ts'), '')
+    await writeFile(path.join(childRepo, 'config.json'), '{}')
+
+    const listed = await files.list(base.root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(14)
+    expect(listed.paths).toContain('backups/index.txt')
+    expect(listed.paths).toContain('src/root-app.ts')
+    expect(listed.paths).toContain('zzz-child/index.ts')
+    expect(listed.paths).toContain('zzz-child/config.json')
+  })
+
+  it('does not report truncation when plain and nested repository files exactly meet the limit', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 4 },
+    })
+
+    await writeFile(path.join(base.root, 'a.txt'), '')
+    await mkdir(path.join(base.root, 'docs', 'empty'), { recursive: true })
+    await writeFile(path.join(base.root, 'docs', 'b.txt'), '')
+    const repo = path.join(base.root, 'app')
+    await initRepo(exec, repo)
+    await writeFile(path.join(repo, 'c.ts'), '')
+    await writeFile(path.join(repo, 'd.ts'), '')
+
+    const listed = await files.list(base.root)
+    expect(listed.paths).toEqual(['a.txt', 'app/c.ts', 'app/d.ts', 'docs/b.txt'])
+    expect(listed.folders).toEqual(['docs/empty'])
+    expect(listed.truncated).toBe(false)
+  })
+
+  it('finds text matches inside nested git repositories when non-git search hits scanFiles limit', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { scanFiles: 10 },
+    })
+
+    await mkdir(path.join(base.root, 'backups', 'archive'), { recursive: true })
+    for (let i = 0; i < 20; i++) {
+      await writeFile(
+        path.join(base.root, 'backups', 'archive', `noise-${String(i).padStart(2, '0')}.txt`),
+        'nothing here\n',
+      )
+    }
+    const repo = path.join(base.root, 'Electron_houtai')
+    await initRepo(exec, repo)
+    await writeFile(path.join(repo, 'server.ts'), 'export const houtaiTarget = true\n')
+
+    const result = await files.search(base.root, 'houtaiTarget')
+    expect(result.truncated).toBe(true)
+    expect(result.matches).toEqual([
+      { path: 'Electron_houtai/server.ts', line: 1, text: 'export const houtaiTarget = true' },
+    ])
+  })
+
+  it('keeps child git repositories when root-level files alone exceed the list limit', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 10 },
+    })
+
+    for (let i = 0; i < 20; i++) {
+      await writeFile(path.join(base.root, `loose-${String(i).padStart(2, '0')}.txt`), '')
+    }
+    const repo = path.join(base.root, 'zzz-project')
+    await initRepo(exec, repo)
+    await writeFile(path.join(repo, 'index.ts'), '')
+    await mkdir(path.join(base.root, 'notes'), { recursive: true })
+    await writeFile(path.join(base.root, 'notes', 'plan.md'), '')
+
+    const listed = await files.list(base.root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(10)
+    expect(listed.paths).toContain('zzz-project/index.ts')
+    expect(listed.paths).toContain('notes/plan.md')
+  })
+
+  it('splits budget fairly between two oversized nested repositories under a parent git repo', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 12 },
+    })
+
+    await initRepo(exec, base.root)
+    for (const name of ['aaa-repo', 'zzz-repo']) {
+      const dir = path.join(base.root, name)
+      await initRepo(exec, dir)
+      await writeFile(path.join(dir, 'README.md'), '')
+      await mkdir(path.join(dir, 'deep', 'dir'), { recursive: true })
+      for (let i = 0; i < 15; i++) {
+        await writeFile(path.join(dir, 'deep', 'dir', `f-${String(i).padStart(2, '0')}.ts`), '')
+      }
+    }
+
+    const listed = await files.list(base.root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(12)
+    expect(listed.paths).toContain('aaa-repo/README.md')
+    expect(listed.paths).toContain('zzz-repo/README.md')
+    expect(listed.paths.filter((p) => p.startsWith('aaa-repo/'))).toHaveLength(6)
+    expect(listed.paths.filter((p) => p.startsWith('zzz-repo/'))).toHaveLength(6)
+  })
+})
+
+describe('FilesService read and write size limits', () => {
+  it('raises the read and write limit to 10 MB for HTML files while keeping 1 MB for other files', async () => {
+    const { root, files } = await setup()
+    const htmlMedium = 'a'.repeat(2_500_000)
+    const htmlUpper = 'b'.repeat(HTML_PREVIEW_LIMIT)
+    const htmlTooLarge = 'c'.repeat(HTML_PREVIEW_LIMIT + 1)
+    const plainTooLarge = 'd'.repeat(FILE_READ_LIMIT + 1)
+
+    await writeFile(path.join(root, 'report.html'), htmlMedium)
+    await writeFile(path.join(root, 'PAGE.HTM'), htmlUpper)
+    await writeFile(path.join(root, 'oversize.html'), htmlTooLarge)
+    await writeFile(path.join(root, 'notes.txt'), plainTooLarge)
+    await writeFile(path.join(root, 'backup.html.bak'), plainTooLarge)
+
+    const mediumRead = await files.read(root, 'report.html')
+    expect(mediumRead.kind).toBe('text')
+    if (mediumRead.kind === 'text') {
+      expect(mediumRead.size).toBe(2_500_000)
+      expect(mediumRead.editable).toBe(true)
+    }
+
+    const upperRead = await files.read(root, 'PAGE.HTM')
+    expect(upperRead.kind).toBe('text')
+    if (upperRead.kind === 'text') {
+      expect(upperRead.size).toBe(HTML_PREVIEW_LIMIT)
+    }
+
+    expect(await files.read(root, 'oversize.html')).toEqual({
+      kind: 'too-large',
+      path: 'oversize.html',
+      size: HTML_PREVIEW_LIMIT + 1,
+      limit: HTML_PREVIEW_LIMIT,
+    })
+
+    // Non-HTML files remain capped at FILE_READ_LIMIT (1 MB).
+    expect(await files.read(root, 'notes.txt')).toEqual({
+      kind: 'too-large',
+      path: 'notes.txt',
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+    expect(await files.read(root, 'backup.html.bak')).toEqual({
+      kind: 'too-large',
+      path: 'backup.html.bak',
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+
+    // Agent-owned HTML files read through readAllowed follow the same HTML vs non-HTML limits.
+    const allowedHtml = await files.readAllowed(
+      path.join(root, 'report.html'),
+      path.join(root, 'report.html'),
+    )
+    expect(allowedHtml.kind).toBe('text')
+    expect(
+      await files.readAllowed(path.join(root, 'oversize.html'), path.join(root, 'oversize.html')),
+    ).toEqual({
+      kind: 'too-large',
+      path: path.join(root, 'oversize.html'),
+      size: HTML_PREVIEW_LIMIT + 1,
+      limit: HTML_PREVIEW_LIMIT,
+    })
+    expect(
+      await files.readAllowed(path.join(root, 'notes.txt'), path.join(root, 'notes.txt')),
+    ).toEqual({
+      kind: 'too-large',
+      path: path.join(root, 'notes.txt'),
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+
+    // Saving edits on a 2.5 MB HTML file succeeds, while > 10 MB HTML and > 1 MB non-HTML fail.
+    if (mediumRead.kind === 'text') {
+      const updated = `${htmlMedium}\n`
+      const written = await files.write(root, 'report.html', updated, mediumRead.version)
+      expect(written.size).toBe(updated.length)
+    }
+    await rejectsWith(files.write(root, 'report.html', htmlTooLarge, null), 'invalid_params')
+    await rejectsWith(files.write(root, 'notes.txt', plainTooLarge, null), 'invalid_params')
+  })
+
+  it('respects custom htmlRead limits when configured for tests', async () => {
+    const base = await realpath(await tempFolder('kettu-files-limits-'))
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { read: 10, htmlRead: 50 },
+    })
+    await writeFile(path.join(base, 'a.txt'), 'x'.repeat(11))
+    await writeFile(path.join(base, 'a.html'), 'x'.repeat(50))
+    await writeFile(path.join(base, 'b.html'), 'x'.repeat(51))
+
+    expect(await files.read(base, 'a.txt')).toEqual({
+      kind: 'too-large',
+      path: 'a.txt',
+      size: 11,
+      limit: 10,
+    })
+    expect((await files.read(base, 'a.html')).kind).toBe('text')
+    expect(await files.read(base, 'b.html')).toEqual({
+      kind: 'too-large',
+      path: 'b.html',
+      size: 51,
+      limit: 50,
+    })
+  })
+
+  it('tags directory read errors with reason is_directory for renderer fallback', async () => {
+    const { root, files } = await setup()
+    await mkdir(path.join(root, 'internal', 'acert'), { recursive: true })
+    await writeFile(path.join(root, 'internal', 'acert', 'service.go'), 'package acert\n')
+
+    const err = await files.read(root, 'internal/acert').catch((error: unknown) => error)
+    expect(err).toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'is_directory' },
+    })
+    expect(isDirectoryReadError(err)).toBe(true)
+
+    const allowedErr = await files
+      .readAllowed(path.join(root, 'internal', 'acert'), 'internal/acert')
+      .catch((error: unknown) => error)
+    expect(isDirectoryReadError(allowedErr)).toBe(true)
+  })
+
+  it('serializes concurrent saves against the same base version so the second conflicts', async () => {
+    const { root, files } = await setup()
+    for (let i = 0; i < 20; i++) {
+      const name = `concurrent-${i}.txt`
+      await files.create(root, name, 'file')
+      await files.write(root, name, 'base', null)
+      const base = await files.read(root, name, true)
+      expect(base.kind).toBe('text')
+      if (base.kind !== 'text') continue
+
+      const outcomes = await Promise.allSettled([
+        files.write(root, name, 'window A', base.version),
+        files.write(root, name, 'window B', base.version),
+      ])
+      const fulfilled = outcomes.filter(
+        (result): result is PromiseFulfilledResult<{ version: string; size: number }> =>
+          result.status === 'fulfilled',
+      )
+      const rejected = outcomes.filter(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      )
+      expect(fulfilled).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0]!.reason).toMatchObject({ code: 'conflict' })
+
+      const after = await files.read(root, name, true)
+      expect(after.kind).toBe('text')
+      if (after.kind === 'text') {
+        expect(after.version).toBe(fulfilled[0]!.value.version)
+        expect(after.text).toBe(outcomes[0]!.status === 'fulfilled' ? 'window A' : 'window B')
+      }
+    }
+
+    // Two concurrent writes targeting the same file via a symlink alias also serialize.
+    await files.create(root, 'real.txt', 'file')
+    await files.write(root, 'real.txt', 'initial', null)
+    await symlink(path.join(root, 'real.txt'), path.join(root, 'alias.txt'))
+    const base = await files.read(root, 'real.txt', true)
+    expect(base.kind).toBe('text')
+    if (base.kind === 'text') {
+      const outcomes = await Promise.allSettled([
+        files.write(root, 'real.txt', 'via real', base.version),
+        files.write(root, 'alias.txt', 'via alias', base.version),
+      ])
+      expect(outcomes.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+      const rejected = outcomes.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0]!.reason).toMatchObject({ code: 'conflict' })
+    }
+  })
+})

@@ -62,11 +62,13 @@ function parseSpecifiers(rawList: string): ParsedSpecifiers {
 }
 
 export function themeIcons(rootDir: string): Plugin {
-  const wrapperPath = normalizeFile(resolve(rootDir, 'src/renderer/src/lib/themed-hugeicons.tsx'))
-  const registryPath = normalizeFile(
-    resolve(rootDir, 'src/renderer/src/lib/theme-icon-registry.ts'),
+  const wrapperPath = normalizeFile(
+    resolve(rootDir, 'src/frontend/renderer/src/lib/themed-hugeicons.tsx'),
   )
-  const rendererPrefix = normalizeFile(resolve(rootDir, 'src/renderer/src')) + '/'
+  const registryPath = normalizeFile(
+    resolve(rootDir, 'src/frontend/renderer/src/lib/theme-icon-registry.ts'),
+  )
+  const rendererPrefix = normalizeFile(resolve(rootDir, 'src/frontend/renderer/src')) + '/'
   const individualIcons = loadIndividualIcons(rootDir)
 
   const isLightweight = (normalized: string): boolean => {

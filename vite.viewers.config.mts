@@ -12,13 +12,13 @@ import { viewerParts } from './tools/build/viewer-parts.ts'
 const source = (file: string): string => fileURLToPath(new URL(file, import.meta.url))
 
 export default defineConfig({
-  root: source('src/renderer/src/viewers'),
+  root: source('src/frontend/renderer/src/viewers'),
   base: './',
   resolve: {
     alias: [
-      { find: '@shared', replacement: source('src/shared') },
-      { find: '@renderer', replacement: source('src/renderer/src') },
-      { find: /^cn$/, replacement: source('src/renderer/src/lib/utils.ts') },
+      { find: '@shared', replacement: source('src/common/shared') },
+      { find: '@renderer', replacement: source('src/frontend/renderer/src') },
+      { find: /^cn$/, replacement: source('src/frontend/renderer/src/lib/utils.ts') },
     ],
   },
   plugins: [react(), tailwindcss(), noCircularChunks(), viewerParts()],
@@ -29,9 +29,9 @@ export default defineConfig({
     cssCodeSplit: true,
     rolldownOptions: {
       input: {
-        document: source('src/renderer/src/viewers/document/main.tsx'),
-        slides: source('src/renderer/src/viewers/slides/main.tsx'),
-        sheet: source('src/renderer/src/viewers/sheet/main.tsx'),
+        document: source('src/frontend/renderer/src/viewers/document/main.tsx'),
+        slides: source('src/frontend/renderer/src/viewers/slides/main.tsx'),
+        sheet: source('src/frontend/renderer/src/viewers/sheet/main.tsx'),
       },
       output: {
         entryFileNames: '[name].js',

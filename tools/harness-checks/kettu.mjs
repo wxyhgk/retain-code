@@ -10,19 +10,19 @@ import { build, runnerImport } from 'vite'
 export const ROOT = path.resolve(import.meta.dirname, '../..')
 
 const MODULES = {
-  'src/agent-host/catalog.ts': ['buildCatalog'],
-  'src/agent-host/adapter-install.ts': ['installAdapter'],
-  'src/agent-host/archive-install.ts': ['installArchive', 'programPath'],
-  'src/node/find-command.ts': ['findCommand', 'isExecutableFile'],
-  'src/agent-host/shell-env.ts': ['satisfiesNode'],
-  'src/node/versions.ts': ['compareVersions', 'versionAtLeast'],
-  'src/agent-host/dsh/listing.ts': ['readListing', 'listingRows'],
-  'src/agent-host/harness-versions.ts': ['BUNDLED'],
-  'src/agent-host/opencode/connection.ts': ['OpenCodeConnection'],
-  'src/agent-host/cline/connection.ts': ['ClineConnection'],
+  'src/backend/agent-host/catalog.ts': ['buildCatalog'],
+  'src/backend/agent-host/adapter-install.ts': ['installAdapter'],
+  'src/backend/agent-host/archive-install.ts': ['installArchive', 'programPath'],
+  'src/common/node/find-command.ts': ['findCommand', 'isExecutableFile'],
+  'src/backend/agent-host/shell-env.ts': ['satisfiesNode'],
+  'src/common/node/versions.ts': ['compareVersions', 'versionAtLeast'],
+  'src/backend/agent-host/dsh/listing.ts': ['readListing', 'listingRows'],
+  'src/backend/agent-host/harness-versions.ts': ['BUNDLED'],
+  'src/backend/agent-host/opencode/connection.ts': ['OpenCodeConnection'],
+  'src/backend/agent-host/cline/connection.ts': ['ClineConnection'],
 }
 
-const ALIASES = [{ find: '@shared', replacement: path.join(ROOT, 'src/shared') }]
+const ALIASES = [{ find: '@shared', replacement: path.join(ROOT, 'src/common/shared') }]
 
 /** The modules above, as one object. */
 export async function loadKettu() {

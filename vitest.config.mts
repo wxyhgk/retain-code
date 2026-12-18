@@ -33,14 +33,14 @@ function hugeiconsStub(): Plugin {
 export default defineConfig({
   plugins: [
     hugeiconsStub(),
-    pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts')),
-    sandboxShim(resolve('src/renderer/src/web/sandbox-shim.ts')),
-    appShim(resolve('src/renderer/src/web/app-shim.ts')),
+    pageRuntime(resolve('src/common/shared/artifact-runtime/runtime.ts')),
+    sandboxShim(resolve('src/frontend/renderer/src/web/sandbox-shim.ts')),
+    appShim(resolve('src/frontend/renderer/src/web/app-shim.ts')),
   ],
   resolve: {
     alias: [
-      { find: '@shared', replacement: resolve('src/shared') },
-      { find: '@renderer', replacement: resolve('src/renderer/src') },
+      { find: '@shared', replacement: resolve('src/common/shared') },
+      { find: '@renderer', replacement: resolve('src/frontend/renderer/src') },
     ],
   },
   test: {

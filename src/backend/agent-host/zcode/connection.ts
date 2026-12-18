@@ -1,0 +1,715 @@
+// ZCode 独立 CLI 宿主驱动连接：
+// 1. 认证与订阅：通过 `zcode login [zai|bigmodel] --json --no-browser` 与 `zcode logout --json`
+//    实现宿主托管浏览器 OAuth、零解密凭据态同步与多账号独立密钥隔离；
+// 2. 会话执行：通过 `zcode --prompt ... --output-format stream-json --mode <mode> [--resume <id>]`
+//    直接复用 ZCode standalone OAuth 与 PAT 自动换证链路，并实时流式推送输出。
+
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import type { Platform } from '@shared/platform'
+import type { ConfigOption } from '@shared/thread'
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type AgentInit,
+  type ListedSession,
+  type OpenedSession,
+  type PromptBlock,
+  type PromptResult,
+  type SessionOptions,
+  type SessionSetup,
+  type SessionTarget,
+  type SignInClient,
+} from '../connection'
+import type { HostedContext } from '../driver'
+import { deleteEnv, getEnv, type Env } from '../../../common/node/find-command'
+import { t } from '../i18n'
+import {
+  formatZCodeError,
+  isZCodeAuthError,
+  runZCodeLogout,
+  runZCodeOAuthLogin,
+  zcodeAuthMethods,
+  zcodeProviderForMethod,
+} from './auth'
+import {
+  applyZCodeEnvCompat,
+  ensureZCodeIsolatedSecret,
+  inspectZCodeSignIn,
+  readZCodeModelCatalog,
+  resolveZCodeConfigEnv,
+  zcodeAccountCacheFile,
+  zcodeCredentialsFile,
+} from './credentials'
+import { ZCodeTurnMapper } from './mapper'
+
+const ZCODE_MODES = ['build', 'edit', 'plan', 'guarded', 'yolo'] as const
+type ZCodeMode = (typeof ZCODE_MODES)[number]
+
+const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+
+interface SessionState {
+  /** Kettu 侧跟踪该会话的句柄 ID（首轮前为临时 ID，首轮后绑定 ZCode 返回的真实 sessionId）。 */
+  id: string
+  /** ZCode 后端持久化的真实 sessionId，供后续回合通过 `--resume` 续聊。 */
+  remoteSessionId: string | null
+  cwd: string
+  mode: ZCodeMode
+  activeTurn: AbortController | null
+  hidden: boolean
+}
+
+function isZCodeMode(value: string): value is ZCodeMode {
+  return (ZCODE_MODES as readonly string[]).includes(value)
+}
+
+function modeConfigOption(current: ZCodeMode): ConfigOption {
+  return {
+    id: 'mode',
+    name: t('zcode.mode.name'),
+    category: 'mode',
+    type: 'select',
+    value: current,
+    choices: [
+      {
+        value: 'build',
+        name: t('zcode.mode.build'),
+        description: t('zcode.mode.buildDescription'),
+      },
+      { value: 'edit', name: t('zcode.mode.edit'), description: t('zcode.mode.editDescription') },
+      { value: 'plan', name: t('zcode.mode.plan'), description: t('zcode.mode.planDescription') },
+      {
+        value: 'guarded',
+        name: t('zcode.mode.guarded'),
+        description: t('zcode.mode.guardedDescription'),
+      },
+      { value: 'yolo', name: t('zcode.mode.yolo'), description: t('zcode.mode.yoloDescription') },
+    ],
+  }
+}
+
+/** Builds ZCode's mode option and active default model option directly from `provider_config.json`. */
+export async function buildZCodeConfigOptions(input: {
+  env: Env
+  home: string
+  platform: Platform
+  mode?: ZCodeMode
+}): Promise<ConfigOption[]> {
+  const catalog = await readZCodeModelCatalog({
+    env: input.env,
+    home: input.home,
+    platform: input.platform,
+  })
+  const options: ConfigOption[] = [modeConfigOption(input.mode ?? 'build')]
+  // Standalone ZCode CLI has no --model flag; show only the active default model from provider_config.json.
+  if (catalog.defaultModelId) {
+    const matched = catalog.models.find((item) => item.id === catalog.defaultModelId)
+    const label = matched?.name ?? catalog.defaultModelId
+    options.push({
+      id: 'model',
+      name: t('zcode.model.name'),
+      category: 'model',
+      type: 'select',
+      value: catalog.defaultModelId,
+      choices: [{ value: catalog.defaultModelId, name: label }],
+    })
+  }
+  return options
+}
+
+/** 将 Kettu PromptBlock 列表序列化为 ZCode `--prompt` 文本与临时图片附件。 */
+async function materializePrompt(
+  blocks: readonly PromptBlock[],
+): Promise<{ text: string; attachFiles: string[]; cleanup: () => Promise<void> }> {
+  const parts: string[] = []
+  const attachFiles: string[] = []
+  let tempDir: string | null = null
+
+  for (const block of blocks) {
+    switch (block.type) {
+      case 'text':
+        if (block.text.length > 0) parts.push(block.text)
+        break
+      case 'audio':
+        if (block.uri) parts.push(block.uri)
+        break
+      case 'resource':
+        if ('text' in block.resource && block.resource.text.length > 0) {
+          parts.push(`--- ${block.resource.uri} ---\n${block.resource.text}`)
+        } else if (!('text' in block.resource)) {
+          parts.push(block.resource.uri)
+        }
+        break
+      case 'resource_link':
+        parts.push(`[${block.name}](${block.uri})`)
+        break
+      case 'image': {
+        tempDir ??= await mkdtemp(path.join(os.tmpdir(), 'kettu-zcode-attach-'))
+        const ext = MIME_EXTENSIONS[block.mimeType.toLowerCase()] ?? '.png'
+        const file = path.join(tempDir, `image-${attachFiles.length + 1}${ext}`)
+        await writeFile(file, Buffer.from(block.data, 'base64'))
+        attachFiles.push(file)
+        break
+      }
+    }
+  }
+
+  const text =
+    parts.join('\n\n').trim() ||
+    (attachFiles.length > 0 ? 'Please inspect the attached image.' : '')
+
+  return {
+    text,
+    attachFiles,
+    cleanup: async () => {
+      if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {})
+    },
+  }
+}
+
+/** 基于 `zcode` 独立 CLI 的 Kettu Hosted AgentConnection 实现。 */
+export class ZCodeConnection implements AgentConnection {
+  readonly closed: Promise<void>
+  readonly hiddenSessions = false
+  readonly unpromptedSessions = true
+  private resolveClosed!: () => void
+  private _isClosed = false
+  private readonly platform: Platform
+  private readonly home: string
+  private readonly cacheFile: string | null
+  private readonly sessions = new Map<string, SessionState>()
+  private readonly targets = new Map<string, SessionTarget>()
+
+  constructor(private readonly context: HostedContext) {
+    this.platform = context.platform ?? (process.platform as Platform)
+    this.home =
+      context.home ??
+      ((this.platform === 'win32'
+        ? getEnv(context.env, 'USERPROFILE', this.platform)
+        : getEnv(context.env, 'HOME', this.platform)
+      )?.trim() ||
+        os.homedir())
+    const credsFile = zcodeCredentialsFile(context.env, this.home, this.platform)
+    this.cacheFile = context.kettuDir
+      ? zcodeAccountCacheFile(context.kettuDir, credsFile, this.platform)
+      : null
+    this.closed = new Promise<void>((resolve) => {
+      this.resolveClosed = resolve
+    })
+  }
+
+  get isClosed(): boolean {
+    return this._isClosed
+  }
+
+  close(): void {
+    if (this._isClosed) return
+    this._isClosed = true
+    for (const session of this.sessions.values()) {
+      session.activeTurn?.abort()
+      session.activeTurn = null
+    }
+    this.sessions.clear()
+    this.targets.clear()
+    this.resolveClosed()
+  }
+
+  private async resolveProgram(): Promise<{ command: string; baseArgs: readonly string[] }> {
+    const command = this.context.currentCli
+      ? await this.context.currentCli(this.context.spec.command)
+      : this.context.spec.command
+    // 若 spec.command 是 node / Electron runner（例如运行 zcode.cjs / zcode.mjs），保留其入口参数。
+    return { command, baseArgs: this.context.spec.args }
+  }
+
+  /**
+   * 构造子进程启动环境变量：合并探测得到的 `spec.env`（如 ZCode Desktop 自带 CLI 所需的
+   * `ELECTRON_RUN_AS_NODE=1` 与内置/个人 provider config 路径）和实例自身 `context.env`，
+   * 同时确保多账号隔离实例不串用默认主目录的 `provider_config.json`。
+   */
+  private launchEnv(): Env {
+    const specEnv = this.context.spec.env ?? {}
+    const merged = resolveZCodeConfigEnv({
+      env: this.context.env,
+      specEnv,
+      home: this.home,
+      platform: this.platform,
+    })
+    // ZCode Desktop 自带 CLI 必须保留 Electron Node 运行时标志，避免意外拉起桌面 GUI 窗口。
+    const specElectronAsNode = getEnv(specEnv, 'ELECTRON_RUN_AS_NODE', this.platform)?.trim()
+    if (specElectronAsNode) {
+      deleteEnv(merged, 'ELECTRON_RUN_AS_NODE', this.platform)
+      merged.ELECTRON_RUN_AS_NODE = specElectronAsNode
+    }
+    return applyZCodeEnvCompat(merged, this.platform)
+  }
+
+  private buildConfig(mode: ZCodeMode): Promise<ConfigOption[]> {
+    return buildZCodeConfigOptions({
+      env: this.launchEnv(),
+      home: this.home,
+      platform: this.platform,
+      mode,
+    })
+  }
+
+  async initialize(): Promise<AgentInit> {
+    this.assertOpen()
+    await ensureZCodeIsolatedSecret({
+      env: this.context.env,
+      home: this.home,
+      platform: this.platform,
+    }).catch((error: unknown) => {
+      this.context.hooks.log(
+        'warn',
+        `ZCode isolated credential secret setup failed: ${(error as Error).message}`,
+      )
+    })
+    await this.readAuthStatus()
+    return {
+      name: 'ZCode',
+      version: this.context.cliVersion ?? null,
+      capabilities: {
+        loadSession: false,
+        listSessions: false,
+        resumeSession: true,
+        closeSession: true,
+        deleteSession: false,
+        forkSession: false,
+        forkAtMessage: false,
+        ownTitles: 'sent',
+        logout: true,
+        authStatus: true,
+        steering: false,
+        mcpHttp: false,
+        mcpSse: false,
+        mcpStdio: false,
+        prompt: { image: true, audio: false, embeddedContext: true },
+      },
+      authMethods: zcodeAuthMethods(),
+      raw: { protocol: 'zcode-cli', version: this.context.cliVersion ?? null },
+    }
+  }
+
+  async readAuthStatus(): Promise<void> {
+    this.assertOpen()
+    const state = await inspectZCodeSignIn({
+      env: this.context.env,
+      home: this.home,
+      platform: this.platform,
+      cacheFile: this.cacheFile,
+    })
+    if (state.signedIn && state.account) {
+      this.context.hooks.account(state.account)
+      this.context.hooks.authState?.('authenticated')
+    } else {
+      this.context.hooks.account({ kind: 'none', label: '', email: null })
+      this.context.hooks.authState?.('unauthenticated')
+    }
+  }
+
+  async authenticate(methodId: string, client?: SignInClient): Promise<void> {
+    this.assertOpen()
+    const provider = zcodeProviderForMethod(methodId)
+    if (!provider) {
+      throw new AgentRequestError('agent_error', `Unsupported ZCode sign-in method: ${methodId}`)
+    }
+    const { command, baseArgs } = await this.resolveProgram()
+    const outcome = await runZCodeOAuthLogin({
+      command,
+      baseArgs,
+      provider,
+      env: this.launchEnv(),
+      platform: this.platform,
+      home: this.home,
+      cacheFile: this.cacheFile,
+      spawn: this.context.spawn,
+      client,
+    })
+    this.context.hooks.account(outcome.account)
+    this.context.hooks.authState?.('authenticated')
+  }
+
+  async logout(): Promise<void> {
+    this.assertOpen()
+    const { command, baseArgs } = await this.resolveProgram()
+    await runZCodeLogout({
+      command,
+      baseArgs,
+      env: this.launchEnv(),
+      platform: this.platform,
+      home: this.home,
+      cacheFile: this.cacheFile,
+      spawn: this.context.spawn,
+    })
+    this.context.hooks.account({ kind: 'none', label: '', email: null })
+    this.context.hooks.authState?.('unauthenticated')
+  }
+
+  async newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession> {
+    this.assertOpen()
+    const id = `zcode-${randomUUID()}`
+    const mode: ZCodeMode = options?.fullAccess ? 'yolo' : 'build'
+    this.sessions.set(id, {
+      id,
+      remoteSessionId: null,
+      cwd,
+      mode,
+      activeTurn: null,
+      hidden: options?.hidden !== undefined,
+    })
+    const config = await this.buildConfig(mode)
+    return {
+      sessionId: id,
+      config,
+      ...(this.context.cliVersion ? { harnessVersion: this.context.cliVersion } : {}),
+    }
+  }
+
+  async loadSession(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+  ): Promise<SessionSetup> {
+    return this.resumeSession(sessionId, cwd, options)
+  }
+
+  async resumeSession(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+  ): Promise<SessionSetup> {
+    this.assertOpen()
+    const existing = this.sessions.get(sessionId)
+    const mode: ZCodeMode = existing?.mode ?? (options?.fullAccess ? 'yolo' : 'build')
+    if (!existing) {
+      this.sessions.set(sessionId, {
+        id: sessionId,
+        remoteSessionId: sessionId.startsWith('zcode-') ? null : sessionId,
+        cwd,
+        mode,
+        activeTurn: null,
+        hidden: options?.hidden !== undefined,
+      })
+    } else {
+      existing.cwd = cwd
+    }
+    const config = await this.buildConfig(mode)
+    return {
+      config,
+      ...(this.context.cliVersion ? { harnessVersion: this.context.cliVersion } : {}),
+    }
+  }
+
+  async forkSession(): Promise<OpenedSession> {
+    throw new AgentRequestError('agent_error', 'ZCode CLI does not support session fork')
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (session) {
+      session.activeTurn?.abort()
+      session.activeTurn = null
+      this.sessions.delete(sessionId)
+    }
+    this.targets.delete(sessionId)
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.closeSession(sessionId)
+  }
+
+  async listSessions(): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
+    return { sessions: [], nextCursor: null }
+  }
+
+  register(sessionId: string, target: SessionTarget): void {
+    this.targets.set(sessionId, target)
+    const session = this.sessions.get(sessionId)
+    const startMode = target.startMode()
+    if (session && startMode && isZCodeMode(startMode)) {
+      session.mode = startMode
+    }
+  }
+
+  unregister(sessionId: string, target?: SessionTarget): void {
+    if (!target || this.targets.get(sessionId) === target) {
+      this.targets.delete(sessionId)
+    }
+  }
+
+  reopen(): void {}
+
+  rootOf(id: string): string {
+    return id
+  }
+
+  async prompt(sessionId: string, prompt: readonly PromptBlock[]): Promise<PromptResult> {
+    this.assertOpen()
+    const session = this.sessions.get(sessionId)
+    if (!session) {
+      throw new AgentRequestError('agent_error', `Unknown ZCode session: ${sessionId}`)
+    }
+    const materialized = await materializePrompt(prompt)
+    if (!materialized.text) {
+      await materialized.cleanup()
+      return { stopReason: 'end_turn', tokens: null, models: [] }
+    }
+
+    const abort = new AbortController()
+    session.activeTurn = abort
+
+    try {
+      await ensureZCodeIsolatedSecret({
+        env: this.context.env,
+        home: this.home,
+        platform: this.platform,
+      })
+      const { command, baseArgs } = await this.resolveProgram()
+      const env = this.launchEnv()
+      const args = [
+        ...baseArgs,
+        '--prompt',
+        materialized.text,
+        '--cwd',
+        session.cwd,
+        '--mode',
+        session.mode,
+        '--output-format',
+        'stream-json',
+        '--no-color',
+      ]
+      if (session.remoteSessionId) {
+        args.push('--resume', session.remoteSessionId)
+      }
+      for (const file of materialized.attachFiles) {
+        args.push('--attach', file)
+      }
+
+      const mapper = new ZCodeTurnMapper()
+      const target = this.targets.get(sessionId)
+      let stdoutBuffer = ''
+      let nonJsonStdout = ''
+      let stderr = ''
+
+      const processLine = (rawLine: string): void => {
+        const line = rawLine.trim()
+        if (!line) return
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(line)
+        } catch {
+          nonJsonStdout += `${line}\n`
+          return
+        }
+        this.context.hooks.traffic('in', parsed)
+        if (!target) {
+          // 无视图目标时（如 collect）仍需解析 result 行提取 sessionId 与最终文本。
+          if (typeof parsed === 'object' && parsed !== null) {
+            const obj = parsed as Record<string, unknown>
+            if (obj.type === 'result' && typeof obj.sessionId === 'string') {
+              session.remoteSessionId = obj.sessionId
+            }
+          }
+          return
+        }
+        const out = mapper.mapLine(parsed, target.context())
+        if (out) target.apply(out)
+        if (mapper.summary?.sessionId) {
+          session.remoteSessionId = mapper.summary.sessionId
+        }
+      }
+
+      const exitCode = await new Promise<number | null>((resolve, reject) => {
+        const child = this.context.spawn({
+          command,
+          args,
+          cwd: session.cwd,
+          env,
+          signal: abort.signal,
+        })
+        child.stdin?.end()
+        child.stdout?.on('data', (chunk: Buffer | string) => {
+          stdoutBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+          let nl = stdoutBuffer.indexOf('\n')
+          while (nl >= 0) {
+            const line = stdoutBuffer.slice(0, nl)
+            stdoutBuffer = stdoutBuffer.slice(nl + 1)
+            processLine(line)
+            nl = stdoutBuffer.indexOf('\n')
+          }
+        })
+        child.stderr?.on('data', (chunk: Buffer | string) => {
+          stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        })
+        child.once('error', (error) => {
+          reject(new AgentRequestError('agent_error', formatZCodeError(error.message)))
+        })
+        child.once('close', (code) => {
+          if (stdoutBuffer.trim().length > 0) processLine(stdoutBuffer)
+          resolve(code)
+        })
+      })
+
+      if (target) {
+        const finalized = mapper.finalize(target.context())
+        if (finalized) target.apply(finalized)
+      }
+
+      if (abort.signal.aborted) {
+        return { stopReason: 'cancelled', tokens: mapper.finalTokens, models: [] }
+      }
+
+      const failureText =
+        mapper.error ??
+        (exitCode !== 0
+          ? stderr.trim() ||
+            nonJsonStdout.trim() ||
+            `zcode exited with code ${exitCode ?? 'unknown'}`
+          : null)
+      if (failureText) {
+        if (isZCodeAuthError(failureText)) {
+          this.context.hooks.authState?.('unauthenticated')
+          throw new AgentRequestError('auth_required', formatZCodeError(failureText))
+        }
+        throw new AgentRequestError('agent_error', formatZCodeError(failureText))
+      }
+
+      const tokens = mapper.finalTokens
+      const modelId = mapper.currentModelId
+      return {
+        stopReason: mapper.finalStopReason,
+        tokens,
+        models: tokens && modelId ? [{ model: modelId, tokens }] : [],
+      }
+    } finally {
+      if (session.activeTurn === abort) session.activeTurn = null
+      await materialized.cleanup()
+    }
+  }
+
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    this.assertOpen()
+    const session = this.sessions.get(sessionId)
+    if (!session) return []
+    const blocks: readonly PromptBlock[] =
+      typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt
+    const materialized = await materializePrompt(blocks)
+    try {
+      if (!materialized.text) return []
+      const { command, baseArgs } = await this.resolveProgram()
+      const env = this.launchEnv()
+      const args = [
+        ...baseArgs,
+        '--prompt',
+        materialized.text,
+        '--cwd',
+        session.cwd,
+        '--mode',
+        'plan',
+        '--json',
+        '--no-color',
+      ]
+      if (session.remoteSessionId) args.push('--resume', session.remoteSessionId)
+      for (const file of materialized.attachFiles) {
+        args.push('--attach', file)
+      }
+      let stdout = ''
+      let stderr = ''
+      await new Promise<void>((resolve, reject) => {
+        const child = this.context.spawn({ command, args, cwd: session.cwd, env })
+        child.stdin?.end()
+        child.stdout?.on('data', (chunk: Buffer | string) => {
+          stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        })
+        child.stderr?.on('data', (chunk: Buffer | string) => {
+          stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        })
+        child.once('error', (error) => {
+          reject(new AgentRequestError('agent_error', formatZCodeError(error.message)))
+        })
+        child.once('close', (code) => {
+          if (code === 0) {
+            resolve()
+            return
+          }
+          const detail =
+            stderr.trim() || stdout.trim() || `zcode exited with code ${code ?? 'unknown'}`
+          if (isZCodeAuthError(detail)) {
+            this.context.hooks.authState?.('unauthenticated')
+            reject(new AgentRequestError('auth_required', formatZCodeError(detail)))
+            return
+          }
+          reject(new AgentRequestError('agent_error', formatZCodeError(detail)))
+        })
+      })
+      try {
+        const parsed = JSON.parse(stdout.trim()) as { response?: unknown; sessionId?: unknown }
+        if (typeof parsed.sessionId === 'string' && parsed.sessionId) {
+          session.remoteSessionId = parsed.sessionId
+        }
+        return typeof parsed.response === 'string' && parsed.response.trim()
+          ? [parsed.response.trim()]
+          : []
+      } catch {
+        return stdout.trim() ? [stdout.trim()] : []
+      }
+    } finally {
+      await materialized.cleanup()
+    }
+  }
+
+  async steer(): Promise<'injected' | 'promptRequired'> {
+    return 'promptRequired'
+  }
+
+  async cancel(sessionId: string): Promise<void> {
+    this.sessions.get(sessionId)?.activeTurn?.abort()
+  }
+
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    this.assertOpen()
+    if (!isZCodeMode(modeId)) {
+      throw new AgentRequestError('agent_error', `Unsupported ZCode mode: ${modeId}`)
+    }
+    const session = this.sessions.get(sessionId)
+    if (session) session.mode = modeId
+  }
+
+  async setConfigOption(
+    sessionId: string,
+    optionId: string,
+    value: string | boolean,
+  ): Promise<ConfigOption[]> {
+    this.assertOpen()
+    const session = this.sessions.get(sessionId)
+    if (!session) {
+      throw new AgentRequestError('agent_error', `Unknown ZCode session: ${sessionId}`)
+    }
+    if (optionId === 'mode') {
+      if (typeof value !== 'string' || !isZCodeMode(value)) {
+        throw new AgentRequestError('agent_error', `Unsupported ZCode mode: ${String(value)}`)
+      }
+      session.mode = value
+      return this.buildConfig(session.mode)
+    }
+    return this.buildConfig(session.mode)
+  }
+
+  async removeHidden(sessionId: string): Promise<void> {
+    await this.closeSession(sessionId)
+  }
+
+  private assertOpen(): void {
+    if (this._isClosed) {
+      throw new AgentRequestError('closed', 'ZCode connection is closed')
+    }
+  }
+}

@@ -395,8 +395,8 @@ jobs:
           sparse-checkout: |
             tools/daemon
             tools/workflow
-            src/main/island/protocol.ts
-            src/main/update-keys.json
+            src/backend/main/island/protocol.ts
+            src/backend/main/update-keys.json
             native/bridge/version.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v7

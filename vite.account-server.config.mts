@@ -8,7 +8,7 @@ const source = (file: string): string => fileURLToPath(new URL(file, import.meta
 
 export default defineConfig({
   root: source('.'),
-  resolve: { alias: { '@shared': source('src/shared') } },
+  resolve: { alias: { '@shared': source('src/common/shared') } },
   ssr: { noExternal: true },
   build: {
     ssr: true,
@@ -16,7 +16,7 @@ export default defineConfig({
     emptyOutDir: true,
     minify: false,
     rolldownOptions: {
-      input: { 'kettu-account': source('src/account-server/main.ts') },
+      input: { 'kettu-account': source('src/server/account-server/main.ts') },
       external: [/^node:/],
       output: { format: 'es', entryFileNames: '[name].mjs' },
     },

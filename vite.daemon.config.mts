@@ -59,7 +59,7 @@ const LAZY = {
 
 export default defineConfig({
   root,
-  resolve: { alias: { '@shared': source('src/shared') } },
+  resolve: { alias: { '@shared': source('src/common/shared') } },
   ssr: { noExternal: true },
   plugins: [
     noElectron(),
@@ -71,7 +71,7 @@ export default defineConfig({
       ['node-pty', 'node-datachannel'],
       [protocolBridgeNotice(root)],
     ),
-    pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
+    pageRuntime(source('src/common/shared/artifact-runtime/runtime.ts')),
     lazyChunks(),
     asciiChunks(),
   ],
@@ -81,18 +81,18 @@ export default defineConfig({
     emptyOutDir: true,
     rolldownOptions: {
       input: {
-        main: source('src/daemon/entry.ts'),
-        cli: source('src/daemon/main.ts'),
-        'agent-host': source('src/agent-host/node-main.ts'),
-        'terminal-host': source('src/terminal-host/node-main.ts'),
-        'device-host': source('src/device-host/node-main.ts'),
-        'plugin-host': source('src/plugin-host/node-main.ts'),
-        'remote-host': source('src/remote-host/node-main.ts'),
-        'thread-worker': source('src/agent-host/threads/worker.ts'),
-        'usage-worker': source('src/agent-host/usage/worker.ts'),
-        'agy-worker': source('src/agent-host/acp/agy-worker.ts'),
-        'session-router': source('src/agent-host/session-router/router.ts'),
-        'cline-host': source('src/agent-host/cline/cline-host.ts'),
+        main: source('src/server/daemon/entry.ts'),
+        cli: source('src/server/daemon/main.ts'),
+        'agent-host': source('src/backend/agent-host/node-main.ts'),
+        'terminal-host': source('src/backend/terminal-host/node-main.ts'),
+        'device-host': source('src/backend/device-host/node-main.ts'),
+        'plugin-host': source('src/backend/plugin-host/node-main.ts'),
+        'remote-host': source('src/backend/remote-host/node-main.ts'),
+        'thread-worker': source('src/backend/agent-host/threads/worker.ts'),
+        'usage-worker': source('src/backend/agent-host/usage/worker.ts'),
+        'agy-worker': source('src/backend/agent-host/acp/agy-worker.ts'),
+        'session-router': source('src/backend/agent-host/session-router/router.ts'),
+        'cline-host': source('src/backend/agent-host/cline/cline-host.ts'),
       },
       external: [/^node:/, 'node-pty', /^node-datachannel(\/|$)/],
       output: {

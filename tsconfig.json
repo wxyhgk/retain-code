@@ -3,8 +3,8 @@
   "references": [{ "path": "./tsconfig.node.json" }, { "path": "./tsconfig.web.json" }],
   "compilerOptions": {
     "paths": {
-      "@renderer/*": ["./src/renderer/src/*"],
-      "@shared/*": ["./src/shared/*"]
+      "@renderer/*": ["./src/frontend/renderer/src/*"],
+      "@shared/*": ["./src/common/shared/*"]
     }
   }
 }

@@ -1,8 +1,9 @@
 // @ts-check
-// Keeps the parts of src/ apart: processes share only src/shared, and src/node where Node.js runs,
-// imports run one way inside the renderer, and that one feature uses another only through its index. What broke these rules when
-// they came is listed in boundaries.json, and that list only gets shorter: anything new fails, and
-// so does an entry nothing needs any more, which `node tools/lint/boundaries.mjs --prune` removes.
+// Keeps the parts of src/ apart: processes share only src/common/shared, and src/common/node where
+// Node.js runs, imports run one way inside the renderer, and that one feature uses another only
+// through its index. What broke these rules when they came is listed in boundaries.json, and that
+// list only gets shorter: anything new fails, and so does an entry nothing needs any more, which
+// `node tools/lint/boundaries.mjs --prune` removes.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,14 +11,14 @@ import ts from 'typescript'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const LIST = 'tools/lint/boundaries.json'
-const RENDERER = 'src/renderer/src/'
+const RENDERER = 'src/frontend/renderer/src/'
 
 const SOURCE_RE = /\.(?:ts|tsx|mts)$/
 // Tests and what only they load may reach anywhere.
 const TEST_RE = /\.test\.tsx?$|\/(?:testing|integration)\//
 /** @type {[string, string][]} */
 const ALIASES = [
-  ['@shared/', 'src/shared/'],
+  ['@shared/', 'src/common/shared/'],
   ['@renderer/', RENDERER],
 ]
 
@@ -36,7 +37,7 @@ const LEVELS = {
   viewers: 3,
 }
 const TOP = 4
-// The pages and the sandboxed preload have no Node.js, and src/shared serves them too.
+// The pages and the sandboxed preload have no Node.js, and src/common/shared serves them too.
 const NO_NODE_RE = /^(?:renderer|preload|shared)\b/
 
 const files = readdirSync(`${ROOT}src`, { recursive: true, encoding: 'utf8' })
@@ -50,7 +51,8 @@ const known = new Set(files)
  * @param {string} file
  */
 function partOf(file) {
-  if (!file.startsWith('src/renderer/')) return file.split('/')[1] ?? ''
+  // src/<group>/<process>/...: the part is the process.
+  if (!file.startsWith('src/frontend/renderer/')) return file.split('/')[2] ?? ''
   if (!file.startsWith(RENDERER)) return 'renderer'
   const [folder = '', name = '', ...rest] = file.slice(RENDERER.length).split('/')
   if (!name) return 'renderer'
@@ -94,12 +96,14 @@ function refusal(from, to) {
   const [part, target] = [partOf(from), partOf(to)]
   if (part === target || target === 'shared') return null
   if (target === 'node') {
-    return NO_NODE_RE.test(part) ? `${part} runs without Node.js, which src/node needs` : null
+    return NO_NODE_RE.test(part)
+      ? `${part} runs without Node.js, which src/common/node needs`
+      : null
   }
   const inRenderer = part.startsWith('renderer') && target.startsWith('renderer')
-  if (!inRenderer) return 'processes share code only through src/shared and src/node'
+  if (!inRenderer) return 'processes share code only through src/common/shared and src/common/node'
   if (part.startsWith('renderer/features/') && target.startsWith('renderer/features/')) {
-    return /^src\/renderer\/src\/features\/[^/]+\/index\.tsx?$/.test(to)
+    return /^src\/frontend\/renderer\/src\/features\/[^/]+\/index\.tsx?$/.test(to)
       ? null
       : `a feature uses another only through its index, ${target.slice('renderer/'.length)}/index.ts`
   }

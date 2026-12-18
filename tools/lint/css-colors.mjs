@@ -12,32 +12,32 @@ const SCANNED = /\.(?:css|html|svg)$/i
 // The drawings tools/brand/build.mjs writes keep the brand's own colors: the app icon, its fox,
 // and the glyphs, whose colors only set their masks.
 const BRAND_FILES = [
-  'src/renderer/src/assets/kettu-icon.svg',
-  'src/renderer/src/assets/kettu-icon-ink.svg',
-  'src/renderer/src/assets/kettu-icon-paper.svg',
-  'src/renderer/src/assets/kettu-icon-orange-flat.svg',
-  'src/renderer/src/assets/kettu-icon-ink-sheets.svg',
-  'src/renderer/src/assets/kettu-icon-paper-sheets.svg',
-  'src/renderer/src/assets/kettu-icon-origami-kettu.svg',
-  'src/renderer/src/assets/kettu-icon-origami-warm.svg',
-  'src/renderer/src/assets/kettu-icon-origami-orange.svg',
-  'src/renderer/src/assets/kettu-icon-origami-ink.svg',
-  'src/renderer/src/assets/kettu-icon-origami-paper.svg',
-  'src/renderer/src/assets/kettu-icon-origami-night.svg',
-  'src/renderer/src/assets/kettu-icon-origami-sage.svg',
-  'src/renderer/src/assets/kettu-icon-origami-indigo.svg',
-  'src/renderer/src/assets/kettu-icon-origami-rose.svg',
-  'src/renderer/src/assets/kettu-fox.svg',
-  'src/renderer/src/assets/kettu-glyph-on-dark.svg',
-  'src/renderer/src/assets/kettu-glyph-on-light.svg',
+  'src/frontend/renderer/src/assets/kettu-icon.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-ink.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-paper.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-orange-flat.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-ink-sheets.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-paper-sheets.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-kettu.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-warm.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-orange.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-ink.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-paper.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-night.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-sage.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-indigo.svg',
+  'src/frontend/renderer/src/assets/kettu-icon-origami-rose.svg',
+  'src/frontend/renderer/src/assets/kettu-fox.svg',
+  'src/frontend/renderer/src/assets/kettu-glyph-on-dark.svg',
+  'src/frontend/renderer/src/assets/kettu-glyph-on-light.svg',
   // Partner model provider marks keep their vendor colors.
-  'src/renderer/src/assets/providers/infistar.svg',
-  'src/renderer/src/assets/providers/yuyu.svg',
+  'src/frontend/renderer/src/assets/providers/infistar.svg',
+  'src/frontend/renderer/src/assets/providers/yuyu.svg',
   // Custom file-type icons keep their language brand colors (loaded via <img> URLs).
-  'src/renderer/src/features/files/icons/ets.svg',
-  'src/renderer/src/features/files/icons/ets-def.svg',
+  'src/frontend/renderer/src/features/files/icons/ets.svg',
+  'src/frontend/renderer/src/features/files/icons/ets-def.svg',
   // The web start screen draws before any style sheet, and so the tokens, are there.
-  'src/renderer/web/index.html',
+  'src/frontend/renderer/web/index.html',
 ]
 
 /**
@@ -129,7 +129,7 @@ export function checkFile(path, text, backgrounds) {
 
 /** @param {string} root @returns {string[]} forward-slash paths of the files to scan */
 export function listFiles(root) {
-  const dir = join(root, 'src', 'renderer')
+  const dir = join(root, 'src', 'frontend', 'renderer')
   return readdirSync(dir, { recursive: true, encoding: 'utf8' })
     .filter((file) => SCANNED.test(file) && !file.split(sep).includes('node_modules'))
     .map((file) => relative(root, join(dir, file)).split(sep).join('/'))

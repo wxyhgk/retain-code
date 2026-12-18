@@ -21,14 +21,14 @@ import { precompress } from './tools/build/precompress'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { themeIcons } from './tools/build/theme-icons'
 import { agentMarkNotice, standaloneThirdPartyNotices } from './tools/build/third-party-notices'
-import { artifactFileType } from './src/shared/artifact-files'
+import { artifactFileType } from './src/common/shared/artifact-files'
 import {
   ARTIFACT_PERMISSIONS_POLICY,
   SANDBOX_FRAME_PATHS,
   SANDBOX_SHELL_HTML,
   SANDBOX_VIEWER_PREFIX,
   sandboxFrameCsp,
-} from './src/shared/artifact-policy'
+} from './src/common/shared/artifact-policy'
 
 const source = (file: string): string => fileURLToPath(new URL(file, import.meta.url))
 
@@ -46,7 +46,7 @@ const devSourceLinks = (): Plugin => ({
     handler: (html) =>
       html.replaceAll(
         '"../src/',
-        `"/@fs/${normalizePath(source('src/renderer/src/')).replace(/^\//, '')}`,
+        `"/@fs/${normalizePath(source('src/frontend/renderer/src/')).replace(/^\//, '')}`,
       ),
   },
 })
@@ -104,7 +104,7 @@ export default defineConfig(({ mode }) => {
   const service = (name: string): string => (own ? 'self' : hosted ? (process.env[name] ?? '') : '')
   const relay = mode === 'relay'
   return {
-    root: source('src/renderer/web'),
+    root: source('src/frontend/renderer/web'),
     define: {
       __KETTU_VERSION__: JSON.stringify(version),
       __KETTU_HOSTED__: JSON.stringify(hosted),
@@ -115,15 +115,15 @@ export default defineConfig(({ mode }) => {
     },
     resolve: {
       alias: [
-        { find: '@shared', replacement: source('src/shared') },
+        { find: '@shared', replacement: source('src/common/shared') },
         // A page fetches the language it shows, where the app has both on the disk.
         {
           find: '@renderer/lib/locale-messages',
-          replacement: source('src/renderer/src/web/locale-messages.ts'),
+          replacement: source('src/frontend/renderer/src/web/locale-messages.ts'),
         },
-        { find: '@renderer', replacement: source('src/renderer/src') },
+        { find: '@renderer', replacement: source('src/frontend/renderer/src') },
         // The shadcn CLI imports cn from the package; give it the theme-aware instance.
-        { find: /^cn$/, replacement: source('src/renderer/src/lib/utils.ts') },
+        { find: /^cn$/, replacement: source('src/frontend/renderer/src/lib/utils.ts') },
       ],
     },
     // The renderer's build writes the same tables; both read the renderer's sources.
@@ -133,12 +133,12 @@ export default defineConfig(({ mode }) => {
       themeIcons(source('.')),
       react(),
       tailwindcss(),
-      cn({ full: true, out: 'src/lib/cn-tables.ts', cwd: source('src/renderer') }),
+      cn({ full: true, out: 'src/lib/cn-tables.ts', cwd: source('src/frontend/renderer') }),
       // The daemon's package ships the web client too.
       standaloneThirdPartyNotices(source('.'), [], [agentMarkNotice(source('.'))]),
-      pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
-      sandboxShim(source('src/renderer/src/web/sandbox-shim.ts')),
-      appShim(source('src/renderer/src/web/app-shim.ts')),
+      pageRuntime(source('src/common/shared/artifact-runtime/runtime.ts')),
+      sandboxShim(source('src/frontend/renderer/src/web/sandbox-shim.ts')),
+      appShim(source('src/frontend/renderer/src/web/app-shim.ts')),
       ...(hosted || relay
         ? [
             webSandbox({
@@ -186,7 +186,7 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       minify: true,
       rolldownOptions: {
-        output: { codeSplitting: { groups: webChunkGroups(source('src/renderer/src')) } },
+        output: { codeSplitting: { groups: webChunkGroups(source('src/frontend/renderer/src')) } },
       },
     },
   }

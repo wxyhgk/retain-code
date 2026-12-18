@@ -1,4 +1,4 @@
-// Writes the harness versions a release bundles, src/agent-host/harness-versions.json: the ACP
+// Writes the harness versions a release bundles, src/backend/agent-host/harness-versions.json: the ACP
 // Registry's listing cut to what Kettu reads of it, each agent's version and distribution, beside
 // `kettu`, the versions Kettu keeps itself for the harnesses the Registry does not list as Kettu
 // installs them, which this tool leaves as they are, and `manifest`, Kettu's signed harness
@@ -14,8 +14,11 @@ import { pathToFileURL } from 'node:url'
 
 export const SOURCE = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json'
 export const MANIFEST = 'https://download.kettu.sh/harnesses.json'
-export const TARGET = resolve(import.meta.dirname, '../../src/agent-host/harness-versions.json')
-const KEYS = resolve(import.meta.dirname, '../../src/main/update-keys.json')
+export const TARGET = resolve(
+  import.meta.dirname,
+  '../../src/backend/agent-host/harness-versions.json',
+)
+const KEYS = resolve(import.meta.dirname, '../../src/backend/main/update-keys.json')
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
 

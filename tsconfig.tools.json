@@ -17,6 +17,6 @@
     "noEmit": true
   },
   "include": ["tools/**/*.ts", "tools/**/*.mjs"],
-  // Imports src/shared/brand.ts, which this NodeNext project would read as CommonJS.
+  // Imports src/common/shared/brand.ts, which this NodeNext project would read as CommonJS.
   "exclude": ["tools/brand"]
 }

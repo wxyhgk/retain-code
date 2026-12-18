@@ -12,10 +12,10 @@ import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
-const sharedAlias = { '@shared': resolve('src/shared') }
+const sharedAlias = { '@shared': resolve('src/common/shared') }
 const notices = thirdPartyNotices(resolve('.'))
 const runtime = (): ReturnType<typeof pageRuntime> =>
-  pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts'))
+  pageRuntime(resolve('src/common/shared/artifact-runtime/runtime.ts'))
 
 const normalizeId = (id: string): string => id.split('?')[0]!.replaceAll('\\', '/')
 
@@ -59,7 +59,7 @@ const INDEX_CORE_PRELOAD_RE =
 
 function isAppLocaleModule(id: string): boolean {
   const path = normalizeId(id)
-  const marker = '/src/shared/locales/'
+  const marker = '/src/common/shared/locales/'
   const idx = path.indexOf(marker)
   if (idx < 0 || !path.endsWith('.json')) return false
   const file = path.slice(path.lastIndexOf('/') + 1)
@@ -78,6 +78,8 @@ function isMainVendorIcon(id: string): boolean {
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
+    // The entry is named, since electron-vite looks for it in src/main by default.
+    build: { rolldownOptions: { input: { index: resolve('src/backend/main/index.ts') } } },
     plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime()],
   },
   preload: {
@@ -88,21 +90,22 @@ export default defineConfig({
       isolatedEntries: true,
       rolldownOptions: {
         input: {
-          index: resolve('src/preload/index.ts'),
-          tray: resolve('src/preload/tray.ts'),
-          overlay: resolve('src/preload/overlay.ts'),
-          'computer-overlay': resolve('src/preload/computer-overlay.ts'),
+          index: resolve('src/frontend/preload/index.ts'),
+          tray: resolve('src/frontend/preload/tray.ts'),
+          overlay: resolve('src/frontend/preload/overlay.ts'),
+          'computer-overlay': resolve('src/frontend/preload/computer-overlay.ts'),
         },
       },
     },
   },
   renderer: {
+    root: resolve('src/frontend/renderer'),
     resolve: {
       alias: [
-        { find: '@shared', replacement: resolve('src/shared') },
-        { find: '@renderer', replacement: resolve('src/renderer/src') },
+        { find: '@shared', replacement: resolve('src/common/shared') },
+        { find: '@renderer', replacement: resolve('src/frontend/renderer/src') },
         // The shadcn CLI imports cn from the package; give it the theme-aware instance.
-        { find: /^cn$/, replacement: resolve('src/renderer/src/lib/utils.ts') },
+        { find: /^cn$/, replacement: resolve('src/frontend/renderer/src/lib/utils.ts') },
       ],
     },
     // Full tables depend only on the theme, so tests can use the committed file as is.
@@ -113,8 +116,8 @@ export default defineConfig({
       cn({ full: true, out: 'src/lib/cn-tables.ts' }),
       notices(),
       runtime(),
-      appShim(resolve('src/renderer/src/web/app-shim.ts')),
-      sandboxShim(resolve('src/renderer/src/web/sandbox-shim.ts')),
+      appShim(resolve('src/frontend/renderer/src/web/app-shim.ts')),
+      sandboxShim(resolve('src/frontend/renderer/src/web/sandbox-shim.ts')),
       pdfjsData(),
       noCircularChunks(),
     ],
@@ -133,10 +136,10 @@ export default defineConfig({
       },
       rolldownOptions: {
         input: {
-          index: resolve('src/renderer/index.html'),
-          tray: resolve('src/renderer/tray.html'),
-          overlay: resolve('src/renderer/overlay.html'),
-          'computer-overlay': resolve('src/renderer/computer-overlay.html'),
+          index: resolve('src/frontend/renderer/index.html'),
+          tray: resolve('src/frontend/renderer/tray.html'),
+          overlay: resolve('src/frontend/renderer/overlay.html'),
+          'computer-overlay': resolve('src/frontend/renderer/computer-overlay.html'),
         },
         output: {
           codeSplitting: {
@@ -158,12 +161,12 @@ export default defineConfig({
               },
               {
                 name: 'theme-shared',
-                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/]lib[\\/](?:color-mode|theme-style|user-fonts)\.ts|shared[\\/](?:themes|theme-tokens|theme-paths|font-stack|user-fonts|notification-sounds)\.ts|shared[\\/]contrast-pairs\.json)$/,
+                test: /[\\/]src[\\/](?:frontend[\\/]renderer[\\/]src[\\/]lib[\\/](?:color-mode|theme-style|user-fonts)\.ts|common[\\/]shared[\\/](?:themes|theme-tokens|theme-paths|font-stack|user-fonts|notification-sounds)\.ts|common[\\/]shared[\\/]contrast-pairs\.json)$/,
                 priority: 39,
               },
               {
                 name: 'control-shared',
-                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/](?:components[\\/](?:control[\\/](?:surface-light|control-pointer|motion|overlay-runtime)\.tsx?|affect[\\/]agent-cursors\.tsx))|shared[\\/](?:control|computer-use)\.ts)$/,
+                test: /[\\/]src[\\/](?:frontend[\\/]renderer[\\/]src[\\/](?:components[\\/](?:control[\\/](?:surface-light|control-pointer|motion|overlay-runtime)\.tsx?|affect[\\/]agent-cursors\.tsx))|common[\\/]shared[\\/](?:control|computer-use)\.ts)$/,
                 priority: 38,
               },
               {
@@ -192,7 +195,7 @@ export default defineConfig({
               },
               {
                 name: 'tray-shared',
-                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-paths|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
+                test: /[\\/]src[\\/]frontend[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-paths|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
                 tags: ['$initial'],
                 includeDependenciesRecursively: false,
                 priority: 25,

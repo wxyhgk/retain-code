@@ -1,0 +1,1030 @@
+// Closing, archiving, pinning and deleting sessions and projects. `settled` waits for what runs on
+// a session first, `closeAll` then closes sessions in order, and `forget` drops what every part
+// keeps of one that left the index.
+
+import type { SessionPinScope } from '@shared/agent-host'
+import { githubReferenceOf } from '@shared/git'
+import type { RemoteToolMarkReadResult } from '@shared/host-dispatch'
+import { harnessOf, type AgentId, type SessionStatus } from '@shared/thread'
+import { pathKey, samePath } from '../../../common/node/paths'
+import { agentError, type AgentRuntime } from '../agents'
+import { AgentRequestError } from '../connection'
+import { holdsNothing, mayBeEmpty } from '../empty-sessions'
+import { HostError, notFound } from '../errors'
+import { t } from '../i18n'
+import { MAX_DISMISSED_REFERENCES, type SessionRecord } from '../storage'
+import type { SessionManagerDeps } from './deps'
+import { dismissedReferenceKeys, githubReferenceKey } from './records'
+import { promptAttachmentIds } from './thread-entries'
+import { unknownSession } from './turn-errors'
+import type { SessionCore } from './core'
+import type { SessionParts } from './parts'
+
+/** The attachments that sessions' queued prompts hold, which go with the sessions. */
+function queuedAttachments(records: readonly SessionRecord[]): string[] {
+  return records.flatMap((record) => (record.queue ?? []).flatMap(promptAttachmentIds))
+}
+
+export class SessionRemoval {
+  /** Sessions currently running `closeAll`, by id, so revives wait until teardown finishes. */
+  private readonly closing = new Map<string, Promise<void>>()
+  private emptyRemoval: Promise<void> | null = null
+
+  constructor(
+    private readonly deps: Pick<
+      SessionManagerDeps,
+      | 'agentInbox'
+      | 'agents'
+      | 'attachments'
+      | 'cards'
+      | 'diagnostics'
+      | 'events'
+      | 'file'
+      | 'fileAccess'
+      | 'onThreadHistoryChanged'
+      | 'outside'
+      | 'platform'
+      | 'projects'
+      | 'restoreBotChat'
+      | 'routine'
+      | 'task'
+      | 'threads'
+      | 'usage'
+    >,
+    private readonly core: SessionCore,
+    private readonly parts: Pick<
+      SessionParts,
+      | 'activity'
+      | 'attach'
+      | 'botAccess'
+      | 'botSessions'
+      | 'cancel'
+      | 'checkpoints'
+      | 'config'
+      | 'create'
+      | 'decisions'
+      | 'limits'
+      | 'permissions'
+      | 'prepared'
+      | 'promptPrefixes'
+      | 'pullRequests'
+      | 'queue'
+      | 'recovery'
+      | 'release'
+      | 'reports'
+      | 'rewind'
+      | 'sideChat'
+      | 'summaries'
+      | 'switching'
+      | 'titles'
+      | 'toolSessions'
+      | 'turns'
+      | 'viewers'
+      | 'worktrees'
+    >,
+  ) {}
+
+  canProjectPin(record: Pick<SessionRecord, 'projectPath' | 'scratch' | 'origin'>): boolean {
+    return record.origin === 'user' && !this.parts.worktrees.isScratchRecord(record)
+  }
+
+  pin(sessionId: string, pinned: boolean, scope: SessionPinScope = 'global'): void {
+    const record = this.core.topLevel(sessionId)
+    if (!pinned) {
+      if (record.pinnedAt === undefined && record.pinScope === undefined) return
+      delete record.pinnedAt
+      delete record.pinScope
+      this.core.saveRecord(sessionId)
+      return
+    }
+    const nextScope: SessionPinScope = this.canProjectPin(record) ? scope : 'global'
+    const currentScope: SessionPinScope | null =
+      record.pinnedAt === undefined
+        ? null
+        : record.pinScope === 'project' && this.canProjectPin(record)
+          ? 'project'
+          : 'global'
+    if (currentScope === nextScope) return
+    record.pinnedAt = this.core.now()
+    if (nextScope === 'project') record.pinScope = 'project'
+    else delete record.pinScope
+    this.core.saveRecord(sessionId)
+  }
+
+  /**
+   * Detaches a GitHub PR, issue or stack reference from this session so neither the board nor the
+   * sidebar lists it again on future scans or branch polls.
+   */
+  dismissReference(sessionId: string, url: string): void {
+    const ref = githubReferenceOf(url)
+    if (!ref) return
+    const key = githubReferenceKey(ref.url)
+    if (!key) return
+    const live = this.core.live.get(sessionId)
+    const record = live?.record ?? this.core.recordOf(sessionId)
+    let changed = false
+    const dismissed = dismissedReferenceKeys(record)
+    if (!dismissed.has(key)) {
+      record.dismissedReferences = [...(record.dismissedReferences ?? []), ref.url].slice(
+        -MAX_DISMISSED_REFERENCES,
+      )
+      changed = true
+    }
+    if (record.pullRequests) {
+      const kept = record.pullRequests.filter((item) => githubReferenceKey(item) !== key)
+      if (kept.length !== record.pullRequests.length) {
+        if (kept.length > 0) record.pullRequests = kept
+        else delete record.pullRequests
+        changed = true
+      }
+    }
+    if (!changed) return
+    if (live) {
+      this.core.persist(live)
+      this.core.touch(sessionId)
+    } else {
+      this.core.saveRecord(sessionId)
+    }
+  }
+
+  /**
+   * Takes a session off the list, closed, with its sub-sessions; the index keeps them.
+   * Without them, its subagents still go with it, and the sub-sessions in the list move up to its
+   * parent (or top level) to stay there until it is restored.
+   */
+  async archive(sessionId: string, subSessions = true): Promise<void> {
+    const record = this.core.recordOf(sessionId)
+    if (record.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.archivedWithParent'))
+    }
+    if (record.archivedAt !== undefined) return
+    const leaveTeardown = this.parts.switching.enterTeardown(sessionId)
+    try {
+      await this.settled(sessionId)
+      if (!this.core.has(sessionId) || record.archivedAt !== undefined) return
+      const left = subSessions ? [] : this.listedSubSessions(sessionId)
+      const staying = new Set(
+        left.flatMap((child) => [
+          child.id,
+          ...this.core.descendants(child.id).map((item) => item.id),
+        ]),
+      )
+      const all = [
+        ...this.core.descendants(sessionId).filter((item) => !staying.has(item.id)),
+        record,
+      ]
+      this.deps.agentInbox?.resolveOpenForSessions?.(
+        all.map((item) => item.id),
+        { label: 'Archived', outcome: 'Session archived' },
+      )
+      this.parts.decisions.resolveBotWorkAutoInboxForContinuation(record.id, {
+        label: 'Archived',
+        outcome: 'Session archived',
+      })
+      for (const item of all) {
+        await this.parts.decisions.withdrawSessionDecisions(item.id)
+      }
+      await this.closeAll(all, true)
+      await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
+      let clearedAnyInterrupted = false
+      const clearedPrefixIds: string[] = []
+      for (const item of all) {
+        this.parts.limits.dropContinue(item.id)
+        this.parts.recovery.dropFromUpdateAutoResumeQueue(item.id)
+        this.parts.recovery.releaseUpdateAutoResumeSlot(item.id)
+        if (
+          this.parts.promptPrefixes.clearPromptPrefix(item) &&
+          item.id !== sessionId &&
+          this.core.records.has(item.id)
+        ) {
+          clearedPrefixIds.push(item.id)
+        }
+        if (item.interrupted !== undefined) {
+          delete item.interrupted
+          clearedAnyInterrupted = true
+          const live = this.core.live.get(item.id)
+          if (live && live.thread.session.interrupted) {
+            this.core.update(live, { interrupted: null })
+          }
+        }
+      }
+      const leftParentId = record.parentId
+      for (const child of left) {
+        child.parentId = leftParentId
+        this.core.indexRecordLinks(child)
+        this.core.saveRecord(child.id)
+      }
+      if (left.length > 0) record.leftSubSessions = left.map((child) => child.id)
+      else delete record.leftSubSessions
+      delete record.pinnedAt
+      delete record.pinScope
+      record.archivedAt = this.core.now()
+      this.core.syncRecordWaitingDecision(record)
+      this.core.syncSessionBusy(record.id)
+      if (clearedPrefixIds.length > 0) this.core.saveIndex(clearedPrefixIds)
+      // Broadcast updated `Project.lastActivityAt` before `session.summary` so lazy-archive clients
+      // already hold the preserved activity timestamp before evicting the archived session.
+      this.deps.projects.refreshActivity?.()
+      this.core.saveRecord(sessionId)
+      if (clearedAnyInterrupted) this.core.writeIndexNow()
+      this.deps.events.ended(all.map((item) => item.id))
+    } finally {
+      leaveTeardown()
+    }
+  }
+
+  /**
+   * The sub-sessions right under a session that the list shows, reached through its subagents,
+   * which belong to it: not one archived on its own, nor one a window prepared and never sent.
+   */
+  private listedSubSessions(sessionId: string): SessionRecord[] {
+    return this.core.children(sessionId).flatMap((child) => {
+      if (child.origin === 'subagent') return this.listedSubSessions(child.id)
+      const listed = child.archivedAt === undefined && !this.core.live.get(child.id)?.prepared
+      return listed ? [child] : []
+    })
+  }
+
+  /** Puts the sub-sessions a session left in the list when archived back under it. */
+  takeBackSubSessions(record: SessionRecord): void {
+    const left = record.leftSubSessions
+    if (!left) return
+    delete record.leftSubSessions
+    const expectedParent = record.parentId
+    for (const id of left) {
+      const child = this.core.live.get(id)?.record ?? this.core.records.get(id)
+      // One deleted since stays gone, and one another tree took stays there.
+      if (!child || child.parentId !== expectedParent) continue
+      child.parentId = record.id
+      this.core.indexRecordLinks(child)
+      // Only a top-level session is pinned.
+      delete child.pinnedAt
+      delete child.pinScope
+      this.core.saveRecord(id)
+    }
+  }
+
+  /** Brings back the highest archived ancestor of this session, or the session itself. */
+  async unarchive(sessionId: string): Promise<void> {
+    let record = this.core.recordOf(sessionId)
+    if (record.archivedAt === undefined) {
+      const seen = new Set<string>([record.id])
+      let archived: SessionRecord | null = null
+      while (
+        record.parentId !== null &&
+        !seen.has(record.parentId) &&
+        this.core.has(record.parentId)
+      ) {
+        record = this.core.recordOf(record.parentId)
+        seen.add(record.id)
+        if (record.archivedAt !== undefined) archived = record
+      }
+      if (!archived) return
+      record = archived
+    }
+    // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
+    // into a standalone scratch user session, so the Bot's folder never becomes a project.
+    if (record.origin === 'bot_main') {
+      if (await this.deps.restoreBotChat?.(record.id)) {
+        if (record.archivedAt !== undefined) await this.parts.botSessions.restoreBotChat(record.id)
+        return
+      }
+      await this.syncUpstreamArchive(this.activeArchiveTree(record), false)
+      await this.parts.botSessions.detachBotMainRecordToScratch(record, { unarchive: true })
+      return
+    }
+    await this.syncUpstreamArchive(this.activeArchiveTree(record), false)
+    // The sidebar lists only active projects, so restore or re-add the owning project if needed.
+    const { projectPath } = record
+    const { projects, platform } = this.deps
+    if (typeof projects.find === 'function') {
+      const owner =
+        projects.find(projectPath) ??
+        (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
+      // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
+      if (!owner && !this.parts.worktrees.isScratchRecord(record) && record.origin !== 'bot_work') {
+        await this.deps.projects.add(projectPath)
+      } else if (
+        owner &&
+        owner.archivedAt !== undefined &&
+        typeof projects.unarchive === 'function'
+      ) {
+        projects.unarchive(owner)
+      }
+    } else {
+      const listed = projects
+        .list()
+        .some(
+          (project) =>
+            samePath(project.path, projectPath, platform) ||
+            (project.folders?.some((folder) => samePath(folder, projectPath, platform)) ?? false) ||
+            (record.projectOwner !== undefined &&
+              samePath(project.path, record.projectOwner, platform)),
+        )
+      if (
+        !listed &&
+        !this.parts.worktrees.isScratchRecord(record) &&
+        record.origin !== 'bot_work'
+      ) {
+        await this.deps.projects.add(projectPath)
+      }
+    }
+    delete record.archivedAt
+    this.core.syncRecordWaitingDecision(record)
+    this.core.syncSessionBusy(record.id)
+    this.takeBackSubSessions(record)
+    this.core.saveRecord(record.id)
+    this.parts.summaries.emitRestoredDescendants(record.id)
+  }
+
+  markUnread(sessionId: string, unread: boolean): void {
+    const record = this.core.recordOf(sessionId)
+    if (!unread) return this.parts.viewers.markViewed(sessionId, record)
+    if (record.origin === 'subagent' || record.origin === 'bot_work') return
+    // Earlier than any update, so it stays unread after a restart until it is shown.
+    record.lastViewedAt = 0
+    const live = this.core.live.get(sessionId)
+    if (live) live.unread = true
+    this.core.saveRecord(sessionId)
+  }
+
+  /**
+   * 受控清除目标会话的未读标记（供 MCP `mark_session_read` 与跨机 `sessions.toolMarkRead` 调用）：
+   * - 仅清除未读态（`attention === 'unread'` -> `'none'`），已读时幂等返回 `cleared: false`；
+   * - 严禁误清除等待人工审批/输入（`permission` / `awaiting_permission`）或未查看错误（`error`）状态；
+   * - 当 `deferIfRunning` 为 true 且目标会话正处于活跃轮次时，预约本轮正常结束后保持已读。
+   */
+  markReadFromTool(
+    sessionId: string,
+    options?: { deferIfRunning?: boolean; allowBotMain?: boolean },
+  ): RemoteToolMarkReadResult {
+    const record = this.core.recordOf(sessionId)
+    const live = this.core.live.get(sessionId)
+    if (record.origin === 'subagent' || live?.prepared) {
+      throw notFound(t('session.notFound'))
+    }
+    if (options?.allowBotMain === false && record.origin === 'bot_main') {
+      throw new HostError('restricted', 'You cannot mark a Bot main conversation as read.')
+    }
+    const now = this.core.now()
+    const status: SessionStatus = live?.thread.session.status ?? 'closed'
+    const persistedDecisions =
+      !live && record.archivedAt === undefined ? (record.waitingDecisions?.length ?? 0) : 0
+    const permissionCount =
+      (live ? this.parts.botAccess.waitingCountOf(live, now) : persistedDecisions) +
+      (this.deps.cards?.waiting(record.id) ?? 0)
+    if (permissionCount > 0 || status === 'awaiting_permission') {
+      throw new HostError(
+        'conflict',
+        `"${this.parts.toolSessions.toolName(sessionId)}" is waiting for user input or permission and cannot be marked as read.`,
+      )
+    }
+    const hasAttentionError =
+      status === 'failed' ||
+      (Boolean(live?.thread.session.error) && status !== 'running' && !live?.errorSeen)
+    if (hasAttentionError) {
+      throw new HostError(
+        'restricted',
+        `"${this.parts.toolSessions.toolName(sessionId)}" has an error requiring user attention and cannot be marked as read.`,
+      )
+    }
+    const tracksUnread = record.origin !== 'bot_work'
+    // 与 summary() 保持一致：活会话以 live.unread 为权威状态，冷记录回退到 persistedUnread(record)。
+    const isUnread =
+      tracksUnread && (live ? live.unread : this.parts.summaries.persistedUnread(record))
+    let cleared = false
+    if (isUnread) {
+      if (live) live.unread = false
+      record.lastViewedAt = Math.max(now, record.updatedAt, live?.thread.session.updatedAt ?? 0)
+      if (this.core.records.has(sessionId)) this.core.saveIndex(sessionId, { delayMs: 8_000 })
+      this.core.touch(sessionId)
+      this.deps.events.seen(sessionId)
+      cleared = true
+    }
+    if (options?.deferIfRunning && live?.turn && !live.turn.ended) {
+      live.turn.markReadOnEnd = true
+      return { cleared, attention: 'none', when: 'after_turn' }
+    }
+    return { cleared, attention: 'none', when: 'now' }
+  }
+
+  /** Closes the live sessions of removed and turned-off agents, keeping their index and transcript. */
+  async agentsRemoved(agentIds: readonly AgentId[]): Promise<void> {
+    const records = [...this.core.records.values()].filter((record) =>
+      agentIds.includes(record.agentId),
+    )
+    for (const record of records) this.parts.limits.dropContinue(record.id)
+    await Promise.all(records.map((record) => this.settled(record.id)))
+    for (const live of [...this.core.live.values()]) {
+      if (agentIds.includes(live.record.agentId) && live.prepared) {
+        await this.parts.prepared.dropPrepared(live, { agentGone: true })
+      }
+    }
+    await this.closeAll(records, true)
+  }
+
+  async close(sessionId: string): Promise<void> {
+    const record = this.core.recordOf(sessionId)
+    if (record.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.closesWithParent'))
+    }
+    const leaveTeardown = this.parts.switching.enterTeardown(sessionId)
+    try {
+      await this.settled(sessionId)
+      if (!this.core.has(sessionId)) return
+      await this.closeAll([...this.core.descendants(sessionId), record], true)
+    } finally {
+      leaveTeardown()
+    }
+  }
+
+  isClosing(sessionId: string): boolean {
+    return this.closing.has(sessionId)
+  }
+
+  /** The session's close in progress, if any. */
+  closeRun(sessionId: string): Promise<void> | undefined {
+    return this.closing.get(sessionId)
+  }
+
+  /** Waits for a revive, release, close, or exclusive history/branch/undo transition in progress. */
+  async settled(sessionId: string): Promise<void> {
+    while (
+      this.parts.release.isReviving(sessionId) ||
+      this.parts.release.isReleasing(sessionId) ||
+      this.closing.has(sessionId) ||
+      this.parts.rewind.isEditingHistory(sessionId) ||
+      this.parts.rewind.isUndoingTurn(sessionId) ||
+      this.parts.rewind.isSwitchingBranch(sessionId) ||
+      this.core.live.get(sessionId)?.rewinding != null
+    ) {
+      await this.parts.release.reviveRun(sessionId)?.catch(() => {})
+      await this.parts.release.releaseRun(sessionId)
+      await this.closing.get(sessionId)
+      await this.parts.rewind.historyEditRun(sessionId)
+      await this.parts.rewind.turnUndoRun(sessionId)
+      await this.parts.rewind.branchSwitchRun(sessionId)
+      await this.core.live.get(sessionId)?.rewinding?.catch(() => {})
+    }
+  }
+
+  /**
+   * Closes sessions in order; none of them takes updates once this starts. Those `kept` store
+   * their threads first; the others are on their way out of the index.
+   */
+  async closeAll(records: readonly SessionRecord[], kept: boolean): Promise<void> {
+    this.parts.sideChat.endSide(
+      records.map((record) => record.id),
+      false,
+    )
+    const prev = new Map<string, Promise<void>>()
+    let finish!: () => void
+    const done = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const tracked: string[] = []
+    for (const record of records) {
+      const existing = this.closing.get(record.id)
+      if (existing) prev.set(record.id, existing)
+      const live = this.core.live.get(record.id)
+      if (live) {
+        live.closing = true
+        if (!kept) live.removing = true
+      }
+      if (existing || live) {
+        this.closing.set(record.id, done)
+        tracked.push(record.id)
+      }
+    }
+    try {
+      for (const record of records) {
+        const prior = prev.get(record.id)
+        if (prior) await prior
+        await this.closeOne(record.id, kept)
+      }
+    } finally {
+      for (const id of tracked) {
+        if (this.closing.get(id) === done) this.closing.delete(id)
+      }
+      finish()
+    }
+  }
+
+  private async closeOne(sessionId: string, kept: boolean): Promise<void> {
+    const live = this.core.live.get(sessionId)
+    if (!live) return
+    live.handoffGeneration = (live.handoffGeneration ?? 0) + 1
+    const attachAbort = live.attachAbort
+    live.attachAbort = null
+    if (attachAbort && !attachAbort.signal.aborted) attachAbort.abort(new Error('Session closed'))
+    const connection = live.connection
+    const stopped = live.turn && !live.turn.ended ? live.turn : null
+    if (stopped) {
+      await connection?.cancel(live.record.acpSessionId).catch(() => {})
+      this.parts.turns.finishTurn(live, stopped, 'cancelled')
+      this.parts.reports.reportRun(live, {
+        stopReason: 'cancelled',
+        error: null,
+        usage: null,
+        turn: stopped,
+      })
+    }
+    this.parts.permissions.clearPermissions(live, 'cancelled')
+    if (kept) this.parts.create.holdFirst(live)
+    const runtime = this.deps.agents.runtime(live.connectionAgentId ?? live.record.agentId)
+    if (connection) {
+      // Detach before closing so no racing turn can reuse a connection that is unsubscribing.
+      connection.unregister(live.record.acpSessionId, live.target)
+      live.connection = null
+      live.connectionAgentId = null
+    }
+    if (
+      connection &&
+      live.record.origin !== 'subagent' &&
+      live.record.acpSessionId &&
+      runtime?.init.capabilities.closeSession
+    ) {
+      await connection.closeSession(live.record.acpSessionId).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `session/close failed for ${sessionId}: ${(error as Error).message}`,
+        )
+      })
+    }
+    this.parts.cancel.endCallsRunningOn(live)
+    if (kept) {
+      // Pi 会话关闭释放后刷新 JSONL 尾部基线，避免将 Kettu 自身写入误判为外部追加。
+      if (harnessOf(live.record.agentId) === 'pi') {
+        await this.parts.release.noteOutsideTail(live.record)
+      }
+      // 落盘前兜底结算任何残留的 bot_target_access 卡片，确保关闭后的持久化状态不含 outcome=null。
+      this.parts.botAccess.reconcileBotTargetAccess(live, {
+        force: 'ended',
+        notify: false,
+        persistNow: false,
+      })
+      // Settle any still-streaming agent/thought entries before final flush on close.
+      this.parts.turns.closeOpenEntries(live)
+      // A renderer still showing it keeps it, closed.
+      if (live.thread.session.status !== 'closed') {
+        this.core.update(live, { status: 'closed', turnStartedAt: null, turnStartUsed: null })
+      }
+      if (live.saved) this.core.persist(live)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        this.parts.checkpoints.checkpoint(live, { final: true })
+        this.core.flushPatches(live)
+        // Wait for all in-flight writes before releasing memory so an immediate revive sees the latest entries.
+        while (live.inFlightWrites > 0) {
+          const pending = live.lastWrite
+          await pending.catch(() => false)
+          if (live.lastWrite === pending) break
+        }
+        if (!this.parts.checkpoints.hasChanges(live) || !live.saved || !live.record.acpSessionId)
+          break
+      }
+    }
+    if (!live.saved) this.parts.promptPrefixes.clearPromptPrefix(live.record)
+    this.parts.attach.dropLive(live)
+    this.parts.recovery.releaseUpdateAutoResumeSlot(sessionId)
+    this.parts.activity.updateBadge()
+    // A session that never reached the index has nothing to come back to.
+    if (live.saved) this.core.touch(sessionId)
+    else this.forget(sessionId)
+  }
+
+  /** Non-subagent records belonging to `root`'s archive tree, skipping individually-archived subtrees. */
+  activeArchiveTree(root: SessionRecord, staying?: ReadonlySet<string>): SessionRecord[] {
+    const out: SessionRecord[] = []
+    const walk = (parentId: string): void => {
+      for (const child of this.core.children(parentId)) {
+        if (staying?.has(child.id)) continue
+        if (child.archivedAt !== undefined) continue
+        walk(child.id)
+        if (child.origin !== 'subagent') out.push(child)
+      }
+    }
+    walk(root.id)
+    out.push(root)
+    return out
+  }
+
+  /** Syncs archive/unarchive state upstream for agents that declare `capabilities.archiveSession`. */
+  async syncUpstreamArchive(items: readonly SessionRecord[], archive: boolean): Promise<void> {
+    const targets: {
+      item: SessionRecord
+      agentId: AgentId
+      acpSessionId: string
+      runtime: AgentRuntime
+    }[] = []
+    for (const item of items) {
+      if (item.origin === 'subagent') continue
+      const owned = [
+        { agentId: item.agentId, acpSessionId: item.acpSessionId },
+        ...(item.earlier ?? []),
+      ].filter((owner) => owner.acpSessionId !== '')
+      for (const { agentId, acpSessionId } of owned) {
+        if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled?.(agentId)) continue
+        let runtime = this.deps.agents.runtime(agentId)
+        if (
+          !runtime &&
+          harnessOf(agentId) === 'codex' &&
+          typeof this.deps.agents.ensureReady === 'function'
+        ) {
+          try {
+            runtime = await this.deps.agents.ensureReady(agentId)
+          } catch (error) {
+            this.deps.diagnostics.log(
+              'warn',
+              `session/${archive ? 'archive skipped' : 'unarchive failed'} for ${item.id}: ${(error as Error).message}`,
+            )
+            if (!archive) throw agentError(error)
+            continue
+          }
+        }
+        if (!runtime?.init.capabilities.archiveSession) continue
+        const method = archive
+          ? runtime.connection.archiveSession
+          : runtime.connection.unarchiveSession
+        if (typeof method === 'function') {
+          targets.push({ item, agentId, acpSessionId, runtime })
+        }
+      }
+    }
+    const synced: typeof targets = []
+    for (const target of targets) {
+      try {
+        if (archive) await target.runtime.connection.archiveSession!(target.acpSessionId)
+        else await target.runtime.connection.unarchiveSession!(target.acpSessionId)
+        synced.push(target)
+      } catch (error) {
+        if (error instanceof AgentRequestError && unknownSession(error)) continue
+        this.deps.diagnostics.log(
+          'warn',
+          `session/${archive ? 'archive' : 'unarchive'} failed for ${target.item.id}: ${(error as Error).message}`,
+        )
+        for (const prev of [...synced].reverse()) {
+          const undo = archive
+            ? prev.runtime.connection.unarchiveSession
+            : prev.runtime.connection.archiveSession
+          await undo?.call(prev.runtime.connection, prev.acpSessionId).catch(() => {})
+        }
+        throw agentError(error)
+      }
+    }
+  }
+
+  async delete(sessionId: string): Promise<void> {
+    const record = this.core.recordOf(sessionId)
+    if (record.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.deletedWithParent'))
+    }
+    const leaveTeardown = this.parts.switching.enterTeardown(sessionId)
+    try {
+      await this.settled(sessionId)
+      if (!this.core.has(sessionId)) return
+      const all = [...this.core.descendants(sessionId), record]
+      for (const item of all) {
+        await this.parts.decisions.withdrawSessionDecisions(item.id)
+        this.parts.limits.forget(item.id)
+      }
+      await this.closeAll(all, false)
+      const deletingByItem = new Map<
+        string,
+        {
+          item: SessionRecord
+          agentId: AgentId
+          acpSessionId: string
+          runtime: AgentRuntime
+        }[]
+      >()
+      const deletingAgents = new Set<AgentId>()
+      for (const item of all) {
+        if (item.origin === 'subagent') continue
+        // Every agent that had the session keeps a session of its own for it.
+        const owned = [
+          { agentId: item.agentId, acpSessionId: item.acpSessionId },
+          ...(item.earlier ?? []),
+        ].filter((owner) => owner.acpSessionId !== '')
+        for (const { agentId, acpSessionId } of owned) {
+          if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled?.(agentId)) continue
+          try {
+            const runtime = await this.deps.agents.ensureReady(agentId)
+            if (runtime.init.capabilities.deleteSession) {
+              const list = deletingByItem.get(item.id) ?? []
+              list.push({ item, agentId, acpSessionId, runtime })
+              deletingByItem.set(item.id, list)
+              deletingAgents.add(agentId)
+            }
+          } catch (error) {
+            this.deleteFailed(item, error)
+          }
+        }
+      }
+      // The agent deletes the session's log too, so what it holds is counted first.
+      await this.deps.usage?.syncAgents([...deletingAgents])
+      const completedItems: SessionRecord[] = []
+      for (const item of all) {
+        const entries = deletingByItem.get(item.id) ?? []
+        let itemFailed: unknown = null
+        for (const { agentId, acpSessionId, runtime } of entries) {
+          try {
+            await runtime.connection.deleteSession(acpSessionId)
+          } catch (error) {
+            if (error instanceof AgentRequestError && unknownSession(error)) continue
+            this.deleteFailed(item, error)
+            if (harnessOf(agentId) === 'codex') {
+              itemFailed = error
+              break
+            }
+          }
+        }
+        if (itemFailed !== null) {
+          // Keep `item` and its ancestors intact when Codex rejects deletion so Kettu never reports
+          // false success or leaves an orphaned upstream thread; still drop already-deleted leaves.
+          const removableIds = new Set(
+            completedItems.filter((done) => done.origin !== 'subagent').map((done) => done.id),
+          )
+          const removable = completedItems.filter(
+            (done) =>
+              removableIds.has(done.id) ||
+              (done.origin === 'subagent' &&
+                done.parentId !== null &&
+                removableIds.has(done.parentId)),
+          )
+          if (removable.length > 0) {
+            const removedIds = removable.map((done) => done.id)
+            this.deps.events.ended(removedIds)
+            void this.deps.attachments?.release(queuedAttachments(removable))
+            for (const done of removable) {
+              void this.deps.fileAccess?.removeSessionCopies(done.id)
+              this.forget(done.id)
+            }
+            this.core.saveIndex([])
+            this.deps.agentInbox?.removeForSessions(removedIds)
+            this.removeThreads(removedIds)
+          }
+          throw agentError(itemFailed)
+        }
+        completedItems.push(item)
+      }
+      const deletedIds = all.map((item) => item.id)
+      this.deps.events.ended(deletedIds)
+      void this.deps.attachments?.release(queuedAttachments(all))
+      for (const item of all) {
+        void this.deps.fileAccess?.removeSessionCopies(item.id)
+        this.forget(item.id)
+      }
+      this.core.saveIndex([])
+      this.deps.agentInbox?.removeForSessions(deletedIds)
+      this.removeThreads(deletedIds)
+    } finally {
+      leaveTeardown()
+    }
+  }
+
+  private deleteFailed(item: SessionRecord, error: unknown): void {
+    this.deps.diagnostics.log(
+      'warn',
+      `session/delete failed for ${item.id}: ${(error as Error).message}`,
+    )
+  }
+
+  removeThreads(sessionIds: string[]): void {
+    if (sessionIds.length === 0) return
+    for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
+    this.deps.threads?.remove(sessionIds).catch((error: unknown) => {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not remove stored threads: ${(error as Error).message}`,
+      )
+    })
+  }
+
+  forget(sessionId: string, portIds?: readonly string[]): void {
+    this.parts.sideChat.endSide([sessionId], true)
+    void this.parts.queue.discardHeldUnqueued(sessionId)
+    const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
+    const hadPrefix =
+      record?.promptPrefixRef !== undefined || record?.promptPrefixSnapshot !== undefined
+    const known = this.core.records.delete(sessionId) || this.parts.summaries.wasSent(sessionId)
+    if (hadPrefix) this.parts.promptPrefixes.schedulePromptPrefixSweep()
+    this.core.unindexRecordLinks(sessionId)
+    this.core.dropSerialized(sessionId)
+    this.parts.summaries.forget(sessionId)
+    this.parts.viewers.forget(sessionId)
+    this.parts.attach.forget(sessionId)
+    this.parts.release.forget(sessionId)
+    this.parts.config.forget(sessionId)
+    this.parts.pullRequests.forget(sessionId)
+    this.parts.titles.forget(sessionId)
+    if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
+    if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
+    this.parts.reports.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
+    let rev: number | undefined
+    if (known && !portIds && this.parts.summaries.isListedOrigin(record?.origin)) {
+      const projectKey = record?.projectPath
+        ? pathKey(record.projectPath, this.deps.platform)
+        : null
+      rev = this.parts.summaries.recordRemovalRevision(sessionId, projectKey)
+    }
+    this.deps.projects.refreshActivity?.()
+    if (known) this.deps.events.removed(sessionId, portIds, rev)
+  }
+
+  /** Clears the index; the agents keep their transcripts. */
+  async removeAll(): Promise<void> {
+    await Promise.allSettled(this.parts.release.pendingRuns())
+    await Promise.all([...this.core.live.values()].map((l) => this.parts.prepared.dropPrepared(l)))
+    const live = [...this.core.live.values()]
+    await this.closeAll(
+      live.filter((l) => l.record.origin !== 'subagent').map((l) => l.record),
+      false,
+    )
+    for (const item of live) if (this.core.live.has(item.id)) this.parts.attach.dropLive(item)
+    const ids = new Set([...this.core.records.keys(), ...this.parts.summaries.sentIds()])
+    for (const id of ids) this.forget(id)
+    this.core.saveIndex([])
+    this.removeThreads([...ids])
+  }
+
+  /**
+   * Stops live and prepared sessions belonging to a project while keeping its session index,
+   * thread history, and per-session archive state intact.
+   */
+  async archiveProject(projectPath: string, extraFolders: readonly string[] = []): Promise<void> {
+    const primaryKey = pathKey(projectPath, this.deps.platform)
+    const keys = new Set([
+      primaryKey,
+      ...extraFolders.map((folder) => pathKey(folder, this.deps.platform)),
+    ])
+    const belongs = (item: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): boolean =>
+      keys.has(pathKey(item.projectPath, this.deps.platform)) ||
+      (item.projectOwner !== undefined &&
+        pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    await Promise.all(
+      [...this.core.live.values()]
+        .filter((l) => l.prepared && belongs(l.record))
+        .map((l) => this.parts.prepared.dropPrepared(l)),
+    )
+    const inProject = this.parts.summaries.list().filter((s) => belongs(s))
+    await Promise.all(inProject.map((summary) => this.settled(summary.id)))
+    const records = inProject
+      .map((summary) => this.core.live.get(summary.id)?.record ?? this.core.records.get(summary.id))
+      .filter((record): record is SessionRecord => record !== undefined)
+    if (records.length === 0) return
+    await this.closeAll(records, true)
+    for (const record of records) this.parts.limits.dropContinue(record.id)
+    this.deps.events.ended(records.map((record) => record.id))
+  }
+
+  /** Removes a project's sessions from the index, closing live ones first. */
+  async removeProject(projectPath: string, extraFolders: readonly string[] = []): Promise<void> {
+    const primaryKey = pathKey(projectPath, this.deps.platform)
+    const keys = new Set([
+      primaryKey,
+      ...extraFolders.map((folder) => pathKey(folder, this.deps.platform)),
+    ])
+    const belongs = (item: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): boolean =>
+      keys.has(pathKey(item.projectPath, this.deps.platform)) ||
+      (item.projectOwner !== undefined &&
+        pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    await Promise.all(
+      [...this.core.live.values()]
+        .filter((l) => l.prepared && belongs(l.record))
+        .map((l) => this.parts.prepared.dropPrepared(l)),
+    )
+    const inProject = this.parts.summaries.list().filter((s) => belongs(s))
+    await Promise.all(inProject.map((summary) => this.settled(summary.id)))
+    for (const summary of inProject) {
+      const live = this.core.live.get(summary.id)
+      if (!live) continue
+      live.closing = true
+      live.removing = true
+    }
+    for (const summary of inProject) {
+      if (summary.origin === 'user') await this.closeOne(summary.id, false)
+    }
+    for (const summary of inProject) {
+      const live = this.core.live.get(summary.id)
+      if (live) this.parts.attach.dropLive(live)
+      this.forget(summary.id)
+    }
+    this.core.saveIndex([])
+    this.removeThreads(inProject.map((summary) => summary.id))
+  }
+
+  /**
+   * The one-time removal of the sessions New sub-session left with no message, before it opened
+   * New session: `removeEmpty`, unless the index records that it ran. The renderer asks for it
+   * once it has connected, with `keep`, the sessions that hold an unsent draft.
+   */
+  removeEmptyOnce(keep: readonly string[] = []): Promise<void> {
+    // The run records itself before it removes the threads, so a caller meanwhile waits for it.
+    if (!this.emptyRemoval && !this.core.emptySessionsRemoved() && !this.deps.file.readOnly) {
+      this.emptyRemoval = this.removeEmpty(new Set(keep))
+    }
+    return this.emptyRemoval ?? Promise.resolve()
+  }
+
+  /**
+   * Removes from the index, with their stored threads, the sessions that were in it at launch and
+   * hold no message (`mayBeEmpty`, with a stored thread that `holdsNothing`), unless one is in
+   * `keep`, in use, or has a sub-session that stays. One whose thread cannot be read stays. The
+   * agents' own histories are left alone: the index does not say which sessions Kettu
+   * created and which it imported.
+   */
+  private async removeEmpty(keep: ReadonlySet<string>): Promise<void> {
+    const store = this.deps.threads
+    if (!store) return
+    const candidates = [...this.core.records.values()].filter(
+      (record) =>
+        record.origin !== 'routine' && this.core.wasAtLaunch(record.id) && mayBeEmpty(record),
+    )
+    const empty = new Set<string>()
+    await Promise.all(
+      candidates.map(async (record) => {
+        try {
+          const page = await store.page(record.id)
+          if (page && this.parts.checkpoints.isCurrent(record, page.head) && holdsNothing(page))
+            empty.add(record.id)
+        } catch (error) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not read the thread of session ${record.id}, so it stays: ${(error as Error).message}`,
+          )
+        }
+      }),
+    )
+    // Checked again after the reads, which a renderer may have used to show or use one.
+    const decided = new Map<string, boolean>()
+    const removable = (id: string): boolean => {
+      const known = decided.get(id)
+      if (known !== undefined) return known
+      decided.set(id, false) // a loop of parents keeps them all
+      const record = this.core.records.get(id)
+      const yes =
+        !!record &&
+        empty.has(id) &&
+        mayBeEmpty(record) &&
+        !keep.has(id) &&
+        !this.inUse(id) &&
+        this.core.children(id).every((child) => removable(child.id))
+      decided.set(id, yes)
+      return yes
+    }
+    const removed = [...empty].filter(removable)
+    const records = removed.map((id) => this.core.records.get(id)!)
+    for (const id of removed) this.forget(id)
+    this.core.noteEmptySessionsRemoved(this.core.now())
+    this.core.saveIndex([])
+    // While the index on disk still lists a session, its empty thread is what lets a later run
+    // remove it, so the threads go only once the index is written.
+    if (!(await this.deps.file.flushWritten())) {
+      // Undone, so a later write in this run does not drop them with their threads still stored.
+      for (const record of records) {
+        this.core.records.set(record.id, record)
+        this.core.indexRecordLinks(record)
+      }
+      this.core.noteEmptySessionsRemoved(null)
+      this.core.saveIndex()
+      for (const record of records) this.core.touch(record.id)
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not write the index without ${removed.length} sessions that held no message; they stay listed and the next launch tries again`,
+      )
+      return
+    }
+    this.removeThreads(removed)
+    this.deps.diagnostics.log(
+      'info',
+      `Removed ${removed.length} session${removed.length === 1 ? '' : 's'} that held no message; this runs once`,
+    )
+  }
+
+  /** Live, shown or watched by a port, or being brought back or let go. */
+  private inUse(sessionId: string): boolean {
+    return (
+      this.core.live.has(sessionId) ||
+      this.parts.viewers.inFront(sessionId) ||
+      this.parts.viewers.isWatched(sessionId) ||
+      this.parts.release.isReviving(sessionId) ||
+      this.parts.release.isReleasing(sessionId)
+    )
+  }
+
+  /**
+   * Refuses a Claude Code session that a process outside Kettu, as in a terminal, has open: two
+   * processes writing one transcript tangle it.
+   */
+  async refuseHeld(
+    agentId: AgentId,
+    acpSessionId: string,
+    configDir: string | null,
+  ): Promise<void> {
+    if (!this.deps.outside || acpSessionId === '' || harnessOf(agentId) !== 'claude-code') return
+    const holder = await this.deps.outside
+      .holder(agentId, acpSessionId, configDir)
+      .catch(() => null)
+    if (holder) throw new HostError('busy', t('session.heldOutside'))
+  }
+}

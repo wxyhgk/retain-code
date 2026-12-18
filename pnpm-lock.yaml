@@ -409,7 +409,7 @@ importers:
         specifier: 0.13.3
         version: 0.13.3(patch_hash=0e07708cdb85dbf247bd110e2b31af35606956eb4b10e7d6666b35ebc2d7a7a5)(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)
 
-  src/shared:
+  src/common/shared:
     dependencies:
       '@lezer/markdown':
         specifier: 1.8.1

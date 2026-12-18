@@ -336,7 +336,7 @@ A long table, taller than any cap it used to be cut at:
 ${Array.from(
   { length: 25 },
   (_, i) =>
-    `| ${i + 1} | \`src/renderer/features/session/markdown/chunks-${i + 1}.ts\` | Read the clock once in step ${i + 1} | Low |`,
+    `| ${i + 1} | \`src/frontend/renderer/features/session/markdown/chunks-${i + 1}.ts\` | Read the clock once in step ${i + 1} | Low |`,
 ).join('\n')}
 
 Seven columns of short values and a long note:
@@ -351,8 +351,8 @@ Long paths and a URL, which have no whole words to keep:
 
 | Module | Path | Link |
 | --- | --- | --- |
-| Chunks | \`src/renderer/src/features/session/markdown/chunks.ts\` | https://github.com/KettuAI/Kettu/blob/main/src/renderer/src/features/session/markdown/chunks.ts |
-| Table fit | \`src/renderer/src/features/session/markdown/table-fit.ts\` | https://github.com/KettuAI/Kettu/blob/main/src/renderer/src/features/session/markdown/table-fit.ts |
+| Chunks | \`src/frontend/renderer/src/features/session/markdown/chunks.ts\` | https://github.com/KettuAI/Kettu/blob/main/src/frontend/renderer/src/features/session/markdown/chunks.ts |
+| Table fit | \`src/frontend/renderer/src/features/session/markdown/table-fit.ts\` | https://github.com/KettuAI/Kettu/blob/main/src/frontend/renderer/src/features/session/markdown/table-fit.ts |
 
 Nine columns of numbers:
 

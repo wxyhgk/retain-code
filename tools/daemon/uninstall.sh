@@ -105,7 +105,7 @@ fi
 remove "$versions"
 
 if [ "$data" = 1 ]; then
-  # As src/daemon/paths.ts names them.
+  # As src/server/daemon/paths.ts names them.
   override=$(trimmed "${KETTU_DAEMON_DATA:-}")
   if [ -n "$override" ]; then
     case $override in

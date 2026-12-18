@@ -1,0 +1,1507 @@
+// The desktop app's Kettu account: signing in through the system browser with a loopback redirect
+// and PKCE (RFC 8252), refreshing tokens when needed, and signing out. Main alone holds the tokens:
+// the access token only in memory, the refresh token as `store.ts` keeps it.
+
+import type {
+  AccountPlan,
+  AccountRefreshProblem,
+  AccountStatus,
+  AccountUsage,
+  SignedOutReason,
+  SignInFailure,
+} from '@shared/account'
+import type { AccountKeys } from '@shared/account-key'
+import { signInWithPassword, type PasswordSignIn } from '@shared/account-password'
+import type { Locale } from '@shared/locale'
+import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
+import type { ReportSubmitFailure } from '@shared/report'
+import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
+import type { Logger } from '../../../common/node/log'
+import type { IdentityCipher } from '../../../common/node/remote-identity'
+import { listenLoopback, type Loopback } from './loopback'
+import {
+  AccountNetworkError,
+  AccountServiceError,
+  DAEMON_CLIENT,
+  DESKTOP_CLIENT,
+  DEVICE_LIMIT,
+  isRevokedRefreshError,
+  isTransientRefreshError,
+  newPkce,
+  newState,
+  normalizeClientField,
+  normalizeClientName,
+  normalizeDeviceId,
+  REFRESH_FAILURE_COOLDOWN_MS,
+  REFRESH_RETRY_WINDOW_MS,
+  retryRefresh,
+  signedOutReason,
+  signInFailure,
+  submitFailure,
+  type AccountApi,
+  type AccountClient,
+  type ClientInfo,
+  type DaemonDelegationMode,
+  type DelegatedDaemon,
+  type Me,
+  type ReportUpload,
+  type TokenSet,
+} from './service'
+import {
+  openKeys,
+  openToken,
+  peekAccount,
+  issuedBy,
+  readAccount,
+  removeAccount,
+  sealKeys,
+  sealToken,
+  withAccountRefreshLock,
+  writeAccount,
+  type StoredAccount,
+} from './store'
+
+/** How long the browser has to come back before the loopback port closes. */
+export const SIGN_IN_TIMEOUT_MS = 10 * 60_000
+/** 账号头像拉取失败后的默认重试冷却时间（毫秒），避免窗口频繁聚焦反复发起请求。 */
+export const AVATAR_RETRY_COOLDOWN_MS = 30_000
+
+export interface AccountOptions {
+  file: string
+  api: AccountApi
+  /** The OAuth client this sign-in belongs to, the desktop app's unless the daemon runs it. */
+  client?: string
+  cipher: IdentityCipher
+  clientInfo: () => Promise<ClientInfo>
+  /** Current host display name (custom name if set, else system hostname) to sync on the service. */
+  deviceName?: () => string
+  locale: () => Locale
+  openBrowser: (url: string) => Promise<void>
+  bringToFront: () => void
+  /** The picture at an avatar URL as a data: URL; null when it is none or did not load. */
+  avatar: (url: string) => Promise<string | null>
+  /** 清理底层头像失败/404 退避缓存并中止挂起请求，便于刷新恢复、切代理或重连时立即重试。 */
+  resetAvatarRetry?: () => void
+  /** What the browser shows when the sign-in failed after it came back to Kettu. */
+  failureText: () => string
+  /** Whether Kettu's services are on for this computer; while off, nothing here reaches them. */
+  cloud: () => boolean
+  changed: (status: AccountStatus) => void
+  log: Logger
+  timeoutMs?: number
+  now?: () => number
+  /** Backoff delays (ms) for retrying transient refresh failures within the server grace window. */
+  refreshRetryDelaysMs?: readonly number[]
+  /** Maximum elapsed time (ms) from first refresh attempt in which retries may start. */
+  refreshRetryWindowMs?: number
+  /** Escalating cooldowns (ms) after an exhausted transient refresh round. */
+  refreshCooldownMs?: readonly number[]
+  /** 返回当前已知的代理配置阻断原因（例如 Electron 不支持的带账密 SOCKS 代理），用于精确归因刷新失败。 */
+  proxyWarning?: () => 'socks-proxy-auth' | null
+}
+
+const PROXY_ERROR_PATTERN =
+  /ERR_SOCKS_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_NO_SUPPORTED_PROXIES|ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_AUTH_UNSUPPORTED|ERR_MANDATORY_PROXY_CONFIGURATION_FAILED/i
+
+/**
+ * 结合当前已知代理告警与底层错误信息，识别账号刷新是否被失效代理阻断；
+ * 普通瞬态网络波动或上游 5xx 返回 null，避免短暂抖动误报代理故障。
+ */
+function classifyRefreshProblem(
+  error: unknown,
+  proxyWarning: 'socks-proxy-auth' | null,
+): AccountRefreshProblem | null {
+  if (proxyWarning === 'socks-proxy-auth') return 'socks-proxy-auth'
+  const parts: string[] = []
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current; depth++) {
+    if (current instanceof Error) {
+      if (current.message) parts.push(current.message)
+      current = current.cause
+    } else {
+      parts.push(String(current))
+      break
+    }
+  }
+  if (PROXY_ERROR_PATTERN.test(parts.join(' '))) return 'proxy'
+  return null
+}
+
+function isBetaAuthRefused(error: unknown): boolean {
+  return (
+    error instanceof AccountServiceError &&
+    (error.status === 401 || error.code === 'unauthorized' || error.code === 'invalid_token')
+  )
+}
+
+/** The stored sign-in went while a request was out, as by Sign out. */
+class SignedOut extends Error {}
+
+/** The refresh token could not be decrypted, as in a data folder copied from another computer. */
+class TokenUnreadable extends Error {}
+
+interface ClientMetadataTarget {
+  generation: number
+  accountId: string
+  name: string
+  version: string | null
+  os: string | null
+  arch: string | null
+  deviceId: string | null
+}
+
+interface ReportedClientState {
+  generation: number
+  accountId: string
+  name: string
+  version: string | null
+  os: string | null
+}
+
+/** A call that needs the Kettu account found the client signed out, or the service ended it. */
+export class NotSignedIn extends Error {
+  constructor() {
+    super('Not signed in to a Kettu account')
+    this.name = 'NotSignedIn'
+  }
+}
+
+export class Account {
+  private access: { token: string; expiresAt: number } | null = null
+  private refreshing: Promise<string> | null = null
+  private reloadPending: Promise<void> | null = null
+  private reloading: Promise<void> | null = null
+  private refreshBackoffAbort: AbortController | null = null
+  private refreshStartedAt: number | null = null
+  private lastPersistedToken: string | null = null
+  private proxyChangeSeq = 0
+  private refreshFailures = 0
+  private refreshCooldownUntil = 0
+  private lastTransientError: Error | null = null
+  /** 最近一次刷新账号凭证或拉取账号信息失败的原因，用于界面透出并避免静默失联。 */
+  private refreshProblem: AccountRefreshProblem | null = null
+  /** Serializes writes and removals of `account.json` so profile updates never clobber a rotation. */
+  private persisting: Promise<void> = Promise.resolve()
+  private signingIn: {
+    loopback: Loopback
+    url: string | null
+    opening: boolean
+    exchanging: boolean
+  } | null = null
+  private startingSignIn = false
+  private checkingPassword = false
+  /** The keys of an account that signs in with a password, null without one. */
+  private keys: AccountKeys | null = null
+  private signedOut: { reason: SignedOutReason | null; failure: SignInFailure | null } = {
+    reason: null,
+    failure: null,
+  }
+  /** 已成功加载的账号头像缓存（绝不保存空图占位，失败状态仅由 avatarFailed 记录）。 */
+  private avatar: { url: string; picture: string } | null = null
+  /** 当前正在拉取的账号头像元数据，用于并发去重与过期回调丢弃。 */
+  private avatarLoading: { url: string; generation: number; attempt: number } | null = null
+  /** 上次头像拉取失败的 URL 与时间戳，用于控制短 TTL 自动重试退避。 */
+  private avatarFailed: { url: string; at: number } | null = null
+  /** 每次头像拉取递增的序号，避免旧请求晚到覆盖新请求状态。 */
+  private avatarAttempt = 0
+  /** 上一次账号信息检查是否因网络/服务异常失败，用于恢复连通时自动清理头像失败缓存并重试。 */
+  private lastCheckFailed = false
+  /** From the last read of the account; not written down, since it changes on the service. */
+  private limits: { plan: AccountPlan | null; usage: AccountUsage | null; points: number | null } =
+    { plan: null, usage: null, points: null }
+  /** Entitled cloud relay pools learned from `/api/v1/me` or `/api/v1/relay/token`. */
+  private relayGroupsCache: RelayGroup[] | null = null
+  /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
+  private generation = 0
+  private stopped = false
+  /** Last client metadata confirmed by PATCH for the active sign-in generation. */
+  private syncedClientMetadata: ClientMetadataTarget | null = null
+  /** Last current client metadata observed from `GET /api/v1/me/clients`. */
+  private reportedClientState: ReportedClientState | null = null
+  private desiredClientMetadata: ClientMetadataTarget | null = null
+  private inFlightClientMetadata: ClientMetadataTarget | null = null
+  private syncingClientMetadata: Promise<void> | null = null
+  private clientMetadataSyncUnsupportedGeneration: number | null = null
+  private clientMetadataSyncVersion = 0
+  private readonly now: () => number
+  private readonly client: string
+
+  private constructor(
+    private readonly options: AccountOptions,
+    private stored: StoredAccount | null,
+  ) {
+    this.now = options.now ?? Date.now
+    this.client = options.client ?? DESKTOP_CLIENT
+    this.lastPersistedToken = stored?.token ?? null
+  }
+
+  /** Reads the stored sign-in, without the network or decrypting its token. */
+  static async load(options: AccountOptions): Promise<Account> {
+    const stored = await readAccount(options.file, (message) => options.log.warn(message)).catch(
+      (error: unknown) => {
+        options.log.error(`Could not read ${options.file}`, error)
+        return null
+      },
+    )
+    const account = new Account(
+      options,
+      stored && issuedBy(stored, options.api.base) ? stored : null,
+    )
+    await account.loadKeys()
+    return account
+  }
+
+  /** The signed-in account's keys, null when signed out or for an account without keys. */
+  accountKeys(): AccountKeys | null {
+    return this.stored ? this.keys : null
+  }
+
+  private async loadKeys(): Promise<void> {
+    const { stored } = this
+    const keys = await openKeys(stored, this.options.cipher).catch((error: unknown) => {
+      this.options.log.error(`The keys in ${this.options.file} cannot be read`, error)
+      return null
+    })
+    if (this.stored === stored) this.keys = keys
+  }
+
+  status(): AccountStatus {
+    if (this.signingIn || this.checkingPassword) return { state: 'signing-in' }
+    const stored = this.stored
+    if (!stored) {
+      return {
+        state: 'signed-out',
+        ...this.signedOut,
+        ...(this.signedOut.failure === 'device-limit'
+          ? { devicesUrl: this.page('/account/devices/') }
+          : {}),
+      }
+    }
+    const avatar = this.avatar?.url === stored.profile.avatarUrl ? this.avatar.picture : null
+    return {
+      state: 'signed-in',
+      account: {
+        id: stored.profile.id,
+        email: stored.profile.email,
+        name: stored.profile.name,
+        avatar,
+      },
+      subscription: stored.subscription,
+      ...this.limits,
+      manageUrl: this.page('/account/'),
+      pointsUrl: this.page('/account/points/'),
+      plainText: stored.plainText,
+      ...(this.relayGroupsCache ? { relayGroups: [...this.relayGroupsCache] } : {}),
+      ...(this.refreshProblem ? { refreshProblem: this.refreshProblem } : {}),
+    }
+  }
+
+  /** Effective cloud relay groups for the signed-in account, or empty when signed out. */
+  relayGroups(): RelayGroup[] {
+    if (!this.stored || !this.options.cloud()) return []
+    return this.relayGroupsCache ? [...this.relayGroupsCache] : ['community']
+  }
+
+  /**
+   * Cloud relay groups actually learned from `/api/v1/me` or `/api/v1/relay/token`, or null
+   * while signed out or before the account service has reported them.
+   */
+  knownRelayGroups(): RelayGroup[] | null {
+    if (!this.stored || !this.options.cloud()) return null
+    return this.relayGroupsCache ? [...this.relayGroupsCache] : null
+  }
+
+  /** The signed-in account's id and email, for what it publishes; null when signed out. */
+  signedIn(): { id: string; email: string } | null {
+    const profile = this.stored?.profile
+    return profile ? { id: profile.id, email: profile.email } : null
+  }
+
+  /**
+   * Runs `call` with an access token of the signed-in account, for another of the account's
+   * services: when `refused` says the service did not take the token, it is refreshed and `call`
+   * runs once more. Throws `NotSignedIn` when signed out or once the service ended the sign-in.
+   */
+  async withAccessToken<T>(
+    call: (token: string) => Promise<T>,
+    refused: (error: unknown) => boolean,
+  ): Promise<T> {
+    if (!this.stored || !this.options.cloud()) throw new NotSignedIn()
+    const token = await this.serviceToken(null)
+    try {
+      return await call(token)
+    } catch (error) {
+      if (!refused(error)) throw error
+    }
+    const fresh = await this.serviceToken(token)
+    try {
+      return await call(fresh)
+    } catch (error) {
+      // Refused right after a refresh: reading the account tells whether the sign-in is gone.
+      if (refused(error)) void this.check()
+      throw error
+    }
+  }
+
+  /** An access token for `withAccessToken`, signing out here when the service ended the sign-in. */
+  private async serviceToken(refused: string | null): Promise<string> {
+    try {
+      return await this.accessToken(refused)
+    } catch (error) {
+      if (isTransientRefreshError(error)) throw error
+      await this.failed(error)
+      throw this.stored ? error : new NotSignedIn()
+    }
+  }
+
+  /** 代理配置更新或手动重连后清除刷新失败退避与头像失败缓存，立即重试拉取头像并校验账号状态。 */
+  onProxyChanged(): void {
+    this.refreshBackoffAbort?.abort()
+    this.resetRefreshCooldown()
+    this.avatarFailed = null
+    this.lastCheckFailed = false
+    this.options.resetAvatarRetry?.()
+    if (this.stopped || !this.stored || this.signingIn || !this.options.cloud()) return
+    this.loadAvatar(true)
+    const inflight = this.refreshing ?? this.reloadPending
+    if (!inflight) {
+      void this.check()
+      return
+    }
+    // Wait for any in-flight refresh or reload to settle before starting a fresh check so two
+    // refresh exchanges never overlap on the same refresh token.
+    const seq = ++this.proxyChangeSeq
+    const generation = this.generation
+    void inflight
+      .catch(() => undefined)
+      .then(() => {
+        if (
+          this.stopped ||
+          !this.stored ||
+          this.signingIn ||
+          !this.options.cloud() ||
+          generation !== this.generation ||
+          seq !== this.proxyChangeSeq
+        ) {
+          return
+        }
+        this.resetRefreshCooldown()
+        void this.check()
+      })
+  }
+
+  /** Aborts scheduled retry backoff before sleep so stale retries do not fire after suspend. */
+  onSuspend(): void {
+    this.refreshBackoffAbort?.abort()
+  }
+
+  /**
+   * Aborts retry backoff after wake or a forward wall-clock jump when the current retry round has
+   * outlived the server grace window, without cancelling an in-flight HTTP request.
+   */
+  onResume(jumpMs?: number): void {
+    if (this.refreshStartedAt === null || !this.refreshBackoffAbort) return
+    const windowMs = this.options.refreshRetryWindowMs ?? REFRESH_RETRY_WINDOW_MS
+    const elapsed = this.now() - this.refreshStartedAt
+    if (elapsed < 0 || elapsed >= windowMs || (jumpMs !== undefined && jumpMs >= windowMs)) {
+      this.refreshBackoffAbort.abort()
+    }
+  }
+
+  /**
+   * Reads the account again, refreshing the access token when needed, as Settings › Account does
+   * when it shows. A sign-in the service ended signs out here and says why.
+   */
+  async check(): Promise<AccountStatus> {
+    if (!this.stored || this.signingIn || !this.options.cloud()) return this.status()
+    const generation = this.generation
+    let forceAvatar = false
+    try {
+      const me = await this.withToken((token) => this.options.api.me(token))
+      if (generation === this.generation) {
+        const recovered = this.lastCheckFailed || this.refreshProblem !== null
+        const avatarChanged = this.stored?.profile.avatarUrl !== me.account.avatarUrl
+        this.lastCheckFailed = false
+        forceAvatar = recovered || avatarChanged
+        await this.update(me)
+        if (this.options.deviceName) void this.syncClientName()
+      }
+    } catch (error) {
+      if (generation === this.generation) {
+        this.lastCheckFailed = true
+      }
+      await this.failed(error)
+    }
+    this.loadAvatar(forceAvatar)
+    return this.status()
+  }
+
+  /**
+   * Opens the browser at the sign-in page and resolves once it opened; the browser hands back to
+   * the loopback port later, and the status follows.
+   */
+  async signIn(): Promise<AccountStatus> {
+    if (this.stored) {
+      this.options.log.debug('Ignored sign-in: already signed in')
+      return this.status()
+    }
+    if (!this.options.cloud()) {
+      this.options.log.info('Ignored sign-in: Kettu cloud services are off')
+      return this.status()
+    }
+    if (this.startingSignIn) return this.status()
+    if (this.signingIn) {
+      const active = this.signingIn
+      if (active.opening || active.exchanging || !active.url) return this.status()
+      active.opening = true
+      try {
+        await this.options.openBrowser(active.url)
+      } catch (error) {
+        this.options.log.error('Could not open the browser to sign in', error)
+        if (this.signingIn === active) {
+          this.signingIn = null
+          active.loopback.close()
+          return this.fail('local')
+        }
+        return this.status()
+      } finally {
+        active.opening = false
+      }
+      return this.status()
+    }
+    const pkce = newPkce()
+    const state = newState()
+    let loopback: Loopback
+    this.startingSignIn = true
+    try {
+      loopback = await listenLoopback({
+        state,
+        timeoutMs: this.options.timeoutMs ?? SIGN_IN_TIMEOUT_MS,
+      })
+    } catch (error) {
+      this.options.log.error('Could not listen for the sign-in to come back', error)
+      return this.fail('local')
+    } finally {
+      this.startingSignIn = false
+    }
+    if (this.stored || !this.options.cloud()) {
+      loopback.close()
+      return this.status()
+    }
+    const active = { loopback, url: null as string | null, opening: true, exchanging: false }
+    this.signingIn = active
+    this.signedOut = { reason: null, failure: null }
+    this.emit()
+    let info: ClientInfo
+    try {
+      info = await this.options.clientInfo()
+    } catch (error) {
+      this.options.log.error('Could not gather client info to sign in', error)
+      active.opening = false
+      if (this.signingIn === active) {
+        this.signingIn = null
+        loopback.close()
+        return this.fail('local')
+      }
+      return this.status()
+    }
+    if (this.signingIn !== active || !this.options.cloud()) {
+      active.opening = false
+      if (this.signingIn === active) this.cancelSignIn()
+      else loopback.close()
+      return this.status()
+    }
+    const url = new URL(this.page('/signin/app/'))
+    url.search = new URLSearchParams({
+      client_id: DESKTOP_CLIENT,
+      redirect_uri: loopback.redirectUri,
+      code_challenge: pkce.challenge,
+      code_challenge_method: 'S256',
+      state,
+      client_info: JSON.stringify(info),
+    }).toString()
+    active.url = url.href
+    try {
+      await this.options.openBrowser(url.href)
+    } catch (error) {
+      this.options.log.error('Could not open the browser to sign in', error)
+      if (this.signingIn === active) {
+        this.signingIn = null
+        loopback.close()
+        return this.fail('local')
+      }
+      return this.status()
+    } finally {
+      active.opening = false
+    }
+    if (this.signingIn !== active) return this.status()
+    void loopback.result.then((result) => this.cameBack(loopback, result, pkce.verifier))
+    return this.status()
+  }
+
+  /** Signs in to a service of the user's own, or makes the account there first. */
+  async signInWithPassword(form: PasswordSignIn): Promise<AccountStatus> {
+    if (this.stored || this.checkingPassword || !this.options.cloud()) return this.status()
+    this.cancelSignIn()
+    const { api } = this.options
+    this.checkingPassword = true
+    this.signedOut = { reason: null, failure: null }
+    this.emit()
+    let tokens: TokenSet | null = null
+    try {
+      const info = await this.options.clientInfo()
+      const signedIn = await signInWithPassword(api, this.client, info, form)
+      tokens = signedIn.tokens
+      await this.keep(tokens, await api.me(tokens.accessToken), signedIn.keys)
+    } catch (error) {
+      if (tokens) void api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+      this.options.log.warn(`Could not sign in with a password: ${(error as Error).message}`)
+      this.checkingPassword = false
+      return this.fail(signInFailure(error))
+    }
+    this.checkingPassword = false
+    this.loadAvatar(true)
+    this.emit()
+    if (this.options.deviceName) void this.syncClientName()
+    return this.status()
+  }
+
+  /**
+   * Signs in to another service than the one this run talks to and keeps that sign-in for the next
+   * start, with nothing of it in memory: this run would send its tokens to the wrong service.
+   */
+  async signInForNextStart(api: AccountApi, form: PasswordSignIn): Promise<SignInFailure | null> {
+    if (this.stored) return 'local'
+    let tokens: TokenSet | null = null
+    try {
+      const info = await this.options.clientInfo()
+      const signedIn = await signInWithPassword(api, this.client, info, form)
+      tokens = signedIn.tokens
+      const me = await api.me(tokens.accessToken)
+      const stored = await this.sealed(tokens, me, signedIn.keys, api.base)
+      await this.enqueuePersist(() => writeAccount(this.options.file, stored))
+      return null
+    } catch (error) {
+      if (tokens) void api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+      this.options.log.warn(`Could not sign in with a password: ${(error as Error).message}`)
+      return signInFailure(error)
+    }
+  }
+
+  cancelSignIn(): void {
+    const active = this.signingIn
+    if (!active) return
+    this.signingIn = null
+    active.loopback.close()
+    this.emit()
+  }
+
+  /**
+   * Signs out at the service, then forgets the sign-in here, even when the service is away; with
+   * Kettu's services off, here alone.
+   */
+  async signOut(): Promise<AccountStatus> {
+    if (this.signingIn) {
+      this.cancelSignIn()
+      return this.status()
+    }
+    // Stop any scheduled retry backoff immediately, then wait for an in-flight HTTP refresh or
+    // reload so the token revoked is the newest.
+    this.refreshBackoffAbort?.abort()
+    await this.reloadPending?.catch(() => undefined)
+    await this.refreshing?.catch(() => undefined)
+    const stored = this.stored
+    if (!stored) return this.status()
+    if (this.options.cloud()) {
+      try {
+        await this.options.api.revoke(this.client, await openToken(stored, this.options.cipher))
+      } catch (error) {
+        this.options.log.warn(
+          `Signed out here, but could not sign out at the account service: ${(error as Error).message}`,
+        )
+      }
+    }
+    if (this.stored === stored) await this.forget(null)
+    return this.status()
+  }
+
+  /**
+   * An access token to send to Kettu's services and when to stop using it, refreshed when needed
+   * (or when `refused` matches the cached access token); null while signed out, or when none can
+   * be had now, as without the network. A sign-in the service ended signs out here, which
+   * `changed` reports.
+   */
+  async currentToken(
+    refused?: string | null,
+  ): Promise<{ token: string; expiresAt: number } | null> {
+    if (!this.stored || this.signingIn || !this.options.cloud()) return null
+    try {
+      const token = await this.accessToken(refused ?? null)
+      const access = this.access
+      return access?.token === token ? { token, expiresAt: access.expiresAt } : null
+    } catch (error) {
+      await this.failed(error)
+      return null
+    }
+  }
+
+  /**
+   * A relay token of the signed-in account, which only the relays take, for about an hour.
+   * Rejects when none can be had now; throws `NotSignedIn` when signed out.
+   */
+  async relayToken(): Promise<{ token: string; expiresAt: number; relayGroups?: RelayGroup[] }> {
+    const generation = this.generation
+    const result = await this.withAccessToken(
+      (token) => this.options.api.relayToken(token),
+      (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
+    )
+    if (generation === this.generation && this.stored) {
+      const nextGroups =
+        parseAccountRelayGroups(result.relayGroups) ?? relayTokenGroups(result.token)
+      if (nextGroups && this.setRelayGroups(nextGroups)) {
+        this.emit()
+      }
+    }
+    return result
+  }
+
+  /** The clients signed in to the account; throws `NotSignedIn` when signed out. */
+  async clients(): Promise<AccountClient[]> {
+    const generation = this.generation
+    const accountId = this.stored?.profile.id ?? null
+    const syncVersion = this.clientMetadataSyncVersion
+    const list = await this.withAccessToken(
+      (token) => this.options.api.clients(token),
+      (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
+    )
+    if (
+      accountId &&
+      generation === this.generation &&
+      syncVersion === this.clientMetadataSyncVersion &&
+      this.stored?.profile.id === accountId
+    ) {
+      const current = list.find((client) => client.current)
+      const reportedName = current ? normalizeClientName(current.name) : null
+      if (current && reportedName) {
+        this.reportedClientState = {
+          generation,
+          accountId,
+          name: reportedName,
+          version: normalizeClientField(current.version),
+          os: normalizeClientField(current.os),
+        }
+      }
+    }
+    return list
+  }
+
+  /**
+   * Syncs this computer's effective display name, app version, OS, arch, and installation deviceId
+   * to the account service (`PATCH /api/v1/me/clients/current`), deduplicating identical metadata
+   * snapshots and degrading quietly when the service is older or unreachable.
+   */
+  async syncClientName(name?: string): Promise<void> {
+    if (this.stopped || !this.stored || this.signingIn || !this.options.cloud()) return
+    const generation = this.generation
+    const accountId = this.stored.profile.id
+    if (this.clientMetadataSyncUnsupportedGeneration === generation) return
+    const target = await this.resolveClientMetadata(generation, accountId, name)
+    if (!target) return
+    if (
+      this.stopped ||
+      !this.stored ||
+      this.signingIn ||
+      !this.options.cloud() ||
+      this.generation !== generation ||
+      this.stored.profile.id !== accountId ||
+      this.clientMetadataSyncUnsupportedGeneration === generation
+    ) {
+      return
+    }
+    if (this.isClientMetadataSynced(target)) return
+    if (
+      this.syncingClientMetadata &&
+      this.desiredClientMetadata === null &&
+      this.sameClientMetadata(this.inFlightClientMetadata, target)
+    ) {
+      await this.syncingClientMetadata
+      return
+    }
+    this.desiredClientMetadata = target
+    if (this.syncingClientMetadata) {
+      await this.syncingClientMetadata
+      return
+    }
+    const run = this.drainClientMetadataSync()
+    this.syncingClientMetadata = run
+    try {
+      await run
+    } finally {
+      if (this.syncingClientMetadata === run) this.syncingClientMetadata = null
+    }
+  }
+
+  /** 以当前已登录账号为未登录的 daemon 代签发独立凭证；未登录时抛出 `NotSignedIn`。 */
+  delegateDaemon(info: ClientInfo, mode: DaemonDelegationMode = 'new'): Promise<DelegatedDaemon> {
+    return this.withAccessToken(
+      (token) => this.options.api.delegateDaemon(token, info, mode),
+      (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
+    )
+  }
+
+  /** 撤销已代签发但未成功挂载的 daemon 凭证，立即归还设备额度。 */
+  async revokeDaemon(refreshToken: string): Promise<void> {
+    if (!this.options.cloud()) return
+    await this.options.api.revoke(DAEMON_CLIENT, refreshToken)
+  }
+
+  /** Reads the stored sign-in again, as after `kettu login` or `kettu logout` wrote it. */
+  async reload(): Promise<void> {
+    if (this.signingIn) return
+    if (this.reloadPending) return this.reloadPending
+    const run = (async () => {
+      this.refreshBackoffAbort?.abort()
+      // Drain any active refresh before entering the disk-read phase; setting `this.reloading`
+      // only after `this.refreshing` is null keeps lock ordering acyclic with `accessToken()`.
+      while (this.refreshing) {
+        await this.refreshing.catch(() => undefined)
+      }
+      const apply = (async () => {
+        const read = await readAccount(this.options.file, (message) =>
+          this.options.log.warn(message),
+        ).catch(() => null)
+        // Another service's sign-in waits for the next start, which talks to that service.
+        const stored = read && issuedBy(read, this.options.api.base) ? read : null
+        const same =
+          stored?.profile.id === this.stored?.profile.id && stored?.token === this.stored?.token
+        if (same) {
+          this.lastPersistedToken = stored?.token ?? null
+          return
+        }
+        this.generation++
+        this.stored = stored
+        this.keys = null
+        await this.loadKeys()
+        this.lastPersistedToken = stored?.token ?? null
+        this.access = null
+        if (!stored || this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
+        this.avatarLoading = null
+        this.avatarFailed = null
+        this.lastCheckFailed = false
+        this.refreshProblem = null
+        this.relayGroupsCache = null
+        this.resetRefreshCooldown()
+        this.resetClientNameSync()
+        this.emit()
+        if (stored) {
+          this.loadAvatar(true)
+          if (this.options.deviceName) void this.syncClientName()
+        }
+      })().finally(() => {
+        this.reloading = null
+      })
+      this.reloading = apply
+      await apply
+    })().finally(() => {
+      this.reloadPending = null
+    })
+    this.reloadPending = run
+    return run
+  }
+
+  /**
+   * 立即重试拉取当前已登录账号的头像（如代理设置变更后调用）。
+   * 若头像已加载成功则直接跳过；若上次失败或旧请求仍在挂起，则绕过冷却重新拉取。
+   */
+  retryAvatar(): void {
+    this.loadAvatar(true)
+  }
+
+  stop(): void {
+    this.stopped = true
+    this.refreshBackoffAbort?.abort()
+    this.resetClientNameSync()
+    this.cancelSignIn()
+  }
+
+  private async cameBack(
+    loopback: Loopback,
+    result: Awaited<Loopback['result']>,
+    verifier: string,
+  ): Promise<void> {
+    if (this.signingIn?.loopback !== loopback) return
+    // Kettu's services were turned off while the browser had the sign-in page.
+    if (!this.options.cloud()) {
+      this.cancelSignIn()
+      return
+    }
+    this.signingIn.exchanging = true
+    switch (result.kind) {
+      case 'closed':
+        return
+      case 'timeout':
+        this.signingIn = null
+        this.fail('timeout')
+        return
+      case 'denied':
+        loopback.answer({ location: this.page('/signin/app/?cancelled=1') })
+        this.signingIn = null
+        this.emit()
+        this.options.bringToFront()
+        return
+      case 'error':
+        // The website hands this back when the user leaves its full-devices step.
+        if (result.error === DEVICE_LIMIT) {
+          loopback.answer({ location: this.page('/signin/app/?cancelled=1') })
+          this.signingIn = null
+          this.fail('device-limit')
+          this.options.bringToFront()
+          return
+        }
+        this.options.log.warn(`The sign-in came back with ${result.error}`)
+        loopback.answer({ status: 400, text: this.options.failureText() })
+        this.signingIn = null
+        this.fail('service')
+        this.options.bringToFront()
+        return
+      case 'code':
+        break
+    }
+    const { api } = this.options
+    let tokens: TokenSet | null = null
+    try {
+      tokens = await api.exchangeCode({
+        code: result.code,
+        redirectUri: loopback.redirectUri,
+        verifier,
+      })
+      const me = await api.me(tokens.accessToken)
+      // Cancelled while the code was exchanged: the new sign-in is ended at once.
+      if (this.signingIn?.loopback !== loopback) throw new SignedOut()
+      await this.keep(tokens, me)
+    } catch (error) {
+      if (tokens) void api.revoke(DESKTOP_CLIENT, tokens.refreshToken).catch(() => undefined)
+      if (error instanceof SignedOut) return
+      this.options.log.error('Could not finish signing in', error)
+      loopback.answer({ status: 502, text: this.options.failureText() })
+      this.signingIn = null
+      this.fail(signInFailure(error))
+      this.options.bringToFront()
+      return
+    }
+    loopback.answer({ location: this.page('/signin/app/?done=1') })
+    this.signingIn = null
+    this.loadAvatar(true)
+    this.emit()
+    if (this.options.deviceName) void this.syncClientName()
+    this.options.bringToFront()
+  }
+
+  /** A page of the website, in the app's language. */
+  private page(path: string): string {
+    const prefix = this.options.locale() === 'zh-CN' ? '/zh-CN' : ''
+    return `${this.options.api.base}${prefix}${path}`
+  }
+
+  private async sealed(
+    tokens: TokenSet,
+    me: Me,
+    keys: AccountKeys | null,
+    server = this.options.api.base,
+  ): Promise<StoredAccount> {
+    return {
+      server,
+      profile: me.account,
+      subscription: me.subscription,
+      ...(await sealToken(tokens.refreshToken, this.options.cipher)),
+      ...(keys ? { keys: await sealKeys(keys, this.options.cipher) } : {}),
+    }
+  }
+
+  private async keep(tokens: TokenSet, me: Me, keys: AccountKeys | null = null): Promise<void> {
+    const stored = await this.sealed(tokens, me, keys)
+    await this.enqueuePersist(() => writeAccount(this.options.file, stored))
+    this.generation++
+    this.stored = stored
+    this.keys = keys
+    this.lastPersistedToken = stored.token
+    this.limits = { plan: me.plan, usage: me.usage, points: me.points }
+    this.relayGroupsCache = parseAccountRelayGroups(me.relayGroups) ?? null
+    this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+    if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
+    this.avatarLoading = null
+    this.avatarFailed = null
+    this.lastCheckFailed = false
+    this.refreshProblem = null
+    this.resetRefreshCooldown()
+    this.resetClientNameSync()
+  }
+
+  /** The account as the service has it now, kept when it changed. */
+  private async update(me: Me): Promise<void> {
+    const stored = this.stored
+    if (!stored) return
+    const generation = this.generation
+    const { profile, subscription } = stored
+    const limits = { plan: me.plan, usage: me.usage, points: me.points }
+    const limitsChanged = JSON.stringify(limits) !== JSON.stringify(this.limits)
+    const nextGroups = parseAccountRelayGroups(me.relayGroups)
+    const groupsChanged = nextGroups !== undefined && this.setRelayGroups(nextGroups)
+    const problemCleared = this.refreshProblem !== null
+    this.limits = limits
+    this.refreshProblem = null
+    if (
+      profile.id === me.account.id &&
+      profile.email === me.account.email &&
+      profile.name === me.account.name &&
+      profile.avatarUrl === me.account.avatarUrl &&
+      subscription === me.subscription
+    ) {
+      if (limitsChanged || groupsChanged || problemCleared) this.emit()
+      return
+    }
+    if (profile.avatarUrl !== me.account.avatarUrl) {
+      this.avatar = null
+      this.avatarLoading = null
+      this.avatarFailed = null
+    }
+    this.stored = { ...stored, profile: me.account, subscription: me.subscription }
+    this.emit()
+    await this.enqueuePersist(async () => {
+      if (generation !== this.generation || !this.stored) return
+      // Re-read `this.stored` inside the write queue so a concurrent refresh rotation is preserved.
+      const next: StoredAccount = {
+        ...this.stored,
+        profile: me.account,
+        subscription: me.subscription,
+      }
+      this.stored = next
+      let persisted = true
+      await writeAccount(this.options.file, next).catch((error: unknown) => {
+        persisted = false
+        this.options.log.error(`Could not write ${this.options.file}`, error)
+      })
+      if (persisted && generation === this.generation && this.stored) {
+        this.lastPersistedToken = next.token
+      }
+    })
+  }
+
+  /** Submits a problem report with this sign-in: its id, or why not. */
+  async submitReport(
+    upload: ReportUpload,
+  ): Promise<{ ok: true; id: string } | { ok: false; reason: ReportSubmitFailure }> {
+    if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
+    const submit = (token: string): Promise<string> => this.options.api.submitReport(token, upload)
+    try {
+      const token = await this.accessToken(null)
+      try {
+        return { ok: true, id: await submit(token) }
+      } catch (error) {
+        // Reports name a token the service does not take `unauthorized`; a fresh one may do.
+        if (!(error instanceof AccountServiceError) || error.code !== 'unauthorized') throw error
+        return { ok: true, id: await submit(await this.accessToken(token)) }
+      }
+    } catch (error) {
+      if (error instanceof SignedOut) return { ok: false, reason: 'signed_out' }
+      const ended = error instanceof TokenUnreadable || isRevokedRefreshError(error)
+      if (ended) await this.failed(error)
+      else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
+      return { ok: false, reason: submitFailure(error) }
+    }
+  }
+
+  /** Reads beta verification status for `version` with the signed-in account. */
+  betaStatus(version: string): Promise<BetaVerificationStatus> {
+    return this.withAccessToken(
+      (token) => this.options.api.betaStatus(token, version),
+      isBetaAuthRefused,
+    )
+  }
+
+  /** Submits or updates the signed-in account's beta verification verdict. */
+  betaVote(input: BetaVoteInput): Promise<BetaVerificationStatus> {
+    return this.withAccessToken(
+      (token) => this.options.api.betaVote(token, input),
+      isBetaAuthRefused,
+    )
+  }
+
+  /** Runs `call` with an access token, refreshing it once more if the service refused it. */
+  private async withToken<T>(call: (token: string) => Promise<T>): Promise<T> {
+    const token = await this.accessToken(null)
+    try {
+      return await call(token)
+    } catch (error) {
+      if (!(error instanceof AccountServiceError) || error.code !== 'invalid_token') throw error
+      return call(await this.accessToken(token))
+    }
+  }
+
+  /** The access token, refreshed when it expired or is the one the service just refused. */
+  private accessToken(refused: string | null): Promise<string> {
+    // Not even a token held from before: it is sent only to Kettu's services.
+    if (!this.options.cloud()) return Promise.reject(new SignedOut())
+    // One refresh at a time: each use of the refresh token replaces it, and a second use of the
+    // old one makes the service sign this client out. Join an active refresh before inspecting
+    // `this.access` so concurrent callers never receive a token that is already being replaced.
+    if (this.refreshing) return this.refreshing
+    if (!this.reloading) {
+      const access = this.access
+      if (access && access.token !== refused && access.expiresAt > this.now()) {
+        return Promise.resolve(access.token)
+      }
+      if (this.refreshCooldownUntil > this.now()) {
+        return Promise.reject(
+          this.lastTransientError ??
+            new AccountNetworkError('Could not reach the account service; retrying shortly'),
+        )
+      }
+    }
+    const run = (async () => {
+      try {
+        if (this.reloading) {
+          await this.reloading.catch(() => undefined)
+          if (!this.options.cloud()) throw new SignedOut()
+          const reloadedAccess = this.access
+          if (
+            reloadedAccess &&
+            reloadedAccess.token !== refused &&
+            reloadedAccess.expiresAt > this.now()
+          ) {
+            return reloadedAccess.token
+          }
+          if (this.refreshCooldownUntil > this.now()) {
+            throw (
+              this.lastTransientError ??
+              new AccountNetworkError('Could not reach the account service; retrying shortly')
+            )
+          }
+        }
+        return await this.refresh(refused)
+      } finally {
+        this.refreshing = null
+      }
+    })()
+    this.refreshing = run
+    return run
+  }
+
+  /**
+   * Re-reads `account.json` before a refresh attempt or retry so a refresh token rotated or
+   * removed by another local process is observed before spending a stale token.
+   */
+  private async loadLatestRefreshToken(generation: number): Promise<string> {
+    if (!this.options.cloud() || generation !== this.generation || !this.stored) {
+      throw new SignedOut()
+    }
+    const peek = await peekAccount(this.options.file)
+    if (!this.options.cloud() || generation !== this.generation || !this.stored) {
+      throw new SignedOut()
+    }
+    if (peek.kind === 'missing') {
+      if (this.lastPersistedToken !== null) throw new SignedOut()
+    } else if (peek.kind === 'ok') {
+      const disk = peek.account
+      if (disk.profile.id !== this.stored.profile.id || !issuedBy(disk, this.options.api.base)) {
+        throw new SignedOut()
+      }
+      if (disk.token !== this.lastPersistedToken && disk.token !== this.stored.token) {
+        this.stored = disk
+        this.lastPersistedToken = disk.token
+      }
+    }
+    try {
+      return await openToken(this.stored, this.options.cipher)
+    } catch (error) {
+      throw new TokenUnreadable((error as Error).message)
+    }
+  }
+
+  private async refresh(refused: string | null): Promise<string> {
+    if (!this.stored) throw new SignedOut()
+    const generation = this.generation
+    return withAccountRefreshLock(this.options.file, async () => {
+      if (!this.options.cloud() || generation !== this.generation || !this.stored) {
+        throw new SignedOut()
+      }
+      const cached = this.access
+      if (cached && cached.token !== refused && cached.expiresAt > this.now()) {
+        return cached.token
+      }
+      const abort = new AbortController()
+      this.refreshBackoffAbort = abort
+      this.refreshStartedAt = this.now()
+      let result: { kind: 'cached'; token: string } | { kind: 'rotated'; tokens: TokenSet }
+      try {
+        result = await retryRefresh(
+          async () => {
+            if (!this.options.cloud() || generation !== this.generation || !this.stored) {
+              throw new SignedOut()
+            }
+            const currentAccess = this.access
+            if (
+              currentAccess &&
+              currentAccess.token !== refused &&
+              currentAccess.expiresAt > this.now()
+            ) {
+              return { kind: 'cached' as const, token: currentAccess.token }
+            }
+            const token = await this.loadLatestRefreshToken(generation)
+            const tokens = await this.options.api.refresh(this.client, token)
+            return { kind: 'rotated' as const, tokens }
+          },
+          {
+            delaysMs: this.options.refreshRetryDelaysMs,
+            windowMs: this.options.refreshRetryWindowMs,
+            now: this.now,
+            signal: abort.signal,
+          },
+        )
+      } catch (error) {
+        if (isTransientRefreshError(error) && generation === this.generation && this.stored) {
+          this.recordTransientRefreshFailure(error)
+        }
+        throw error
+      } finally {
+        if (this.refreshBackoffAbort === abort) {
+          this.refreshBackoffAbort = null
+          this.refreshStartedAt = null
+        }
+      }
+      if (result.kind === 'cached') return result.token
+      const { tokens } = result
+      if (generation !== this.generation || !this.stored) {
+        if (this.options.cloud()) {
+          void this.options.api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+        }
+        throw new SignedOut()
+      }
+      const sealed = await sealToken(tokens.refreshToken, this.options.cipher)
+      const committed = await this.enqueuePersist(async () => {
+        if (generation !== this.generation || !this.stored) return null
+        const next: StoredAccount = { ...this.stored, ...sealed }
+        // Persist the rotated refresh token atomically before exposing the new access token or
+        // releasing the single-flight lock, so subsequent callers and restarts never reuse the old
+        // refresh token.
+        let persisted = true
+        await writeAccount(this.options.file, next).catch((error: unknown) => {
+          persisted = false
+          this.options.log.error(`Could not write ${this.options.file}`, error)
+        })
+        if (generation !== this.generation || !this.stored) return null
+        this.stored = next
+        if (persisted) this.lastPersistedToken = next.token
+        return next
+      })
+      if (!committed) {
+        if (this.options.cloud()) {
+          void this.options.api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+        }
+        throw new SignedOut()
+      }
+      this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+      this.resetRefreshCooldown()
+      this.setRefreshProblem(null)
+      return tokens.accessToken
+    })
+  }
+
+  private async failed(error: unknown): Promise<void> {
+    if (error instanceof SignedOut) return
+    if (error instanceof TokenUnreadable) {
+      this.options.log.error(`The sign-in in ${this.options.file} cannot be decrypted`, error)
+      await this.forget('invalid')
+      return
+    }
+    if (isRevokedRefreshError(error)) {
+      if (error.code === 'account_disabled') {
+        await this.forget('disabled')
+        return
+      }
+      this.options.log.warn(`The account service ended the sign-in: ${error.message}`)
+      await this.forget(signedOutReason(error.reason))
+      return
+    }
+    // Refused right after a refresh: the service no longer knows this sign-in.
+    if (
+      error instanceof AccountServiceError &&
+      error.code === 'invalid_token' &&
+      error.status === 401
+    ) {
+      await this.forget('invalid')
+      return
+    }
+    if (isTransientRefreshError(error) && this.stored) {
+      this.setRefreshProblem(classifyRefreshProblem(error, this.options.proxyWarning?.() ?? null))
+    }
+    this.options.log.warn(`Could not read the account: ${(error as Error).message}`)
+  }
+
+  private setRefreshProblem(next: AccountRefreshProblem | null): void {
+    if (this.refreshProblem === next) return
+    this.refreshProblem = next
+    if (this.stored && !this.signingIn) this.emit()
+  }
+
+  private setRelayGroups(next: readonly RelayGroup[]): boolean {
+    const normalized = parseAccountRelayGroups(next)
+    if (!normalized) return false
+    const prev = this.relayGroupsCache
+    if (prev && prev.length === normalized.length && prev.every((g, i) => g === normalized[i])) {
+      return false
+    }
+    this.relayGroupsCache = normalized
+    return true
+  }
+
+  private async forget(reason: SignedOutReason | null): Promise<void> {
+    this.refreshBackoffAbort?.abort()
+    this.refreshProblem = null
+    this.resetRefreshCooldown()
+    this.resetClientNameSync()
+    if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
+    this.generation++
+    this.stored = null
+    this.keys = null
+    this.lastPersistedToken = null
+    this.access = null
+    this.avatar = null
+    this.avatarLoading = null
+    this.avatarFailed = null
+    this.lastCheckFailed = false
+    this.limits = { plan: null, usage: null, points: null }
+    this.relayGroupsCache = null
+    this.signedOut = { reason, failure: null }
+    this.emit()
+    await this.enqueuePersist(async () => {
+      const peek = await peekAccount(this.options.file)
+      if (peek.kind === 'ok' && !issuedBy(peek.account, this.options.api.base)) return
+      await removeAccount(this.options.file).catch((error: unknown) =>
+        this.options.log.error(`Could not remove ${this.options.file}`, error),
+      )
+    })
+  }
+
+  private recordTransientRefreshFailure(error: unknown): void {
+    this.setRefreshProblem(classifyRefreshProblem(error, this.options.proxyWarning?.() ?? null))
+    const cooldowns = this.options.refreshCooldownMs ?? REFRESH_FAILURE_COOLDOWN_MS
+    if (cooldowns.length === 0) return
+    const cooldown = cooldowns[Math.min(this.refreshFailures, cooldowns.length - 1)]!
+    this.refreshFailures++
+    this.refreshCooldownUntil = this.now() + cooldown
+    this.lastTransientError =
+      error instanceof Error ? error : new AccountNetworkError(String(error))
+  }
+
+  private resetRefreshCooldown(): void {
+    this.refreshFailures = 0
+    this.refreshCooldownUntil = 0
+    this.lastTransientError = null
+  }
+
+  private resetClientNameSync(): void {
+    this.syncedClientMetadata = null
+    this.reportedClientState = null
+    this.desiredClientMetadata = null
+    this.inFlightClientMetadata = null
+    this.clientMetadataSyncUnsupportedGeneration = null
+    this.clientMetadataSyncVersion++
+  }
+
+  private async resolveClientMetadata(
+    generation: number,
+    accountId: string,
+    nameOverride?: string,
+  ): Promise<ClientMetadataTarget | null> {
+    let info: ClientInfo | null = null
+    try {
+      info = await this.options.clientInfo()
+    } catch {
+      // Ignore clientInfo lookup errors and fall back to deviceName.
+    }
+    const rawName = nameOverride ?? this.options.deviceName?.() ?? info?.name
+    const name = rawName ? normalizeClientName(rawName) : null
+    if (!name) return null
+    return {
+      generation,
+      accountId,
+      name,
+      version: normalizeClientField(info?.version),
+      os: normalizeClientField(info?.os),
+      arch: normalizeClientField(info?.arch),
+      deviceId: normalizeDeviceId(info?.device_id),
+    }
+  }
+
+  private sameClientMetadata(a: ClientMetadataTarget | null, b: ClientMetadataTarget): boolean {
+    return (
+      a !== null &&
+      a.generation === b.generation &&
+      a.accountId === b.accountId &&
+      a.name === b.name &&
+      a.version === b.version &&
+      a.os === b.os &&
+      a.arch === b.arch &&
+      a.deviceId === b.deviceId
+    )
+  }
+
+  private isClientMetadataSynced(target: ClientMetadataTarget): boolean {
+    if (this.sameClientMetadata(this.syncedClientMetadata, target)) return true
+    const reported = this.reportedClientState
+    if (!reported) return false
+    // When an installation deviceId needs to be bound on the server, always send one PATCH per
+    // sign-in generation because `GET /api/v1/me/clients` does not expose `deviceId`.
+    if (target.deviceId !== null) return false
+    if (reported.generation !== target.generation || reported.accountId !== target.accountId) {
+      return false
+    }
+    if (reported.name !== target.name) return false
+    if (reported.os !== null && target.os !== null && reported.os !== target.os) return false
+    if (
+      reported.version !== null &&
+      target.version !== null &&
+      reported.version !== target.version
+    ) {
+      return false
+    }
+    return true
+  }
+
+  private async drainClientMetadataSync(): Promise<void> {
+    while (this.desiredClientMetadata) {
+      const target = this.desiredClientMetadata
+      this.desiredClientMetadata = null
+      if (
+        this.stopped ||
+        !this.stored ||
+        this.signingIn ||
+        !this.options.cloud() ||
+        this.generation !== target.generation ||
+        this.stored.profile.id !== target.accountId ||
+        this.clientMetadataSyncUnsupportedGeneration === target.generation
+      ) {
+        return
+      }
+      if (this.isClientMetadataSynced(target)) continue
+      this.inFlightClientMetadata = target
+      this.clientMetadataSyncVersion++
+      try {
+        await this.withAccessToken(
+          (token) =>
+            this.options.api.updateCurrentClient(token, {
+              name: target.name,
+              ...(target.version ? { version: target.version } : {}),
+              ...(target.os ? { os: target.os } : {}),
+              ...(target.arch ? { arch: target.arch } : {}),
+              ...(target.deviceId ? { deviceId: target.deviceId } : {}),
+            }),
+          (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
+        )
+        if (this.generation === target.generation && this.stored?.profile.id === target.accountId) {
+          this.syncedClientMetadata = target
+          this.reportedClientState = {
+            generation: target.generation,
+            accountId: target.accountId,
+            name: target.name,
+            version: target.version,
+            os: target.os,
+          }
+        }
+      } catch (error) {
+        if (error instanceof NotSignedIn || error instanceof SignedOut) return
+        if (
+          error instanceof AccountServiceError &&
+          (error.status === 404 || error.status === 405)
+        ) {
+          if (this.generation === target.generation) {
+            this.clientMetadataSyncUnsupportedGeneration = target.generation
+          }
+          this.options.log.debug(
+            `Account service does not support client metadata sync (${error.status})`,
+          )
+          return
+        }
+        this.options.log.warn(`Could not sync client metadata: ${(error as Error).message}`)
+      } finally {
+        if (this.inFlightClientMetadata === target) this.inFlightClientMetadata = null
+      }
+    }
+  }
+
+  private enqueuePersist<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.persisting.then(work, work)
+    this.persisting = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
+  private fail(failure: SignInFailure): AccountStatus {
+    this.signedOut = { reason: null, failure }
+    this.emit()
+    return this.status()
+  }
+
+  private loadAvatar(force = false): void {
+    if (this.stopped || !this.options.cloud()) return
+    const url = this.stored?.profile.avatarUrl ?? null
+    if (!url) {
+      this.avatar = null
+      this.avatarLoading = null
+      this.avatarFailed = null
+      return
+    }
+    // 同一 URL 已成功拿到图片时无需重复拉取。
+    if (this.avatar?.url === url) return
+    const hadFailure = this.avatarFailed?.url === url
+    if (!force) {
+      // 同一登录代际下该 URL 正在拉取中，避免并发重复发请求。
+      if (this.avatarLoading?.url === url && this.avatarLoading.generation === this.generation) {
+        return
+      }
+      // 刚失败过的同一 URL 在短 TTL 退避冷却期内不重复拉取，防止窗口频繁 focus 反复触发。
+      if (hadFailure && this.now() - this.avatarFailed!.at < AVATAR_RETRY_COOLDOWN_MS) {
+        return
+      }
+    }
+    // 强制重试或冷却到期后重试时，同步清理底层头像失败/404 缓存，确保本次真正重新拉取。
+    if (force || hadFailure) {
+      this.options.resetAvatarRetry?.()
+    }
+    this.avatar = null
+    this.avatarFailed = null
+    const generation = this.generation
+    const attempt = ++this.avatarAttempt
+    this.avatarLoading = { url, generation, attempt }
+    const finish = (picture: string | null): void => {
+      if (this.avatarLoading?.attempt === attempt) {
+        this.avatarLoading = null
+      }
+      if (
+        this.stopped ||
+        generation !== this.generation ||
+        this.stored?.profile.avatarUrl !== url ||
+        attempt !== this.avatarAttempt
+      ) {
+        return
+      }
+      if (picture) {
+        this.avatar = { url, picture }
+        this.avatarFailed = null
+        this.emit()
+      } else {
+        // 拉取失败不写空图占位，仅记录短 TTL 退避时间，到期或刷新/重连时自动重试。
+        this.avatar = null
+        this.avatarFailed = { url, at: this.now() }
+      }
+    }
+    void this.options.avatar(url).then(finish, () => finish(null))
+  }
+
+  private emit(): void {
+    this.options.changed(this.status())
+  }
+}

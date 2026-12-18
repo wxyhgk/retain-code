@@ -206,7 +206,7 @@ export function checkFile(path, text, defined) {
  * @returns {string[]}
  */
 export function listFiles(root) {
-  const dir = join(root, 'src', 'renderer', 'src')
+  const dir = join(root, 'src', 'frontend', 'renderer', 'src')
   return readdirSync(dir, { recursive: true, encoding: 'utf8' })
     .filter(
       (file) =>

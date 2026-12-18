@@ -1,4 +1,4 @@
-// Kettu's own types for the Claude Agent SDK (src/agent-host/claude/sdk.ts), checked against an
+// Kettu's own types for the Claude Agent SDK (src/backend/agent-host/claude/sdk.ts), checked against an
 // installed SDK's declarations: the fields Kettu names that the SDK's types have nowhere. A few of
 // Kettu's are not in any published declaration, so a check compares the list for a new version
 // with the one for the oldest version in the catalog's range, and only what is new fails it.
@@ -86,7 +86,7 @@ export async function lackingFields(dir) {
   const ts = require('typescript')
   const fields = path.join(dir, 'fields.mts')
   const kettu = path.join(dir, 'kettu.mts')
-  await copyFile(path.join(ROOT, 'src/agent-host/claude/sdk.ts'), kettu)
+  await copyFile(path.join(ROOT, 'src/backend/agent-host/claude/sdk.ts'), kettu)
   await writeFile(fields, FIELDS)
   const program = ts.createProgram([fields], {
     target: ts.ScriptTarget.ES2024,

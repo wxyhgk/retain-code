@@ -7,7 +7,7 @@ import globals from 'globals'
 import tseslint from 'typescript-eslint'
 import kettu from './tools/lint/eslint-plugin.mjs'
 
-const SDK_MESSAGE = 'Load the SDK with loadClaudeSdk from src/agent-host/claude/sdk.ts.'
+const SDK_MESSAGE = 'Load the SDK with loadClaudeSdk from src/backend/agent-host/claude/sdk.ts.'
 const SDK_PATHS = [{ name: '@anthropic-ai/claude-agent-sdk', message: SDK_MESSAGE }]
 const SDK_PATTERNS = [{ group: ['@anthropic-ai/claude-agent-sdk/*'], message: SDK_MESSAGE }]
 const HOST_MESSAGE =
@@ -20,9 +20,9 @@ export default defineConfig([
     'out',
     'dist',
     '.worktrees',
-    'src/renderer/src/lib/cn-tables.ts',
+    'src/frontend/renderer/src/lib/cn-tables.ts',
     // affectUI's own files, kept as the registry ships them.
-    'src/renderer/src/components/affect',
+    'src/frontend/renderer/src/components/affect',
     // Bundled from its own project by tools/build/plugin-chemistry.mjs.
     'packages/plugin-chemistry/vendor',
   ]),
@@ -37,14 +37,14 @@ export default defineConfig([
       'vite.daemon.config.mts',
       'vite.web.config.mts',
       'vite.viewers.config.mts',
-      'src/main/**/*.ts',
-      'src/preload/**/*.ts',
-      'src/agent-host/**/*.ts',
-      'src/terminal-host/**/*.ts',
-      'src/plugin-host/**/*.ts',
-      'src/remote-host/**/*.ts',
-      'src/daemon/**/*.ts',
-      'src/node/**/*.ts',
+      'src/backend/main/**/*.ts',
+      'src/frontend/preload/**/*.ts',
+      'src/backend/agent-host/**/*.ts',
+      'src/backend/terminal-host/**/*.ts',
+      'src/backend/plugin-host/**/*.ts',
+      'src/backend/remote-host/**/*.ts',
+      'src/server/daemon/**/*.ts',
+      'src/common/node/**/*.ts',
       'tools/**/*.{ts,mjs}',
     ],
     languageOptions: { globals: globals.node },
@@ -66,18 +66,18 @@ export default defineConfig([
     // the daemon never does. A later config replaces the rule's options, so this one repeats the
     // SDK's.
     files: [
-      'src/agent-host/**/*.ts',
-      'src/terminal-host/**/*.ts',
-      'src/plugin-host/**/*.ts',
-      'src/remote-host/**/*.ts',
-      'src/daemon/**/*.ts',
-      'src/node/**/*.ts',
+      'src/backend/agent-host/**/*.ts',
+      'src/backend/terminal-host/**/*.ts',
+      'src/backend/plugin-host/**/*.ts',
+      'src/backend/remote-host/**/*.ts',
+      'src/server/daemon/**/*.ts',
+      'src/common/node/**/*.ts',
     ],
     ignores: [
-      'src/agent-host/index.ts',
-      'src/terminal-host/index.ts',
-      'src/plugin-host/index.ts',
-      'src/remote-host/index.ts',
+      'src/backend/agent-host/index.ts',
+      'src/backend/terminal-host/index.ts',
+      'src/backend/plugin-host/index.ts',
+      'src/backend/remote-host/index.ts',
     ],
     rules: {
       'no-restricted-imports': [
@@ -90,7 +90,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['src/renderer/**/*.{ts,tsx}'],
+    files: ['src/frontend/renderer/**/*.{ts,tsx}'],
     extends: [reactHooks.configs.flat.recommended, reactRefresh.configs.vite],
     languageOptions: { globals: globals.browser },
   },
@@ -98,8 +98,8 @@ export default defineConfig([
     // react-i18next's TransLegacy generic order causes multi-gigabyte type expansion during cold
     // renderer checks and breaks tsgo namespace inference; route every call site through our thin
     // typed wrapper instead.
-    files: ['src/renderer/**/*.{ts,tsx}'],
-    ignores: ['src/renderer/src/components/trans.tsx'],
+    files: ['src/frontend/renderer/**/*.{ts,tsx}'],
+    ignores: ['src/frontend/renderer/src/components/trans.tsx'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -114,9 +114,9 @@ export default defineConfig([
     },
   },
   {
-    // Colors live in src/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.
+    // Colors live in src/frontend/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.
     // Unstable store selectors (returning fresh objects/arrays without useShallow) trigger React #185.
-    files: ['src/renderer/**/*.{ts,tsx}'],
+    files: ['src/frontend/renderer/**/*.{ts,tsx}'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { kettu },
     rules: {
@@ -126,7 +126,7 @@ export default defineConfig([
   },
   {
     // shadcn/ui components export their variant helpers next to the component.
-    files: ['src/renderer/src/components/ui/**/*.tsx'],
+    files: ['src/frontend/renderer/src/components/ui/**/*.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' },
   },
   eslintConfigPrettier,

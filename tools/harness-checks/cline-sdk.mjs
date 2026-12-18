@@ -22,7 +22,10 @@ export const clineSdk = {
     ctx.step = 'install'
     const install = await ctx.installPackage(def.launch.package, version)
     ctx.requireNode(def)
-    const host = await bundle('src/agent-host/cline/cline-host.ts', path.join(ctx.dir, 'host'))
+    const host = await bundle(
+      'src/backend/agent-host/cline/cline-host.ts',
+      path.join(ctx.dir, 'host'),
+    )
     const env = await harnessEnv(ctx.home)
     const running = hostedContext(def, ctx, {
       spec: { command: process.execPath, args: [install.entry, ...def.launch.args] },

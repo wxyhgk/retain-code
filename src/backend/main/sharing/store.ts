@@ -1,0 +1,351 @@
+// `published-artifacts.json`: the Cloudflare account main publishes with, its token encrypted, and
+// the pages it has published, each with the target and account it lives in. Main owns the file;
+// the renderer sees neither the token nor a path.
+
+import { join } from 'node:path'
+import { ARTIFACT_ID } from '@shared/artifacts'
+import {
+  ACCESS_CODE,
+  CLOUDFLARE_ACCOUNT_ID,
+  SHARE_ACCESS,
+  type ShareAccess,
+  type SharingTarget,
+} from '@shared/sharing'
+import { JsonFileWriter, quarantineFile, readJsonFile } from '../../../common/node/json-file'
+import { createLogger } from '../../../common/node/log'
+
+const log = createLogger('sharing')
+
+const VERSION = 3
+const MAX_PUBLISHED = 10_000
+const MAX_DECLINED = 10_000
+const MAX_TOKEN_CHARS = 16_384
+const SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const WORKER = /^ob-[a-z2-7]{16}$/
+/** A page's id at Kettu's sharing service: 10 lowercase base32 characters, or 20 for older pages. */
+export const KETTU_PAGE = /^(?:[a-z2-7]{10}|[a-z2-7]{20})$/
+/** A Kettu account's id as the account service gives it. */
+export const KETTU_ACCOUNT = /^[A-Za-z0-9-]{1,64}$/
+const MAX_URL_CHARS = 2_048
+const MAX_EMAIL_CHARS = 320
+
+/**
+ * A page's address as a target gave it: https, or http on a loopback name, which only a
+ * development copy of the service gives.
+ */
+export function pageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > MAX_URL_CHARS) return null
+  const url = URL.parse(raw)
+  if (!url || url.username || url.password) return null
+  if (url.protocol === 'https:') return url.href
+  const local = url.hostname === 'localhost' || url.hostname.endsWith('.localhost')
+  return url.protocol === 'http:' && local ? url.href : null
+}
+
+/** Encrypts and decrypts the token; the asynchronous half of Electron's safeStorage in main. */
+export interface TokenCipher {
+  encrypt(plainText: string): Promise<string>
+  decrypt(encrypted: string): Promise<string>
+}
+
+/** The account as the file keeps it: the token is the cipher's own text, never the token itself. */
+export interface StoredAccount {
+  accountId: string
+  subdomain: string
+  token: string
+  /** The system stores the token without its encryption, as on Linux without a keyring. */
+  plainText: boolean
+}
+
+/**
+ * One published artifact: where it lives, what the target knows it by (Kettu's page id or the
+ * Cloudflare Worker's name), the version it shows and the account it was published with.
+ */
+export interface PublishedPage {
+  id: string
+  target: SharingTarget
+  ref: string
+  url: string
+  version: number
+  publishedAt: number
+  /** The Kettu account's id, or the Cloudflare account's. */
+  accountId: string
+  /** The Kettu account's email when it was published, to name it once another one signs in. */
+  accountEmail: string | null
+  /**
+   * The Kettu account that owns the underlying artifact, when published to a non-Kettu target such
+   * as Cloudflare; null or absent for purely local unowned artifacts (and redundant for `kettu`
+   * pages, where `accountId` is the owning Kettu account).
+   */
+  ownerAccountId?: string | null
+  /** As the service last said, kept to show it offline; public on Cloudflare. */
+  access: ShareAccess
+  /** The access code while the level is `code`. */
+  code: string | null
+}
+
+/** Publishing to Kettu on its own, as the file keeps it. */
+export interface AutoState {
+  /** The switch in Settings › Sharing. */
+  enabled: boolean
+  /** The one-time notice before the first upload was answered. */
+  confirmed: boolean
+  /** The user turned the switch on; without it, on and unanswered is the earlier default. */
+  chosen: boolean
+  /** Artifacts made at or after this are published on their own; null while signed out. */
+  since: number | null
+  /** The Kettu account `since` is for. */
+  accountId: string | null
+  /** Artifacts the user unpublished: they stay unpublished until published by hand. */
+  declined: string[]
+}
+
+export interface SharingFile {
+  version: 3
+  account: StoredAccount | null
+  published: PublishedPage[]
+  /** Null in a file from before automatic publishing, which main then starts. */
+  auto: AutoState | null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseAccount(raw: unknown): StoredAccount | null {
+  if (!isRecord(raw)) return null
+  const { accountId, subdomain, token, plainText } = raw
+  if (typeof accountId !== 'string' || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
+  if (typeof subdomain !== 'string' || !SUBDOMAIN.test(subdomain)) return null
+  if (typeof token !== 'string' || token.length === 0 || token.length > MAX_TOKEN_CHARS) return null
+  if (typeof plainText !== 'boolean') return null
+  return { accountId, subdomain, token, plainText }
+}
+
+function parseAuto(raw: unknown): AutoState | null | undefined {
+  if (raw === null) return null
+  if (!isRecord(raw)) return undefined
+  const { enabled, confirmed, since, accountId, declined } = raw
+  if (typeof enabled !== 'boolean' || typeof confirmed !== 'boolean') return undefined
+  if (since !== null && (!Number.isFinite(since) || (since as number) < 0)) return undefined
+  if (accountId !== null && (typeof accountId !== 'string' || !KETTU_ACCOUNT.test(accountId))) {
+    return undefined
+  }
+  if (!Array.isArray(declined) || declined.length > MAX_DECLINED) return undefined
+  if (!declined.every((id) => typeof id === 'string' && ARTIFACT_ID.test(id))) return undefined
+  return {
+    enabled,
+    confirmed,
+    chosen: raw.chosen === true,
+    since: since as number | null,
+    accountId: accountId as string | null,
+    declined: [...new Set(declined as string[])],
+  }
+}
+
+/** A page of the file at `version`: those of version 1 were all published to Cloudflare. */
+function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
+  if (!isRecord(raw)) return null
+  const { id, url: rawUrl, publishedAt, accountId } = raw
+  const target = version === 1 ? 'cloudflare' : raw.target
+  const ref = version === 1 ? raw.worker : raw.ref
+  const accountEmail = version === 1 ? null : raw.accountEmail
+  if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) return null
+  const url = pageUrl(rawUrl)
+  if (url === null) return null
+  if (!Number.isSafeInteger(raw.version) || (raw.version as number) < 1) return null
+  if (!Number.isSafeInteger(publishedAt) || (publishedAt as number) < 0) return null
+  if (typeof accountId !== 'string' || typeof ref !== 'string') return null
+  if (target === 'cloudflare') {
+    // Cloudflare's addresses are always https.
+    if (!WORKER.test(ref) || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
+    if (!url.startsWith('https://') || accountEmail !== null) return null
+  } else if (target === 'kettu') {
+    if (!KETTU_PAGE.test(ref) || !KETTU_ACCOUNT.test(accountId)) return null
+    if (
+      accountEmail !== null &&
+      (typeof accountEmail !== 'string' || accountEmail.length > MAX_EMAIL_CHARS)
+    ) {
+      return null
+    }
+  } else {
+    return null
+  }
+  // Entries from before levels have none, and were public.
+  const access = raw.access === undefined ? 'public' : raw.access
+  const code = raw.code === undefined ? null : raw.code
+  if (!SHARE_ACCESS.includes(access as ShareAccess)) return null
+  if (code !== null && (typeof code !== 'string' || !ACCESS_CODE.test(code))) return null
+  if ((access === 'code') !== (code !== null)) return null
+  if (target === 'cloudflare' && access !== 'public') return null
+  let ownerAccountId: string | undefined
+  if (raw.ownerAccountId !== undefined && raw.ownerAccountId !== null) {
+    if (typeof raw.ownerAccountId !== 'string' || !KETTU_ACCOUNT.test(raw.ownerAccountId)) {
+      return null
+    }
+    ownerAccountId = raw.ownerAccountId
+  }
+  return {
+    id,
+    target,
+    ref,
+    url,
+    version: raw.version as number,
+    publishedAt: publishedAt as number,
+    accountId,
+    accountEmail: accountEmail as string | null,
+    ...(ownerAccountId ? { ownerAccountId } : {}),
+    access: access as ShareAccess,
+    code: code as string | null,
+  }
+}
+
+/** The file as main keeps it, from version 1, 2 or 3; null for anything else. */
+export function parseSharingFile(raw: unknown): SharingFile | null {
+  if (!isRecord(raw) || (raw.version !== 1 && raw.version !== 2 && raw.version !== VERSION)) {
+    return null
+  }
+  const fileVersion = raw.version
+  const account = raw.account === null ? null : parseAccount(raw.account)
+  if (raw.account !== null && account === null) return null
+  if (!Array.isArray(raw.published) || raw.published.length > MAX_PUBLISHED) return null
+  const published: PublishedPage[] = []
+  const ids = new Set<string>()
+  for (const value of raw.published) {
+    const page = parsePage(value, fileVersion)
+    // One page per artifact: a duplicate would let one overwrite the other's entry.
+    if (!page || ids.has(page.id)) return null
+    ids.add(page.id)
+    published.push(page)
+  }
+  // Files from before automatic publishing have no state for it.
+  const auto = fileVersion === VERSION ? parseAuto(raw.auto) : null
+  if (auto === undefined) return null
+  return { version: VERSION, account, published, auto }
+}
+
+/**
+ * Owns `published-artifacts.json`. The token is encrypted before it reaches the file and decrypted
+ * only when main needs it for a request.
+ */
+export class SharingStore {
+  private constructor(
+    private state: SharingFile,
+    private readonly cipher: TokenCipher,
+    private readonly writer: JsonFileWriter,
+  ) {}
+
+  static async load(userDataPath: string, cipher: TokenCipher): Promise<SharingStore> {
+    const path = join(userDataPath, 'published-artifacts.json')
+    const empty: SharingFile = { version: VERSION, account: null, published: [], auto: null }
+    const read = await readJsonFile(path)
+    let state = empty
+    if (read.kind === 'ok') state = parseSharingFile(read.value) ?? empty
+    if (read.kind === 'unreadable' || (read.kind === 'ok' && state === empty)) {
+      log.warn(
+        `published-artifacts.json is invalid${read.kind === 'unreadable' ? `: ${read.reason}` : ''}`,
+      )
+      try {
+        log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
+      } catch (error) {
+        log.error('Could not move the invalid published-artifacts.json aside', error)
+      }
+    }
+    return new SharingStore(state, cipher, new JsonFileWriter(path, log))
+  }
+
+  account(): StoredAccount | null {
+    return this.state.account
+  }
+
+  /** The token in the clear, or null without an account; only main's network calls see it. */
+  async token(): Promise<string | null> {
+    const account = this.state.account
+    return account ? this.cipher.decrypt(account.token) : null
+  }
+
+  /** Keeps an account whose token and subdomain the caller has already checked. */
+  async connect(
+    accountId: string,
+    subdomain: string,
+    token: string,
+    plainText: boolean,
+  ): Promise<void> {
+    const encrypted = await this.cipher.encrypt(token)
+    this.state = {
+      ...this.state,
+      account: { accountId, subdomain, token: encrypted, plainText },
+    }
+    this.save()
+  }
+
+  /** Forgets the account; the pages it published stay where they are. */
+  removeAccount(): void {
+    if (!this.state.account) return
+    this.state = { ...this.state, account: null }
+    this.save()
+  }
+
+  published(): readonly PublishedPage[] {
+    return this.state.published
+  }
+
+  auto(): AutoState | null {
+    return this.state.auto
+  }
+
+  setAuto(auto: AutoState): void {
+    this.state = { ...this.state, auto }
+    this.save()
+  }
+
+  page(id: string): PublishedPage | undefined {
+    return this.state.published.find((page) => page.id === id)
+  }
+
+  /** Adds a page, or replaces the entry of the same artifact. */
+  put(page: PublishedPage): void {
+    const published = this.state.published.filter((entry) => entry.id !== page.id)
+    this.state = { ...this.state, published: [...published, page] }
+    this.save()
+  }
+
+  forget(id: string): void {
+    const published = this.state.published.filter((page) => page.id !== id)
+    if (published.length === this.state.published.length) return
+    this.state = { ...this.state, published }
+    this.save()
+  }
+
+  flush(): Promise<void> {
+    return this.writer.flush()
+  }
+
+  private save(): void {
+    this.writer.schedule(this.state)
+  }
+}
+
+/** The pages of a target and account whose artifact the host no longer has, to take down. */
+export function pagesToUnpublish(
+  pages: readonly PublishedPage[],
+  artifactIds: ReadonlySet<string>,
+  target: SharingTarget,
+  accountId: string,
+): PublishedPage[] {
+  return pages.filter(
+    (page) => page.target === target && page.accountId === accountId && !artifactIds.has(page.id),
+  )
+}
+
+/** The pages of a target and account the target no longer has, which main forgets. */
+export function pagesToForget(
+  pages: readonly PublishedPage[],
+  refs: ReadonlySet<string>,
+  target: SharingTarget,
+  accountId: string,
+): PublishedPage[] {
+  return pages.filter(
+    (page) => page.target === target && page.accountId === accountId && !refs.has(page.ref),
+  )
+}

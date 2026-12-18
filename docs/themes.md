@@ -2,9 +2,9 @@
 
 This reference documents the tokens and stable DOM selectors exposed by the Kettu renderer for themes.
 
-- Non-color value tokens are defined in `src/shared/theme-tokens.ts` (`THEME_VALUE_TOKENS`) with their CSS custom property defaults in `src/renderer/src/styles/theme.css` and `src/renderer/src/styles/tokens.css`.
-- Color tokens are defined in `src/shared/themes.ts` (`THEME_TOKENS`) with light and dark defaults in `src/renderer/src/styles/tokens.css`.
-- Tailwind theme mappings live in `src/renderer/src/styles/theme.css`.
+- Non-color value tokens are defined in `src/common/shared/theme-tokens.ts` (`THEME_VALUE_TOKENS`) with their CSS custom property defaults in `src/frontend/renderer/src/styles/theme.css` and `src/frontend/renderer/src/styles/tokens.css`.
+- Color tokens are defined in `src/common/shared/themes.ts` (`THEME_TOKENS`) with light and dark defaults in `src/frontend/renderer/src/styles/tokens.css`.
+- Tailwind theme mappings live in `src/frontend/renderer/src/styles/theme.css`.
 
 ## Precedence and Boundaries
 
@@ -16,7 +16,7 @@ This reference documents the tokens and stable DOM selectors exposed by the Kett
 
 ## Non-Color Value Tokens
 
-Each key `<name>` in `THEME_VALUE_TOKENS` (`src/shared/theme-tokens.ts`) maps to the CSS custom property `--<name>`. Length values are in pixels (`px`); numeric letter-spacing values are unitless `em` multipliers (CSS applies `calc(var(--letter-spacing-*) * 1em)`).
+Each key `<name>` in `THEME_VALUE_TOKENS` (`src/common/shared/theme-tokens.ts`) maps to the CSS custom property `--<name>`. Length values are in pixels (`px`); numeric letter-spacing values are unitless `em` multipliers (CSS applies `calc(var(--letter-spacing-*) * 1em)`).
 
 ### Shape and Borders
 

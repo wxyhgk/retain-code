@@ -16,19 +16,23 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "paths": {
-      "@renderer/*": ["./src/renderer/src/*"],
-      "@shared/*": ["./src/shared/*"]
+      "@renderer/*": ["./src/frontend/renderer/src/*"],
+      "@shared/*": ["./src/common/shared/*"]
     }
   },
-  "include": ["src/renderer/src/**/*", "src/preload/*.d.ts", "src/shared/**/*"],
+  "include": [
+    "src/frontend/renderer/src/**/*",
+    "src/frontend/preload/*.d.ts",
+    "src/common/shared/**/*"
+  ],
   // Node.js only: the socket a host listens on outside Electron, and the processes' log files. The
   // shared package's own globals are for its own check alone; the DOM's types replace them here.
   "exclude": [
-    "src/shared/socket-port.ts",
-    "src/shared/node-runtime.ts",
-    "src/shared/node-runtime.test.ts",
-    "src/shared/log/**",
-    "src/shared/runtime.d.ts",
-    "src/shared/node_modules"
+    "src/common/shared/socket-port.ts",
+    "src/common/shared/node-runtime.ts",
+    "src/common/shared/node-runtime.test.ts",
+    "src/common/shared/log/**",
+    "src/common/shared/runtime.d.ts",
+    "src/common/shared/node_modules"
   ]
 }

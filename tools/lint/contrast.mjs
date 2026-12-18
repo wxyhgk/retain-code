@@ -4,7 +4,7 @@
 // dependencies.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import contrast from '../../src/shared/contrast-pairs.json' with { type: 'json' }
+import contrast from '../../src/common/shared/contrast-pairs.json' with { type: 'json' }
 
 // The app checks installed themes against the same pairs.
 export const MIN_RATIO = contrast.minRatio
@@ -302,7 +302,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   const args = process.argv.slice(2)
   const file =
     args.find((arg) => !arg.startsWith('--')) ??
-    fileURLToPath(new URL('../../src/renderer/src/styles/tokens.css', import.meta.url))
+    fileURLToPath(new URL('../../src/frontend/renderer/src/styles/tokens.css', import.meta.url))
   const { rows, problems } = checkTokens(readFileSync(file, 'utf8'))
   if (args.includes('--table')) console.log(formatTable(rows).join('\n'))
   for (const problem of problems) console.log(problem)

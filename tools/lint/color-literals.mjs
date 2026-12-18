@@ -1,7 +1,7 @@
 // @ts-check
 // Finds color literals in text, for the rule that keeps colors in the token file. No dependencies.
 
-export const TOKEN_FILE = 'src/renderer/src/styles/tokens.css'
+export const TOKEN_FILE = 'src/frontend/renderer/src/styles/tokens.css'
 
 /** @param {string} match */
 export const colorLiteralMessage = (match) =>

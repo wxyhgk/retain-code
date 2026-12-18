@@ -1,0 +1,3454 @@
+// A connection to Claude Code through the Claude Agent SDK, which runs in the agent host. Each open
+// session is one SDK query with streaming input, and so one Claude Code process, spawned through
+// the host so that it is recorded and stopped as the agent's own.
+
+import type { ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { open, readdir, readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { AgentAccount, ContextBreakdown, PlanLimit } from '@shared/agent-host'
+import { canonicalClaudeModel } from '@shared/agents'
+import { carriedEffort, carriedLevel } from '@shared/effort'
+import { mcpCallOf } from '@shared/mcp-call'
+import type { Platform } from '@shared/platform'
+import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
+import {
+  AgentRequestError,
+  optionAnswer,
+  RewindPointMissingError,
+  SideQuestionUnsupported,
+  type AgentConnection,
+  type AgentInit,
+  type AuthMethodInfo,
+  type CollectedTurn,
+  type FolderHooks,
+  type ForkPoint,
+  type ListedSession,
+  type McpServer,
+  type ModelTokens,
+  type OpenedSession,
+  type PermissionAnswer,
+  type PromptBlock,
+  type PromptResult,
+  type RewindPoint,
+  type RewoundSession,
+  type SessionOptions,
+  type SessionSetup,
+  type SessionTarget,
+  type SideAnswer,
+  type SideAnswerEvents,
+  type SideQuestion,
+  type SideQuestionOverrides,
+} from '../connection'
+import type { HostedContext } from '../driver'
+import { formFields, isWebUrl } from '../elicitation'
+import { getEnv, type Env } from '../../../common/node/find-command'
+import { t } from '../i18n'
+import { frontmatter } from '../marketplace/frontmatter'
+import {
+  addTokenTotals,
+  firstUserMessage,
+  mergeConfig,
+  repeatsFirstMessage,
+  toolEntryId,
+  type MapperContext,
+  type MapperEffect,
+  type MapperOutput,
+} from '../session-updates'
+import { SERVICE_NAME } from '../service-name'
+import { GATEWAY_TOOL } from '../tool-gateway'
+import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
+import { versionAtLeast } from '../../../common/node/versions'
+import {
+  compactWindows,
+  contextWindow,
+  NO_COMPACT_WINDOWS,
+  type CompactWindows,
+} from './compact-window'
+import {
+  allowsBypassPermissions,
+  availableModes,
+  buildConfig,
+  buildModelLevels,
+  buildModelSpeeds,
+  DEFAULT_EFFORT,
+  DEFAULT_MODEL,
+  defaultModeFromSettings,
+  effortLevelsForModel,
+  OPTION_IDS,
+  resolveListedModel,
+  settingsModel,
+  type InheritedEffort,
+  type SessionChoices,
+} from './config'
+import {
+  ClaudeMapper,
+  DEFAULT_CONTEXT_WINDOW,
+  mapCommands,
+  MODE_OPTION_ID,
+  SYNTHETIC_MODEL,
+  type Delivery,
+} from './mapper'
+import {
+  ANSWER_IN_REPLY,
+  answeredMode,
+  BUILD_MODES,
+  OTHER_ANSWER,
+  pendingQuestions,
+  permissionOptions,
+  permissionResult,
+  planResult,
+  QUESTION_UNREADABLE,
+  questionAnswers,
+  questionOptions,
+  QUESTIONS_SKIPPED,
+} from './permissions'
+import { findClaudeTranscript } from '../prompt-cache'
+import { readSettings } from '../settings-file'
+import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
+import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
+import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
+import { declaredServers } from './project-mcp'
+import {
+  configuredClaudeAccount,
+  hasClaudeAuthToken,
+  hasCustomClaudeBaseUrl,
+  mapAccount,
+  mapAuthStatus,
+  mapContextUsage,
+  mapUsageLimits,
+  mergeClaudeSettings,
+} from './reports'
+import {
+  chainForkedUuids,
+  forkCut as transcriptForkCut,
+  forkedFromSessions,
+  forkedUuids,
+  hasDirectRef,
+  rewindCut,
+  RewindPointMissing,
+  transcriptRecords,
+  type TranscriptRecord,
+} from './rewind'
+import { TerminalCommands } from './terminal-commands'
+import { askedQuestions } from './tools'
+import type {
+  AccountInfo,
+  AssistantMessage,
+  ClaudeSdk,
+  ContentBlock,
+  ElicitationCompleteMessage,
+  ElicitationRequest,
+  ElicitationResult,
+  FlagSettings,
+  McpServerConfig,
+  ModelInfo,
+  ModelUsage,
+  PermissionMode,
+  PermissionResult,
+  PostModelSwitchHookInput,
+  PromptSuggestionMessage,
+  Query,
+  QueryOptions,
+  ResolvedSettings,
+  ResultMessage,
+  SdkMessage,
+  SettingSource,
+  SlashCommandInfo,
+  StoredMessage,
+  StreamEvent,
+  SystemMessage,
+  ToolPermissionContext,
+  UserInput,
+  UserMessage,
+} from './sdk'
+
+/** Claude Code's tools that move a session into another worktree mid-session. */
+export const WORKTREE_TOOLS = ['EnterWorktree', 'ExitWorktree'] as const
+
+export type LoadSdk = (entry: string) => Promise<ClaudeSdk>
+
+const CONFIG_DIR = 'CLAUDE_CONFIG_DIR'
+const CLI_VARIABLE = 'CLAUDE_CODE_EXECUTABLE'
+const LIST_PAGE = 1000
+const PENDING_SESSIONS = 32
+const PENDING_DELIVERIES = 2000
+const PENDING_TTL_MS = 60_000
+const CLOSED_SESSIONS = 256
+/** Accepted pages that have not reported done; the oldest is forgotten past this. */
+const OPEN_PAGES = 64
+const TITLE_CONTEXT = 1000
+const TITLE_MINIMUM = 10
+/** How long a stop waits for Claude Code to exit before it goes on. */
+const EXIT_WAIT_MS = 5_000
+/** 后台任务在回合间隙自然结束后，等待 Claude Code 推送唤醒回合的交接保护窗口时长（毫秒）。 */
+const WAKEUP_HANDOFF_MS = 1_500
+/** The most of a task's output the board reads, which is the tail Claude Code itself answers. */
+const TASK_OUTPUT_LIMIT = 8 * 1024
+const AUTH_STATUS_MS = 10_000
+/** How long a context read waits for a query it just opened to connect its MCP servers. */
+const MCP_CONNECT_MS = 10_000
+const MCP_POLL_MS = 100
+/** JSON-RPC's code for a session the agent does not have, which the host reads. */
+const RESOURCE_NOT_FOUND = -32002
+const INVALID_PARAMS = -32602
+const USER_SOURCES: SettingSource[] = ['user', 'project', 'local']
+/** Minimal system prompt for hidden lightweight utility sessions (`titles`, summaries, drafts). */
+const TITLES_SYSTEM_PROMPT =
+  'You are a concise assistant. Follow the prompt strictly and answer directly without tools.'
+
+/** The settings by which Claude Code signs in: an endpoint and key, or a helper that gives one. */
+const SIGN_IN_SETTINGS = ['env', 'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport'] as const
+/** The user settings that define which models Claude Code offers and how it calls them. */
+const MODEL_CATALOG_SETTINGS = [
+  'modelPicker',
+  'modelSettings',
+  'availableModels',
+  'modelOverrides',
+  'model',
+] as const
+/** User settings forwarded to isolated hidden sessions (`titles`, `limits`, `sample`). */
+const HIDDEN_USER_SETTINGS = [...SIGN_IN_SETTINGS, ...MODEL_CATALOG_SETTINGS] as const
+
+function hiddenUserSettings(settings: Record<string, unknown>): Record<string, unknown> {
+  const picked: Record<string, unknown> = {}
+  for (const key of HIDDEN_USER_SETTINGS) {
+    if (settings[key] !== undefined) picked[key] = settings[key]
+  }
+  return picked
+}
+
+/** How Claude Code says a request failed for want of a sign-in. */
+const SIGN_IN_TEXT =
+  /please run \/login|not logged in|invalid api key|oauth token (has expired|revoked)|authentication_failed/i
+
+class Input implements AsyncIterable<UserInput> {
+  private readonly items: UserInput[] = []
+  private waiting: ((result: IteratorResult<UserInput>) => void) | null = null
+  private done = false
+
+  push(item: UserInput): void {
+    if (this.done) return
+    if (this.waiting) {
+      const resolve = this.waiting
+      this.waiting = null
+      resolve({ value: item, done: false })
+    } else {
+      this.items.push(item)
+    }
+  }
+
+  close(): void {
+    this.done = true
+    const resolve = this.waiting
+    this.waiting = null
+    resolve?.({ value: undefined, done: true })
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<UserInput> {
+    return {
+      next: () => {
+        const item = this.items.shift()
+        if (item) return Promise.resolve({ value: item, done: false })
+        if (this.done) return Promise.resolve({ value: undefined, done: true })
+        return new Promise((resolve) => (this.waiting = resolve))
+      },
+      return: () => {
+        this.close()
+        return Promise.resolve({ value: undefined, done: true })
+      },
+    }
+  }
+}
+
+interface Turn {
+  resolve(result: PromptResult): void
+  reject(error: unknown): void
+  /** Claude Code said it runs the turn: an `idle` before that is from before it. */
+  running: boolean
+  cancelled: boolean
+  tokens: TokenTotals | null
+  models: Map<string, TokenTotals>
+  stopReason: PromptResult['stopReason']
+  error: AgentRequestError | null
+  /** The text of a message Claude Code wrote itself, such as an error. */
+  notice: string | null
+  /** The kind of error such a message names, such as `authentication_failed`. */
+  failure: string | null
+  /** The agent messages' text, for `collect`. */
+  texts: string[] | null
+  /** The agent's text as it streams, for `answer`. */
+  onText: ((text: string) => void) | null
+  /** Claude Code started it between Kettu's turns, so its end goes to the host as an effect. */
+  byAgent: boolean
+}
+
+interface Session {
+  id: string
+  cwd: string
+  options: SessionOptions
+  query: Query | null
+  input: Input | null
+  mapper: ClaudeMapper
+  models: ModelInfo[]
+  modes: PermissionMode[]
+  choices: SessionChoices
+  /** The mode it opened in, Claude Code's own default for new sessions. */
+  openMode: PermissionMode
+  /** The last mode other than plan its choices took, which a plan's approval starts with. */
+  buildMode: PermissionMode | null
+  config: ConfigOption[]
+  turn: Turn | null
+  /** Its query took up a history, whose spend the first result's running totals hold. */
+  resumed: boolean
+  /** The latest running totals by model; undefined until the query's first result. */
+  totals: Record<string, ModelUsage> | undefined
+  /** The auto-compact windows its settings and environment set. */
+  compact: CompactWindows
+  /** Whether Claude Code sends its state changes, which end a turn. */
+  states: boolean
+  /** Claude Code has not gone idle since it last ran, as while background agents hold it. */
+  busy: boolean
+  /** The jobs its Stop hook last said will wake it later, such as cron and /loop wakeups. */
+  jobs: number
+  /** The latest main-thread model. */
+  model: string | null
+  /** The main thread's message uuids, by API message id, for a fork point. */
+  uuids: Map<string, string>
+  commands: SlashCommandInfo[]
+  terminal: Set<string>
+  skills: Set<string>
+  /** Reopen before the next prompt: the last one failed to sign in, or the query ended. */
+  stale: boolean
+  /** The hooks the folder declares itself, which the query runs only when `hooksHeld` is false. */
+  hooks: FolderHooks | null
+  /** The query was started with every hook off, the folder's not being allowed. */
+  hooksHeld: boolean
+  /** What the title is generated from, until one is settled on. */
+  titleText: string | null
+  /** Bumps each time `titleText` grows, so a failed ask is not repeated for the same text. */
+  titleRev: number
+  /** The revision a generation already answered with nothing. */
+  titleForRev: number | null
+  /** A title request already running. */
+  titling: Promise<void> | null
+  /** The value ultracode inherits from Claude Code's settings; null until resolved. */
+  ultracodeDefault: boolean | null
+  /** What a session at its default effort runs at, besides the model's own default. */
+  inheritedEffort: InheritedEffort
+  /** Tunable effort levels from a third-party provider model when launched via providerLaunch. */
+  customEffortLevels?: readonly string[]
+  /** Set for a session opened only to read from. */
+  quiet: boolean
+  /** Its Claude Code process, while it runs. */
+  process: ChildProcess | null
+  /** That process's Claude Code version, when it says. */
+  version: string | undefined
+  /** 回合间隙后台任务自然结束后等待自动唤醒的交接保护定时器。 */
+  wakeupHandoff: ReturnType<typeof setTimeout> | null
+  /** 交接保护窗口内暂缓投递的 `backgroundRunning: false` 状态。 */
+  deferredIdleBackground: { listed: boolean } | null
+  /** 由用户或宿主显式调用 `stopTask` 停止的任务 ID，结束时无需等待唤醒交接窗口。 */
+  stoppedTasks: Set<string>
+  /** Kettu built-in tools auto-allowed for this session (also honored behind `call_kettu_tool`). */
+  kettuAutoAllow: ReadonlySet<string>
+  /** Whether this process was opened with native `promptSuggestions: true`. */
+  suggestionsEnabled: boolean
+  /** Last pause state sent via `set_prompt_suggestions_paused` (a new CLI process starts unpaused). */
+  suggestionsPaused: boolean
+}
+
+interface Pending {
+  at: number
+  items: Delivery[]
+}
+
+function setupOf(session: Session): SessionSetup {
+  const modelLevels =
+    session.models.length > 0
+      ? buildModelLevels(session.models, session.inheritedEffort)
+      : undefined
+  const modelSpeeds = session.models.length > 0 ? buildModelSpeeds(session.models) : undefined
+  return {
+    config: session.config,
+    ...(session.version !== undefined ? { harnessVersion: session.version } : {}),
+    ...(modelLevels ? { modelLevels } : {}),
+    ...(modelSpeeds ? { modelSpeeds } : {}),
+  }
+}
+
+function newTurn(
+  resolve: (result: PromptResult) => void,
+  reject: (error: unknown) => void,
+  texts: string[] | null,
+): Turn {
+  return {
+    resolve,
+    reject,
+    running: false,
+    cancelled: false,
+    tokens: null,
+    models: new Map(),
+    stopReason: 'end_turn',
+    error: null,
+    notice: null,
+    failure: null,
+    texts,
+    onText: null,
+    byAgent: false,
+  }
+}
+
+function tokenTotals(usage: {
+  input_tokens?: number | null
+  output_tokens?: number | null
+  cache_read_input_tokens?: number | null
+  cache_creation_input_tokens?: number | null
+}): TokenTotals {
+  const input = usage.input_tokens ?? 0
+  const output = usage.output_tokens ?? 0
+  const cacheRead = usage.cache_read_input_tokens ?? 0
+  const cacheWrite = usage.cache_creation_input_tokens ?? 0
+  return {
+    total: input + output + cacheRead + cacheWrite,
+    input,
+    output,
+    thought: null,
+    cacheRead,
+    cacheWrite,
+  }
+}
+
+function modelTotals(usage: ModelUsage): TokenTotals {
+  return tokenTotals({
+    input_tokens: usage.inputTokens,
+    output_tokens: usage.outputTokens,
+    cache_read_input_tokens: usage.cacheReadInputTokens,
+    cache_creation_input_tokens: usage.cacheCreationInputTokens,
+  })
+}
+
+/** What each model spent between two readings of the running totals. */
+function spentSince(
+  now: Record<string, ModelUsage>,
+  before: Record<string, ModelUsage>,
+): Map<string, TokenTotals> {
+  const spent = new Map<string, TokenTotals>()
+  for (const [model, usage] of Object.entries(now)) {
+    const was = before[model]
+    const delta = modelTotals(usage)
+    if (was) {
+      const old = modelTotals(was)
+      delta.input -= old.input
+      delta.output -= old.output
+      delta.cacheRead = (delta.cacheRead ?? 0) - (old.cacheRead ?? 0)
+      delta.cacheWrite = (delta.cacheWrite ?? 0) - (old.cacheWrite ?? 0)
+      delta.total -= old.total
+    }
+    if (delta.total > 0) spent.set(model, delta)
+  }
+  return spent
+}
+
+/** Servers as the SDK's `mcpServers` record, by name. */
+function claudeServers(servers: readonly McpServer[]): Record<string, McpServerConfig> {
+  return Object.fromEntries(
+    servers.map((server): [string, McpServerConfig] => [
+      server.name,
+      server.type === 'stdio'
+        ? {
+            type: 'stdio',
+            command: server.command,
+            args: [...server.args],
+            env: Object.fromEntries(server.env.map((v) => [v.name, v.value])),
+          }
+        : {
+            type: server.type,
+            url: server.url,
+            headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+          },
+    ]),
+  )
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** A resume of a session Claude Code has no history for. */
+function missingSession(error: unknown): boolean {
+  const text = errorText(error)
+  return (
+    text.includes('No conversation found with session ID') ||
+    text === 'Query closed before response received'
+  )
+}
+
+const SKILL_FILE = 'SKILL.md'
+const SKILL_FRONTMATTER_BYTES = 16 * 1024
+
+async function readSkillHead(file: string): Promise<string | null> {
+  let handle
+  try {
+    handle = await open(file, 'r')
+    if (!(await handle.stat()).isFile()) return null
+    const buffer = Buffer.alloc(SKILL_FRONTMATTER_BYTES)
+    const { bytesRead } = await handle.read(buffer, 0, SKILL_FRONTMATTER_BYTES, 0)
+    return buffer.subarray(0, bytesRead).toString('utf8')
+  } catch {
+    return null
+  } finally {
+    await handle?.close()
+  }
+}
+
+async function readSkillNamesFromDir(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  const names: string[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    if (entry.name.startsWith('.')) continue
+    const text = await readSkillHead(path.join(dir, entry.name, SKILL_FILE))
+    if (text === null) continue
+    const fields = frontmatter(text)
+    const name = (fields.name ?? entry.name).trim() || entry.name
+    names.push(name)
+  }
+  return names
+}
+
+/**
+ * Discovers Claude Code skill names on disk (project, user config, shared `.agents/skills`, and
+ * local plugins such as Kettu's skill plugin) so slash commands can be tagged with `kind: 'skill'`
+ * immediately on session open, before the first turn's `system.init` message arrives.
+ */
+export async function scanClaudeSkillsOnDisk(
+  cwd: string,
+  home: string,
+  configDir: string,
+  localPlugins: readonly string[] = [],
+): Promise<Set<string>> {
+  const dirs = [
+    path.join(cwd, '.claude', 'skills'),
+    path.join(configDir, 'skills'),
+    path.join(cwd, '.agents', 'skills'),
+    path.join(home, '.agents', 'skills'),
+  ]
+  const found = new Set<string>()
+  const lists = await Promise.all(dirs.map(readSkillNamesFromDir))
+  for (const list of lists) {
+    for (const name of list) found.add(name)
+  }
+  await Promise.all(
+    localPlugins.map(async (pluginDir) => {
+      let pluginName: string | null = null
+      try {
+        const raw = await readFile(path.join(pluginDir, '.claude-plugin', 'plugin.json'), 'utf8')
+        const manifest = JSON.parse(raw) as { name?: unknown }
+        if (typeof manifest.name === 'string' && manifest.name.trim()) {
+          pluginName = manifest.name.trim()
+        }
+      } catch {
+        // A plugin without a readable manifest still contributes its bare skill names.
+      }
+      const names = await readSkillNamesFromDir(path.join(pluginDir, 'skills'))
+      for (const name of names) {
+        found.add(name)
+        if (pluginName) found.add(`${pluginName}:${name}`)
+      }
+    }),
+  )
+  return found
+}
+
+/** Kettu's prompt as the content of Claude Code's user message. */
+export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
+  const content: ContentBlock[] = []
+  for (const block of blocks) {
+    switch (block.type) {
+      case 'text':
+        content.push({ type: 'text', text: block.text })
+        break
+      case 'image':
+        content.push({
+          type: 'image',
+          source: { type: 'base64', media_type: block.mimeType, data: block.data },
+        })
+        break
+      case 'resource_link':
+        content.push({ type: 'text', text: `[@${block.name}](${block.uri})` })
+        break
+      case 'audio':
+        if (block.uri) {
+          const name =
+            decodeURIComponent(block.uri.slice(block.uri.lastIndexOf('/') + 1)) || block.uri
+          content.push({ type: 'text', text: `[@${name}](${block.uri})` })
+        }
+        break
+      case 'resource': {
+        const { uri } = block.resource
+        const name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1)) || uri
+        content.push({ type: 'text', text: `[@${name}](${uri})` })
+        if ('text' in block.resource) {
+          content.push({
+            type: 'text',
+            text: `\n<context ref="${uri}">\n${block.resource.text}\n</context>`,
+          })
+        }
+        break
+      }
+    }
+  }
+  return content
+}
+
+/** Builds Claude Code's terminal sign-in methods for local or remote/SSH environments. */
+export function claudeAuthMethods(
+  env: Env,
+  command?: string | null,
+  platform: Platform = process.platform === 'win32'
+    ? 'win32'
+    : process.platform === 'linux'
+      ? 'linux'
+      : 'darwin',
+): AuthMethodInfo[] {
+  const remote = Boolean(
+    getEnv(env, 'NO_BROWSER', platform) ||
+    getEnv(env, 'SSH_CONNECTION', platform) ||
+    getEnv(env, 'SSH_CLIENT', platform) ||
+    getEnv(env, 'SSH_TTY', platform),
+  )
+  const cli = command?.trim() || 'claude'
+  const terminal = (
+    id: string,
+    name: string,
+    description: string,
+    args: string[],
+  ): AuthMethodInfo => ({
+    id,
+    name,
+    description,
+    type: 'terminal',
+    command: cli,
+    args,
+    env: {},
+  })
+  return remote
+    ? [terminal('claude-login', t('claude.auth.login'), t('claude.auth.loginDescription'), [])]
+    : [
+        terminal(
+          'claude-ai-login',
+          t('claude.auth.subscription'),
+          t('claude.auth.subscriptionDescription'),
+          ['auth', 'login', '--claudeai'],
+        ),
+        terminal('console-login', t('claude.auth.console'), t('claude.auth.consoleDescription'), [
+          'auth',
+          'login',
+          '--console',
+        ]),
+      ]
+}
+
+/** The SDK's own copy of Claude Code, from its optional platform package. */
+export function bundledCli(entry: string, platform = process.platform): string | null {
+  const scope = '@anthropic-ai/claude-agent-sdk'
+  const { arch } = process
+  const musl =
+    platform === 'linux' &&
+    !(process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)
+      ?.header?.glibcVersionRuntime
+  const names =
+    platform === 'linux'
+      ? musl
+        ? [`${scope}-linux-${arch}-musl`, `${scope}-linux-${arch}`]
+        : [`${scope}-linux-${arch}`, `${scope}-linux-${arch}-musl`]
+      : [`${scope}-${platform}-${arch}`]
+  const binary = platform === 'win32' ? 'claude.exe' : 'claude'
+  const require = createRequire(entry)
+  for (const name of names) {
+    try {
+      const file = path.join(path.dirname(require.resolve(`${name}/package.json`)), binary)
+      if (existsSync(file)) return file
+    } catch {
+      // Not installed for this platform.
+    }
+  }
+  return null
+}
+
+/** 判断顶层用户消息是否为 Claude Code 后台任务 / Monitor 回流触发的 `<task-notification>` 唤醒帧。 */
+function isTaskNotificationUser(message: UserMessage): boolean {
+  if (message.parent_tool_use_id || message.agent_id) return false
+  const origin = (message as { origin?: { kind?: unknown } }).origin
+  if (origin?.kind === 'task-notification') return true
+  const { content } = message.message
+  if (typeof content === 'string') return /^\s*<task-notification>/.test(content)
+  if (Array.isArray(content)) {
+    return content.some(
+      (block) =>
+        block.type === 'text' &&
+        typeof (block as { text?: unknown }).text === 'string' &&
+        /^\s*<task-notification>/.test((block as { text: string }).text),
+    )
+  }
+  return false
+}
+
+/** First Claude Code CLI version that supports `set_prompt_suggestions_paused`. */
+export const CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION = '2.1.280'
+
+export interface ClaudeConnectionOptions {
+  /** 覆盖后台任务结束后的唤醒交接保护窗口时长（毫秒），供测试注入。 */
+  wakeupHandoffMs?: number
+}
+
+export class ClaudeConnection implements AgentConnection {
+  readonly closed: Promise<void>
+  private resolveClosed!: () => void
+  private done = false
+  private sdk: ClaudeSdk | null = null
+  private cli: string | null = null
+  /** Detected or observed Claude Code CLI version used for capability gating. */
+  private cliVersion: string | null = null
+  private readonly sessions = new Map<string, Session>()
+  private readonly targets = new Map<string, SessionTarget>()
+  private readonly pending = new Map<string, Pending>()
+  private readonly unregistered = new Set<string>()
+  /** The session each subagent's task runs under. */
+  private readonly children = new Map<string, string>()
+  /** How many permissions each subagent has open. */
+  private readonly asking = new Map<string, number>()
+  /** The entry of each accepted `url` request, by elicitation id, until its server reports done. */
+  private readonly openPages = new Map<string, { targetId: string; entryId: string }>()
+  private envQueue: Promise<unknown> = Promise.resolve()
+  private account: string | null = null
+  private readonly terminalCommands: TerminalCommands
+  private readonly wakeupHandoffMs: number
+
+  constructor(
+    private readonly context: HostedContext,
+    private readonly load: LoadSdk,
+    options?: ClaudeConnectionOptions,
+  ) {
+    this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
+    this.cliVersion = context.cliVersion ?? null
+    this.terminalCommands = new TerminalCommands(context.kettuDir, (level, message) =>
+      context.hooks.log(level, message),
+    )
+    this.wakeupHandoffMs = options?.wakeupHandoffMs ?? WAKEUP_HANDOFF_MS
+  }
+
+  get isClosed(): boolean {
+    return this.done
+  }
+
+  get ownInstructions(): boolean {
+    return true
+  }
+
+  get reportsBack(): boolean {
+    return true
+  }
+
+  get hiddenSessions(): boolean {
+    return true
+  }
+
+  get unpromptedSessions(): boolean {
+    return this.hiddenSessions
+  }
+
+  offersFullAccess(): boolean {
+    return allowsBypassPermissions(this.env)
+  }
+
+  close(): void {
+    if (this.done) return
+    this.done = true
+    for (const session of this.sessions.values()) {
+      const turn = session.turn
+      session.turn = null
+      turn?.reject(this.closedError())
+      void this.stop(session)
+    }
+    this.sessions.clear()
+    void this.terminalCommands.flush()
+    this.resolveClosed()
+  }
+
+  private closedError(): AgentRequestError {
+    return new AgentRequestError('closed', 'The connection to Claude Code is closed')
+  }
+
+  /** The agent's environment with its own variables, as Claude Code gets it. */
+  private get env(): Env {
+    return { ...this.context.env, ...this.context.spec.env }
+  }
+
+  /** Where Claude Code keeps its Plan mode plans: `plans` in its configuration folder. */
+  private plansFolder(): string {
+    return path.join(this.configFolder(), 'plans')
+  }
+
+  private configFolder(): string {
+    const env = this.env
+    const home = env.HOME || env.USERPROFILE || os.homedir()
+    return env[CONFIG_DIR] || path.join(home, '.claude')
+  }
+
+  /** A session's transcript as records, read whole; a cut needs the turns a compaction folded. */
+  private async transcript(sessionId: string, cwd: string, missingPoint = false) {
+    const root = path.join(this.configFolder(), 'projects')
+    const file = await findClaudeTranscript(root, cwd, sessionId)
+    if (!file) {
+      if (missingPoint) throw new RewindPointMissingError(t('rewind.noPoint'))
+      throw new AgentRequestError('agent_error', t('agentRun.noSession', { id: sessionId }))
+    }
+    return transcriptRecords(await readFile(file, 'utf8'))
+  }
+
+  async initialize(_appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
+    const entry = this.context.spec.command
+    const loading = this.load(entry)
+    const sdk = await (signal
+      ? Promise.race([
+          loading,
+          new Promise<never>((_, reject) => {
+            if (signal.aborted) reject(signal.reason)
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          }),
+        ])
+      : loading)
+    this.sdk = sdk
+    const platform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+    this.cli =
+      this.context.spec.cli?.trim() ||
+      getEnv(this.env, CLI_VARIABLE, platform)?.trim() ||
+      bundledCli(entry, platform)
+    await this.terminalCommands.load()
+    let version: string | null = null
+    try {
+      const manifest = JSON.parse(
+        await readFile(path.join(path.dirname(entry), 'package.json'), 'utf8'),
+      ) as { version?: unknown }
+      version = typeof manifest.version === 'string' ? manifest.version : null
+    } catch {
+      // The version is only shown.
+    }
+    const env = this.env
+    return {
+      name: 'Claude Agent SDK',
+      version,
+      capabilities: {
+        loadSession: true,
+        listSessions: true,
+        resumeSession: true,
+        closeSession: true,
+        deleteSession: true,
+        forkSession: true,
+        forkAtMessage: true,
+        ownTitles: 'sent',
+        logout: true,
+        steering: true,
+        rewind: true,
+        additionalDirectories: true,
+        mcpHttp: true,
+        mcpSse: true,
+        mcpStdio: true,
+        prompt: { image: true, audio: false, embeddedContext: true },
+      },
+      // A browser on another machine cannot finish the sign-in, so there Claude Code's own runs.
+      authMethods: claudeAuthMethods(env, this.cli, platform),
+      raw: { sdk: version, cli: this.cli },
+    }
+  }
+
+  authenticate(methodId: string): Promise<void> {
+    return Promise.reject(
+      new AgentRequestError('agent_error', `${methodId} signs in in a terminal`, INVALID_PARAMS),
+    )
+  }
+
+  async logout(): Promise<void> {
+    const cli = await this.runnableCli()
+    const child = this.context.spawn({ command: cli, args: ['auth', 'logout'], env: this.env })
+    let stderr = ''
+    child.stderr?.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
+    child.stdout?.resume()
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('exit', (exitCode) => resolve(exitCode))
+    })
+    if (code !== 0) {
+      throw new AgentRequestError(
+        'agent_error',
+        stderr.trim() ||
+          t('agent.program.exitedBare', { name: 'claude auth logout', code: String(code) }),
+      )
+    }
+    this.account = null
+  }
+
+  private requireSdk(): ClaudeSdk {
+    if (this.done) throw this.closedError()
+    if (!this.sdk) throw new AgentRequestError('agent_error', t('claude.notStarted'))
+    return this.sdk
+  }
+
+  private requireCli(): string {
+    if (!this.cli) {
+      throw new AgentRequestError('agent_error', t('claude.noProgram'))
+    }
+    return this.cli
+  }
+
+  /**
+   * The CLI a new process starts from. The one found at `initialize` can go while the agent runs,
+   * as when an npm install of Claude Code is replaced, so the host is asked each time.
+   */
+  private async runnableCli(): Promise<string> {
+    const started = this.requireCli()
+    const cli = this.context.currentCli ? await this.context.currentCli(started) : started
+    this.cli = cli
+    return cli
+  }
+
+  /**
+   * Runs one of the SDK's own functions, which find the configuration folder in this process's
+   * environment, with the agent's folder there; one at a time, since the environment is shared.
+   */
+  private withConfigDir<T>(work: () => Promise<T>): Promise<T> {
+    const folder = this.env[CONFIG_DIR]
+    const run = async (): Promise<T> => {
+      const before = process.env[CONFIG_DIR]
+      if (folder) process.env[CONFIG_DIR] = folder
+      else delete process.env[CONFIG_DIR]
+      try {
+        return await work()
+      } finally {
+        if (before === undefined) delete process.env[CONFIG_DIR]
+        else process.env[CONFIG_DIR] = before
+      }
+    }
+    const next = this.envQueue.then(run, run)
+    this.envQueue = next.catch(() => {})
+    return next
+  }
+
+  // Sessions.
+
+  async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
+    const sessionId = randomUUID()
+    const session = await this.open(sessionId, cwd, options, { resume: false })
+    return { sessionId, ...setupOf(session) }
+  }
+
+  async loadSession(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions = {},
+  ): Promise<SessionSetup> {
+    const sdk = this.requireSdk()
+    const history = await this.withConfigDir(() => sdk.getSessionMessages(sessionId, { dir: cwd }))
+    if (history.length === 0) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.noSession', { id: sessionId }),
+        RESOURCE_NOT_FOUND,
+      )
+    }
+    const session = await this.open(sessionId, cwd, options, { resume: true })
+    this.rememberUuids(session, history)
+    for (const delivery of session.mapper.replay(history)) this.deliver(delivery, true)
+    // Each subagent's history is its own, replayed into its session after its parent's.
+    for (const child of session.mapper.replayed) {
+      this.children.set(child.taskId, sessionId)
+      let messages: StoredMessage[] = []
+      try {
+        messages = await this.withConfigDir(() =>
+          sdk.getSubagentMessages(sessionId, child.taskId, { dir: cwd }),
+        )
+      } catch (error) {
+        this.context.hooks.log(
+          'warn',
+          `Could not read subagent ${child.taskId}: ${errorText(error)}`,
+        )
+      }
+      const mapper = new ClaudeMapper(child.taskId, cwd, undefined, this.plansFolder())
+      const prompter = { parentId: sessionId, messageId: child.toolUseId }
+      for (const delivery of mapper.replay(messages, prompter)) this.deliver(delivery, true)
+    }
+    return setupOf(session)
+  }
+
+  async resumeSession(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions = {},
+  ): Promise<SessionSetup> {
+    const open = this.sessions.get(sessionId)
+    if (open?.query && !open.stale) return setupOf(open)
+    const session = await this.open(sessionId, cwd, options, { resume: true })
+    return setupOf(session)
+  }
+
+  async forkSession(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions = {},
+    point?: ForkPoint,
+  ): Promise<OpenedSession> {
+    const sdk = this.requireSdk()
+    const upTo = point ? await this.forkUuid(sessionId, cwd, point) : undefined
+    if (point && !upTo) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.noForkPoint', { message: point.messageId, id: sessionId }),
+        INVALID_PARAMS,
+      )
+    }
+    if (options.hidden) {
+      // A hidden fork writes no history: it reads the session's, up to the point, and keeps none.
+      const forkId = randomUUID()
+      const session = await this.open(forkId, cwd, options, {
+        resume: true,
+        from: sessionId,
+        ...(upTo ? { at: upTo } : {}),
+      })
+      return { sessionId: forkId, config: session.config }
+    }
+    const forked = await this.withConfigDir(() =>
+      sdk.forkSession(sessionId, { dir: cwd, ...(upTo ? { upToMessageId: upTo } : {}) }),
+    )
+    const session = await this.open(forked.sessionId, cwd, options, { resume: true })
+    const refs = await this.transcript(forked.sessionId, cwd)
+      .then(async (records) => {
+        const source = await this.transcript(sessionId, cwd).catch(() => undefined)
+        const mapped = forkedUuids(records, source)
+        return Object.keys(mapped).length > 0 ? mapped : undefined
+      })
+      .catch(() => undefined)
+    return { sessionId: forked.sessionId, ...(refs ? { refs } : {}), ...setupOf(session) }
+  }
+
+  /**
+   * The uuid of the message a fork ends at: the API message id Kettu has, as this connection saw
+   * it, in the full on-disk transcript (which preserves turns before automatic compactions), or
+   * else in the SDK's history; falls back to text and occurrence for adapter-era threads.
+   */
+  private async forkUuid(sessionId: string, cwd: string, point: ForkPoint): Promise<string | null> {
+    const live = this.sessions.get(sessionId)?.uuids.get(point.messageId)
+    if (live) return live
+    const records = await this.transcript(sessionId, cwd).catch(() => null)
+    if (records && records.length > 0) {
+      const hasMessageId = records.some(
+        (record) =>
+          record.type === 'assistant' &&
+          (record.message as { id?: unknown } | undefined)?.id === point.messageId,
+      )
+      const resolvedRefs =
+        !hasMessageId && forkedFromSessions(records).length > 0
+          ? await this.resolveAncestorRefs(sessionId, cwd, records, point.messageId)
+          : undefined
+      const found = transcriptForkCut(records, point, resolvedRefs)
+      if (found) return found
+    }
+    const sdk = this.requireSdk()
+    const history = await this.withConfigDir(() => sdk.getSessionMessages(sessionId, { dir: cwd }))
+    const groups = new Map<string, { uuid: string; text: string; uuids: Set<string> }>()
+    for (const message of history) {
+      if (message.type !== 'assistant' || message.parent_tool_use_id) continue
+      const inner = message.message as AssistantMessage['message'] | undefined
+      const id = inner?.id ?? message.uuid
+      const group = groups.get(id) ?? {
+        uuid: message.uuid,
+        text: '',
+        uuids: new Set<string>(),
+      }
+      group.uuid = message.uuid
+      group.uuids.add(message.uuid)
+      const content = inner?.content
+      if (typeof content === 'string') {
+        group.text += content
+      } else if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block.type === 'text') group.text += (block as { text: string }).text
+        }
+      }
+      groups.set(id, group)
+    }
+    const exact = groups.get(point.messageId)
+    if (exact) return exact.uuid
+    for (const group of groups.values()) {
+      if (group.uuids.has(point.messageId)) return group.uuid
+    }
+    const targetText = point.text.replace(/\r\n/g, '\n')
+    const same = [...groups.values()].filter(
+      (group) => group.text.replace(/\r\n/g, '\n') === targetText,
+    )
+    return same[point.occurrence - 1]?.uuid ?? null
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (!session) return
+    this.sessions.delete(sessionId)
+    await this.stop(session)
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (session) {
+      this.sessions.delete(sessionId)
+      // Claude Code writes the session's title and costs as it exits, which would list it again.
+      await this.stop(session)
+    }
+    const sdk = this.requireSdk()
+    await this.withConfigDir(() =>
+      sdk.deleteSession(sessionId, session ? { dir: session.cwd } : {}),
+    )
+  }
+
+  async listSessions(
+    cwd: string | null,
+    cursor: string | null,
+  ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
+    if (cwd === null) return { sessions: [], nextCursor: null }
+    const sdk = this.requireSdk()
+    const offset = Math.max(0, Number(cursor ?? 0) || 0)
+    const infos = await this.withConfigDir(() =>
+      sdk.listSessions({ dir: cwd, limit: LIST_PAGE, offset }),
+    )
+    return {
+      sessions: infos.map((info) => ({
+        sessionId: info.sessionId,
+        title: info.customTitle ?? info.summary ?? null,
+        updatedAt: Number.isFinite(info.lastModified)
+          ? new Date(info.lastModified).toISOString()
+          : null,
+        cwd: info.cwd ?? cwd,
+      })),
+      nextCursor: infos.length === LIST_PAGE ? String(offset + LIST_PAGE) : null,
+    }
+  }
+
+  /**
+   * 当历史多级 fork 会话仍保留更早祖先会话的 prompt uuid 时，沿 `forkedFrom.sessionId` 向上回溯
+   * 最多 4 层父 transcript 建立映射，避免仅凭单层 `forkedFrom` 漏匹配。
+   */
+  private async resolveAncestorRefs(
+    sessionId: string,
+    cwd: string,
+    records: readonly TranscriptRecord[],
+    targetRef: string,
+  ): Promise<Record<string, string> | undefined> {
+    if (hasDirectRef(records, targetRef)) return undefined
+    const seen = new Set<string>([sessionId])
+    let refs = forkedUuids(records)
+    let frontier = forkedFromSessions(records)
+    for (let depth = 0; depth < 4 && frontier.length > 0; depth++) {
+      const nextFrontier: string[] = []
+      for (const parentId of frontier) {
+        if (seen.has(parentId)) continue
+        seen.add(parentId)
+        const parent = await this.transcript(parentId, cwd).catch(() => null)
+        if (!parent) continue
+        refs = chainForkedUuids(refs, parent)
+        if (targetRef in refs) return refs
+        for (const grandId of forkedFromSessions(parent)) {
+          if (!seen.has(grandId)) nextFrontier.push(grandId)
+        }
+      }
+      frontier = nextFrontier
+    }
+    return Object.keys(refs).length > 0 ? refs : undefined
+  }
+
+  /**
+   * Cuts before the prompt `point` names with a fork that ends at the record before it, which the
+   * fork copies with new uuids; the session itself is left as it is. Before the first prompt there
+   * is nothing to copy, so the cut is an empty session the host starts.
+   */
+  async rewindSession(
+    sessionId: string,
+    cwd: string,
+    point: RewindPoint,
+    title: string | null,
+  ): Promise<RewoundSession> {
+    const sdk = this.requireSdk()
+    let source: ReturnType<typeof transcriptRecords>
+    let upTo: string | null
+    try {
+      source = await this.transcript(sessionId, cwd, true)
+      const resolvedRefs =
+        point.ref !== null
+          ? await this.resolveAncestorRefs(sessionId, cwd, source, point.ref)
+          : undefined
+      upTo = rewindCut(source, point, resolvedRefs)
+    } catch (error) {
+      if (!(error instanceof RewindPointMissing)) throw error
+      throw new RewindPointMissingError(t('rewind.noPoint'))
+    }
+    if (upTo === null) return { sessionId: '' }
+    const forked = await this.withConfigDir(() =>
+      sdk.forkSession(sessionId, {
+        dir: cwd,
+        upToMessageId: upTo,
+        ...(title ? { title } : {}),
+      }),
+    )
+    const refs = forkedUuids(await this.transcript(forked.sessionId, cwd), source)
+    return { sessionId: forked.sessionId, refs }
+  }
+
+  async copySession(sessionId: string, cwd: string): Promise<string> {
+    const sdk = this.requireSdk()
+    const forked = await this.withConfigDir(() => sdk.forkSession(sessionId, { dir: cwd }))
+    return forked.sessionId
+  }
+
+  async removeHidden(sessionId: string): Promise<void> {
+    await this.closeSession(sessionId)
+    this.unregister(sessionId)
+  }
+
+  /**
+   * Resolves the permission mode a new Claude Code session in `cwd` would open with from its
+   * settings files without spawning a query process.
+   */
+  async defaultMode(cwd: string): Promise<PermissionMode> {
+    const settings = await this.settings(cwd, USER_SOURCES)
+    return defaultModeFromSettings(settings.values, allowsBypassPermissions(this.env))
+  }
+
+  // Opening a query.
+
+  /**
+   * Reads the settings a session starts with, the hooks, helpers and env the folder's own declare,
+   * and what stands in for those helpers while they are held; an unreadable file only leaves the
+   * defaults.
+   */
+  private async settings(
+    cwd: string,
+    sources: SettingSource[],
+  ): Promise<{
+    values: Record<string, unknown>
+    known: boolean
+    hooks: FolderHooks | null
+    helpers: Record<string, string>
+    sources: ResolvedSettings['sources'] | null
+  }> {
+    const sdk = this.requireSdk()
+    try {
+      const { values, hooks, helpers, read } = await this.withConfigDir(async () => {
+        const resolved = await sdk.resolveSettings({ cwd, settingSources: sources })
+        // A mode a repository's own settings escalate to holds only once Claude Code trusts it.
+        return {
+          values: sdk.filterEscalatingDefaultMode(resolved),
+          hooks: folderHooks(resolved.sources),
+          helpers: heldHelpers(resolved.sources),
+          read: resolved.sources,
+        }
+      })
+      return { values, known: true, hooks, helpers, sources: read }
+    } catch (error) {
+      this.context.hooks.log('warn', `Could not read Claude Code's settings: ${errorText(error)}`)
+      return { values: {}, known: false, hooks: null, helpers: heldHelpers(null), sources: null }
+    }
+  }
+
+  /** The flag settings in a file only the user can read, since inline they go on the command line. */
+  private async writeFlags(flags: FlagSettings): Promise<string> {
+    const dir = this.context.claudeSettingsDir
+    if (!dir) throw new AgentRequestError('agent_error', "No folder for Claude Code's settings")
+    return await writeFlagSettings(dir, flags)
+  }
+
+  /**
+   * The session's MCP servers in a `--mcp-config` file only the user can read, so they override
+   * Claude Code's own configuration at launch without putting tokens or keys on the command line.
+   */
+  private async writeMcpConfig(mcpServers: Record<string, McpServerConfig>): Promise<string> {
+    const dir = this.context.claudeSettingsDir
+    if (!dir) throw new AgentRequestError('agent_error', "No folder for Claude Code's settings")
+    return await writeMcpConfig(dir, mcpServers)
+  }
+
+  private removeFlags(file: string): void {
+    removeFlagSettings(file).catch((error: unknown) =>
+      this.context.hooks.log(
+        'warn',
+        `Could not remove Claude Code's settings file: ${errorText(error)}`,
+      ),
+    )
+  }
+
+  private async open(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions,
+    how: { resume: boolean; from?: string; at?: string; quiet?: boolean },
+  ): Promise<Session> {
+    const sdk = this.requireSdk()
+    const previous = this.sessions.get(sessionId)
+    if (previous) void this.stop(previous)
+    const hidden = options.hidden
+    const bare = hidden === 'sample' || hidden === 'titles'
+    const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
+    const settings = await this.settings(cwd, sources)
+    const allowBypass = allowsBypassPermissions(this.env)
+    const modes = availableModes(allowBypass)
+    const mode =
+      options.fullAccess === true && allowBypass && !hidden
+        ? 'bypassPermissions'
+        : defaultModeFromSettings(settings.values, allowBypass)
+    const input = new Input()
+    const windowOf = (model: string): number | null =>
+      contextWindow(session.compact, model, ownWindow(session.totals, model))
+    const session: Session = {
+      id: sessionId,
+      cwd,
+      options,
+      query: null,
+      input,
+      mapper: new ClaudeMapper(sessionId, cwd, windowOf, this.plansFolder()),
+      models: [],
+      modes,
+      choices: {
+        mode,
+        model: DEFAULT_MODEL,
+        effort: DEFAULT_EFFORT,
+        fast: false,
+        ultracode: 'default',
+      },
+      openMode: mode,
+      buildMode: null,
+      config: [],
+      turn: null,
+      resumed: how.resume,
+      totals: undefined,
+      compact: settings.known ? compactWindows(settings.values, this.env) : NO_COMPACT_WINDOWS,
+      states: false,
+      busy: false,
+      jobs: 0,
+      model: null,
+      uuids: new Map(),
+      commands: [],
+      terminal: new Set(),
+      skills: new Set(),
+      stale: false,
+      hooks: settings.hooks,
+      hooksHeld: false,
+      titleText: options.titled ? null : '',
+      titleRev: 0,
+      titleForRev: null,
+      titling: null,
+      ultracodeDefault: settings.known ? settings.values.ultracode === true : null,
+      inheritedEffort: {
+        env: this.env.CLAUDE_CODE_EFFORT_LEVEL,
+        modelSettings: settings.values.modelSettings,
+      },
+      customEffortLevels: options.providerLaunch?.effortLevels,
+      quiet: how.quiet === true,
+      process: null,
+      version: undefined,
+      wakeupHandoff: null,
+      deferredIdleBackground: null,
+      stoppedTasks: new Set(),
+      kettuAutoAllow: new Set(),
+      suggestionsEnabled: false,
+      suggestionsPaused: false,
+    }
+    const providerFlagEnv =
+      options.providerLaunch?.claudeFlagEnv ??
+      (options.officialProviderIsolation
+        ? buildOfficialClaudeIsolationEnv(
+            settings.values,
+            this.env,
+            process.platform as import('@shared/platform').Platform,
+          )
+        : undefined)
+    const env: QueryOptions['env'] = {
+      ...this.env,
+      CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+      // Kettu's memory stands in for Claude Code's own, which would load and write beside it.
+      ...(options.memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
+      ...(providerFlagEnv ?? {}),
+    }
+    const flags: Record<string, unknown> = {}
+    // Through the SDK, Claude Code runs the hooks and the helper commands of a folder's own
+    // settings without asking, the helpers as soon as it starts, and takes its env, which may send
+    // requests and sign-ins elsewhere; a hidden session runs no hooks.
+    const held = await this.hooksHeld(cwd, options, settings, !hidden)
+    session.hooksHeld = !hidden && held
+    if (hidden || held) flags.disableAllHooks = true
+    if (held) {
+      Object.assign(flags, settings.helpers)
+      const withheld = heldEnv(settings.sources, env)
+      if (Object.keys(withheld).length > 0) {
+        flags.env = withheld
+        // The window Kettu shows follows the env the session runs with.
+        const values = settings.values.env
+        const own = typeof values === 'object' && values !== null ? values : {}
+        session.compact = compactWindows(
+          { ...settings.values, env: { ...own, ...withheld } },
+          this.env,
+        )
+      }
+    }
+    if (providerFlagEnv && Object.keys(providerFlagEnv).length > 0) {
+      const existingFlagEnv =
+        typeof flags.env === 'object' && flags.env !== null
+          ? (flags.env as Record<string, unknown>)
+          : {}
+      flags.env = { ...existingFlagEnv, ...providerFlagEnv }
+      // When launching a session with a Kettu-managed model provider, shadow any native
+      // apiKeyHelper or top-level model pinned in ~/.claude/settings.json so external proxy
+      // settings cannot leak credentials or override the selected provider model.
+      if (options.providerLaunch?.claudeFlagEnv) {
+        flags.apiKeyHelper = ''
+        if (providerFlagEnv.ANTHROPIC_MODEL) {
+          flags.model = providerFlagEnv.ANTHROPIC_MODEL
+        }
+      }
+      const values = settings.values.env
+      const own = typeof values === 'object' && values !== null ? values : {}
+      session.compact = compactWindows(
+        { ...settings.values, env: { ...own, ...existingFlagEnv, ...providerFlagEnv } },
+        env as Env,
+      )
+    }
+    // A page's question, a limits read, and hidden title/translation sessions take none of the
+    // user's settings except how they sign in and which models they offer: without sign-in a
+    // gateway's token goes unseen, limits read as a plan's, and titles or translations fail to
+    // sign in; without model catalog settings (`modelPicker`, `modelSettings`, `availableModels`,
+    // `modelOverrides`, `model`) custom gateway models are missing from `init.models` and pinned
+    // or fallback lightweight model picks fail.
+    let forwardedUserSettings: Record<string, unknown> | null = null
+    if (bare || hidden === 'limits') {
+      const forwarded = hiddenUserSettings((await this.settings(cwd, ['user'])).values)
+      forwardedUserSettings = forwarded
+      Object.assign(flags, forwarded)
+      if (forwarded.modelSettings !== undefined) {
+        session.inheritedEffort = {
+          ...session.inheritedEffort,
+          modelSettings: forwarded.modelSettings,
+        }
+      }
+    }
+    const servers = bare ? [] : (options.mcpServers ?? [])
+    const provided = new Set(servers.map((server) => server.name))
+    // Additional copies in Claude Code's own config that share an endpoint under another name are
+    // denied by name; never deny a name Kettu itself provides.
+    const replaced = [
+      ...new Set(
+        servers.flatMap((server) => server.replaces ?? []).filter((name) => !provided.has(name)),
+      ),
+    ]
+    // Through the SDK, Claude Code starts the servers of a folder's .mcp.json without asking, so
+    // it starts none: Kettu runs those the user let start and hands them in `servers`.
+    const declared = bare
+      ? []
+      : await declaredServers(cwd, (message) => this.context.hooks.log('warn', message))
+    if (declared.length > 0) flags.disabledMcpjsonServers = declared.map((server) => server.name)
+    if (replaced.length > 0) {
+      flags.deniedMcpServers = replaced.map((serverName) => ({ serverName }))
+    }
+    // Passed via a user-only `--mcp-config` file instead of inline `mcpServers` or a post-init
+    // `setMcpServers`: tokens stay off the command line and Kettu's copies shadow Claude Code's
+    // own configuration before Claude Code spawns any duplicate servers.
+    const mcpServers = claudeServers(servers)
+    const allowedTools = servers.flatMap((server) =>
+      server.type === 'stdio'
+        ? []
+        : (server.autoAllow ?? []).map((tool) => `mcp__${server.name}__${tool}`),
+    )
+    const kettuServer = servers.find(
+      (server) => server.type !== 'stdio' && server.name === SERVICE_NAME,
+    )
+    session.kettuAutoAllow = new Set(
+      kettuServer && kettuServer.type !== 'stdio' ? (kettuServer.autoAllow ?? []) : [],
+    )
+    const plugins = bare
+      ? []
+      : (options.localPlugins ?? []).map((folder) => ({ type: 'local' as const, path: folder }))
+    const prompts = options.promptAhead
+      ? []
+      : [
+          ...servers.flatMap((server) => (server.type === 'stdio' ? [] : (server.prompt ?? []))),
+          ...(options.memory ? [options.memory.text] : []),
+          ...(options.role ? [options.role] : []),
+          ...(options.workspace ? [options.workspace] : []),
+          ...(options.botContext ? [options.botContext] : []),
+        ]
+    const cli = await this.runnableCli()
+    // Written last, so nothing that could still fail leaves them behind.
+    const launchFiles: string[] = []
+    let settingsFile: string | null = null
+    let mcpConfigFile: string | null = null
+    try {
+      if (Object.keys(flags).length > 0) {
+        settingsFile = await this.writeFlags(flags)
+        launchFiles.push(settingsFile)
+      }
+      if (Object.keys(mcpServers).length > 0) {
+        mcpConfigFile = await this.writeMcpConfig(mcpServers)
+        launchFiles.push(mcpConfigFile)
+      }
+    } catch (error) {
+      for (const file of launchFiles) this.removeFlags(file)
+      throw error
+    }
+    let spawned = false
+    const STDERR_TAIL_LIMIT = 4 * 1024
+    let stderrTail = ''
+    const stderrCleanup: (() => void)[] = []
+    // Gate native Claude Code promptSuggestions on CLI >= 2.1.280 so backgrounded sessions can
+    // always be paused via `set_prompt_suggestions_paused`; older or unproven CLIs stay off.
+    const promptSuggestions =
+      options.suggestions === true &&
+      !hidden &&
+      versionAtLeast(this.cliVersion, CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION)
+    session.suggestionsEnabled = promptSuggestions
+    const queryOptions: QueryOptions = {
+      cwd,
+      ...(!bare && options.additionalDirectories?.length
+        ? { additionalDirectories: [...options.additionalDirectories] }
+        : {}),
+      env,
+      pathToClaudeCodeExecutable: cli,
+      spawnClaudeCodeProcess: (spawn) => {
+        const child = this.context.spawn({
+          command: spawn.command,
+          args: spawn.args,
+          ...(spawn.cwd ? { cwd: spawn.cwd } : {}),
+          env: spawn.env as Env,
+          signal: spawn.signal,
+        })
+        spawned = true
+        session.process = child
+        // Capture startup stderr because the SDK's ProcessTransport leaves stderrTail empty when
+        // using a custom spawnClaudeCodeProcess callback.
+        if (child.stderr) {
+          const onStderr = (chunk: Buffer | string): void => {
+            stderrTail += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+            if (stderrTail.length > STDERR_TAIL_LIMIT) {
+              stderrTail = stderrTail.slice(-STDERR_TAIL_LIMIT)
+            }
+          }
+          child.stderr.on('data', onStderr)
+          stderrCleanup.push(() => child.stderr?.off('data', onStderr))
+        }
+        // Kept while the process runs, which hands the paths on to the processes it starts.
+        if (launchFiles.length > 0) {
+          let removed = false
+          const remove = (): void => {
+            if (removed) return
+            removed = true
+            for (const file of launchFiles) this.removeFlags(file)
+          }
+          child.once('exit', remove)
+          // An error without a pid is a spawn that failed; with one, 'exit' still follows.
+          child.once('error', () => {
+            if (child.pid === undefined) remove()
+          })
+        }
+        return child
+      },
+      includePartialMessages: true,
+      forwardSubagentText: true,
+      perTaskStopAffordance: true,
+      ...(promptSuggestions ? { promptSuggestions: true } : {}),
+      settingSources: sources,
+      systemPrompt:
+        hidden === 'titles'
+          ? TITLES_SYSTEM_PROMPT
+          : {
+              type: 'preset',
+              preset: 'claude_code',
+              ...(prompts.length > 0 && !bare ? { append: prompts.join('\n\n') } : {}),
+            },
+      // Hidden utility sessions (`sample`, `titles`) get no tools or user MCP servers at all.
+      tools: bare ? [] : { type: 'preset', preset: 'claude_code' },
+      ...(bare ? { strictMcpConfig: true } : {}),
+      ...(allowedTools.length > 0 && !bare ? { allowedTools } : {}),
+      // Kettu keeps a session in its folder: the panels, the diffs and the permission scope follow
+      // that folder, and a worktree is Kettu's to make.
+      ...(bare ? {} : { disallowedTools: [...WORKTREE_TOOLS] }),
+      permissionMode: mode,
+      allowDangerouslySkipPermissions: allowBypass,
+      canUseTool: (name, toolInput, permission) =>
+        this.canUseTool(session, name, toolInput, permission),
+      onElicitation: (request, { signal, requestId }) =>
+        this.elicit(session, request, requestId, signal),
+      hooks: {
+        PostModelSwitch: [
+          {
+            hooks: [
+              async (switched) => {
+                this.modelSwitched(session, switched)
+                return {}
+              },
+            ],
+          },
+        ],
+        Stop: [
+          {
+            hooks: [
+              async (stopped) => {
+                if (Array.isArray(stopped.session_crons)) {
+                  this.scheduled(session, stopped.session_crons.length)
+                }
+                return {}
+              },
+            ],
+          },
+        ],
+      },
+      ...(plugins.length > 0 ? { plugins } : {}),
+      ...(settingsFile ? { settings: settingsFile } : {}),
+      extraArgs: {
+        'replay-user-messages': null,
+        ...(mcpConfigFile ? { 'mcp-config': mcpConfigFile } : {}),
+      },
+      ...(hidden ? { persistSession: false } : {}),
+      ...(how.from
+        ? {
+            resume: how.from,
+            forkSession: true,
+            sessionId,
+            ...(how.at ? { resumeSessionAt: how.at } : {}),
+          }
+        : how.resume
+          ? { resume: sessionId }
+          : { sessionId }),
+    }
+    let query: Query
+    try {
+      query = sdk.query({ prompt: input, options: queryOptions })
+    } catch (error) {
+      if (!spawned) for (const file of launchFiles) this.removeFlags(file)
+      throw error
+    }
+    session.query = query
+    this.context.hooks.traffic('out', { method: 'query', sessionId, resume: how.resume })
+    const reading = this.read(session, query)
+    const home = this.env.HOME || this.env.USERPROFILE || os.homedir()
+    const configDir = this.env[CONFIG_DIR] || path.join(home, '.claude')
+    const diskSkills = bare
+      ? Promise.resolve(new Set<string>())
+      : scanClaudeSkillsOnDisk(cwd, home, configDir, options.localPlugins).catch(
+          () => new Set<string>(),
+        )
+    let init
+    try {
+      init = await query.initializationResult()
+    } catch (error) {
+      session.query = null
+      input.close()
+      query.close()
+      if (!spawned) for (const file of launchFiles) this.removeFlags(file)
+      void reading
+      const detail = errorText(error)
+      const stderr = stderrTail.trim()
+      const message = stderr && !detail.includes(stderr) ? `${detail}\n${stderr}` : detail
+      if (how.resume && (missingSession(error) || missingSession(stderr))) {
+        throw new AgentRequestError('agent_error', message, RESOURCE_NOT_FOUND)
+      }
+      throw new AgentRequestError('agent_error', message)
+    } finally {
+      for (const off of stderrCleanup.splice(0)) off()
+    }
+    if (this.done) {
+      query.close()
+      throw this.closedError()
+    }
+    for (const name of await diskSkills) session.skills.add(name)
+    // 单会话直连第三方模型服务商时不上报账号，严防覆盖智能体全局官方订阅状态与套餐限额。
+    if (!options.providerLaunch) {
+      // 优先使用生效配置识别第三方 API / 网关，避免 init.account 遗漏 tokenSource 或带入过期订阅字段。
+      const accountSettings = forwardedUserSettings ?? (held ? {} : settings.values)
+      this.reportAccount(init.account, accountSettings)
+    }
+    session.models = init.models ?? []
+    const model =
+      options.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ??
+      (typeof settings.values.model === 'string'
+        ? settings.values.model
+        : typeof flags.model === 'string'
+          ? flags.model
+          : (this.env.ANTHROPIC_MODEL ?? null))
+    session.choices.model = settingsModel(session.models, model)
+    if (typeof settings.values.effortLevel === 'string') {
+      session.choices.effort = settings.values.effortLevel
+    }
+    session.choices.fast = init.fast_mode_state !== undefined && init.fast_mode_state !== 'off'
+    if (typeof init.claude_code_version === 'string') {
+      session.version = init.claude_code_version
+      this.cliVersion = init.claude_code_version
+    }
+    session.commands = init.commands ?? []
+    session.terminal = new Set(this.terminalCommands.namesFor(session.version))
+    session.config = buildConfig(
+      session.models,
+      session.choices,
+      modes,
+      session.ultracodeDefault,
+      session.inheritedEffort,
+      session.customEffortLevels,
+    )
+    this.sessions.set(sessionId, session)
+    if (!session.quiet) {
+      this.unregistered.delete(sessionId)
+      this.publishCommands(session)
+    }
+    return session
+  }
+
+  private reportAccount(
+    info: AccountInfo | undefined,
+    settings: Record<string, unknown> = {},
+  ): void {
+    const account =
+      configuredClaudeAccount(this.env, settings, process.platform) ?? mapAccount(info)
+    if (account) this.report(account)
+  }
+
+  private report(account: AgentAccount): void {
+    const key = JSON.stringify(account)
+    if (key === this.account) return
+    this.account = key
+    this.context.hooks.account(account)
+  }
+
+  private publishCommands(session: Session): void {
+    const commands = mapCommands(session.commands, session.terminal, session.skills)
+    this.deliver({
+      sessionId: session.id,
+      map: () => ({ patches: [{ op: 'session.update', changes: { commands } }], effects: [] }),
+    })
+  }
+
+  private rememberUuids(session: Session, history: readonly StoredMessage[]): void {
+    for (const message of history) {
+      if (message.type !== 'assistant' || message.parent_tool_use_id) continue
+      const id = (message.message as { id?: unknown } | undefined)?.id
+      if (typeof id === 'string') session.uuids.set(id, message.uuid)
+    }
+  }
+
+  /**
+   * Stops a session's query; its turn ends as the query's end ends it. Settles once its Claude
+   * Code has exited, which writes the session's last state to its history as it goes.
+   */
+  private stop(session: Session): Promise<void> {
+    this.clearWakeupHandoff(session)
+    session.stoppedTasks.clear()
+    const { query, input, process: child } = session
+    session.query = null
+    session.input = null
+    session.process = null
+    input?.close()
+    query?.close()
+    for (const delivery of session.mapper.endAll('cancelled')) this.deliver(delivery)
+    for (const delivery of session.mapper.endBackground()) this.deliver(delivery)
+    this.scheduled(session, 0)
+    for (const [task, root] of this.children) if (root === session.id) this.children.delete(task)
+    if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, EXIT_WAIT_MS)
+      child.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
+
+  private async read(session: Session, query: Query): Promise<void> {
+    let failure: unknown = null
+    try {
+      for await (const message of query) {
+        if (session.query !== query) break
+        this.context.hooks.traffic('in', message)
+        this.handle(session, message)
+      }
+    } catch (error) {
+      failure = error
+    }
+    this.ended(session, query, failure)
+  }
+
+  /** The query ended: the session reopens on its next prompt, and a running turn fails. */
+  private ended(session: Session, query: Query, failure: unknown): void {
+    const current = session.query === query
+    if (current) {
+      this.clearWakeupHandoff(session)
+      session.stoppedTasks.clear()
+      session.query = null
+      session.input?.close()
+      session.input = null
+      session.stale = true
+      for (const delivery of session.mapper.endAll('error')) this.deliver(delivery)
+      for (const delivery of session.mapper.endBackground()) this.deliver(delivery)
+      this.scheduled(session, 0)
+    }
+    const turn = session.turn
+    if (!turn) return
+    if (!current && session.query) return
+    session.turn = null
+    if (this.done) turn.reject(this.closedError())
+    else if (turn.cancelled) turn.resolve(this.turnResult(turn, 'cancelled'))
+    else if (turn.error) turn.reject(turn.error)
+    else if (turn.failure) {
+      const text = turn.notice || turn.failure
+      const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
+      const missing = !signIn && missingSession(text)
+      turn.reject(
+        new AgentRequestError(
+          signIn ? 'auth_required' : 'agent_error',
+          text,
+          missing ? RESOURCE_NOT_FOUND : undefined,
+        ),
+      )
+    } else {
+      const message = failure ? errorText(failure) : t('claude.stoppedEarly')
+      turn.reject(new AgentRequestError('agent_error', message))
+    }
+  }
+
+  // Messages.
+
+  private handle(session: Session, message: SdkMessage): void {
+    if (session.quiet) return
+    let turn = session.turn
+    if (message.type === 'system') {
+      const system = message as SystemMessage
+      if (system.subtype === 'init') {
+        const terminal = system.terminal_slash_commands
+        session.terminal = new Set(Array.isArray(terminal) ? (terminal as string[]) : [])
+        const skills = system.skills
+        if (Array.isArray(skills)) {
+          for (const name of skills) {
+            if (typeof name === 'string' && name) session.skills.add(name)
+          }
+        }
+        const version = session.version ?? system.claude_code_version
+        if (typeof version === 'string') {
+          this.cliVersion = version
+          this.terminalCommands.remember(version, session.terminal)
+        }
+        this.publishCommands(session)
+        // 后台任务 / Monitor 完成后 Claude Code 可能在不重发 session_state_changed: running 的情况下
+        // 直接以 system/init 启动后续回合（即便上一轮结束前已发过 idle 使 session.busy 为 false）。
+        if (
+          !turn &&
+          !session.options.hidden &&
+          (session.busy ||
+            session.totals !== undefined ||
+            session.mapper.holdsIdleBack() ||
+            session.wakeupHandoff !== null)
+        ) {
+          turn = this.agentTurn(session)
+        }
+      } else if (system.subtype === 'commands_changed' && Array.isArray(system.commands)) {
+        session.commands = system.commands as SlashCommandInfo[]
+        this.publishCommands(session)
+      } else if (system.subtype === 'session_state_changed') {
+        session.states = true
+        session.busy = system.state !== 'idle'
+        if (system.state === 'running' && turn) turn.running = true
+        else if (system.state === 'running' && !session.options.hidden) {
+          turn = this.agentTurn(session)
+        }
+        if (system.state === 'idle' && turn?.running) this.settle(session)
+        return
+      } else if (system.subtype === 'task_started' && typeof system.task_id === 'string') {
+        if (system.task_type === 'local_agent' || typeof system.subagent_type === 'string') {
+          this.children.set(system.task_id, session.id)
+        }
+      } else if (system.subtype === 'status' && typeof system.permissionMode === 'string') {
+        this.setChoice(session, 'mode', system.permissionMode)
+      } else if (system.subtype === 'elicitation_complete') {
+        this.pageDone(message as ElicitationCompleteMessage)
+      }
+    } else if (message.type === 'user') {
+      // 某些 CLI 路径在后台任务完成后可能跳过 init/running 直接回放 <task-notification> 唤醒新一轮。
+      if (!turn && !session.options.hidden && isTaskNotificationUser(message as UserMessage)) {
+        turn = this.agentTurn(session)
+      }
+    } else if (message.type === 'assistant') {
+      const assistant = message as AssistantMessage
+      const top = !assistant.parent_tool_use_id && !assistant.agent_id
+      const synthetic = assistant.message.model === SYNTHETIC_MODEL
+      if (!turn && top && !synthetic && !session.options.hidden) {
+        turn = this.agentTurn(session)
+      }
+      if (synthetic || assistant.error) {
+        const text = assistant.message.content
+          .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
+          .join('\n')
+        if (turn && top) {
+          turn.notice = text || assistant.error || null
+          turn.failure = assistant.error ?? null
+        }
+        if (synthetic && assistant.error) return
+      }
+      if (top && !synthetic) {
+        if (assistant.message.model) session.model = assistant.message.model
+        session.uuids.set(assistant.message.id, assistant.uuid)
+        const text = assistant.message.content
+          .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
+          .join('')
+        if (text) {
+          turn?.texts?.push(text)
+          this.noteTitle(session, text)
+        }
+      }
+    } else if (message.type === 'result') {
+      if (turn) turn.running = true
+      this.result(session, message as ResultMessage)
+      return
+    } else if (message.type === 'prompt_suggestion') {
+      this.suggested(session, message as PromptSuggestionMessage)
+      return
+    } else if (message.type === 'stream_event') {
+      const stream = message as StreamEvent
+      const event = stream.event
+      const top = !stream.parent_tool_use_id && !stream.agent_id
+      if (!turn && top && event.type === 'message_start' && !session.options.hidden) {
+        turn = this.agentTurn(session)
+      }
+      if (
+        turn?.onText &&
+        top &&
+        event.type === 'content_block_delta' &&
+        event.delta?.type === 'text_delta'
+      ) {
+        if (event.delta.text) turn.onText(event.delta.text)
+      }
+    }
+    if (turn?.texts) return
+    const holdWakeup = this.shouldHoldWakeupHandoff(session, message)
+    const deliveries = session.mapper.live(message)
+    if (deliveries === null) {
+      const what =
+        'subtype' in message && message.subtype
+          ? `${message.type}/${message.subtype}`
+          : message.type
+      this.context.hooks.ignored(session.id, what)
+      return
+    }
+    for (const delivery of deliveries) this.deliverWithWakeupHandoff(session, delivery, holdWakeup)
+  }
+
+  /** 判断当前系统事件是否表示回合间隙有后台任务自然结束，需要短暂保活等待 Claude Code 推送唤醒回合。 */
+  private shouldHoldWakeupHandoff(session: Session, message: SdkMessage): boolean {
+    if (message.type !== 'system') return false
+    const system = message as SystemMessage
+    if (system.subtype === 'task_notification') {
+      const taskId = typeof system.task_id === 'string' ? system.task_id : null
+      const manuallyStopped = taskId !== null && session.stoppedTasks.delete(taskId)
+      if (
+        session.turn ||
+        session.options.hidden ||
+        this.done ||
+        this.wakeupHandoffMs <= 0 ||
+        manuallyStopped ||
+        system.status === 'stopped' ||
+        system.reason === 'unfinished_at_resume' ||
+        system.reason === 'worker_restart'
+      ) {
+        return false
+      }
+      return true
+    }
+    if (system.subtype === 'task_updated') {
+      const taskId = typeof system.task_id === 'string' ? system.task_id : null
+      const patch =
+        typeof system.patch === 'object' && system.patch !== null && !Array.isArray(system.patch)
+          ? (system.patch as Record<string, unknown>)
+          : null
+      const status = patch?.status
+      if (status === 'killed') {
+        if (taskId !== null) session.stoppedTasks.delete(taskId)
+        return false
+      }
+      if (status !== 'completed' && status !== 'failed') return false
+      const manuallyStopped = taskId !== null && session.stoppedTasks.delete(taskId)
+      if (
+        session.turn ||
+        session.options.hidden ||
+        this.done ||
+        this.wakeupHandoffMs <= 0 ||
+        manuallyStopped
+      ) {
+        return false
+      }
+      return true
+    }
+    if (system.subtype === 'background_tasks_changed' && Array.isArray(system.tasks)) {
+      const liveIds = new Set<string>()
+      for (const item of system.tasks) {
+        const id =
+          typeof item === 'object' && item !== null && 'task_id' in item
+            ? (item as { task_id?: unknown }).task_id
+            : null
+        if (typeof id === 'string') liveIds.add(id)
+      }
+      let clearedStopped = false
+      for (const id of [...session.stoppedTasks]) {
+        if (!liveIds.has(id)) {
+          session.stoppedTasks.delete(id)
+          clearedStopped = true
+        }
+      }
+      if (
+        session.turn ||
+        session.options.hidden ||
+        this.done ||
+        this.wakeupHandoffMs <= 0 ||
+        clearedStopped
+      ) {
+        return false
+      }
+      return true
+    }
+    return false
+  }
+
+  /** 投递映射结果并在需要时对回合间隙的 `backgroundRunning: false` 挂载短暂唤醒交接保护。 */
+  private deliverWithWakeupHandoff(
+    session: Session,
+    delivery: Delivery,
+    holdWakeup: boolean,
+  ): void {
+    const bg = delivery.sessionId === session.id ? delivery.backgroundRunning : undefined
+    if (bg) {
+      if (bg.running) {
+        this.clearWakeupHandoff(session)
+        this.deliver(delivery)
+        return
+      }
+      if (
+        !session.turn &&
+        !session.options.hidden &&
+        !this.done &&
+        (holdWakeup || session.wakeupHandoff !== null)
+      ) {
+        session.deferredIdleBackground = { listed: bg.listed }
+        if (!session.wakeupHandoff) {
+          const timer = setTimeout(() => {
+            if (session.wakeupHandoff !== timer) return
+            session.wakeupHandoff = null
+            const deferred = session.deferredIdleBackground
+            session.deferredIdleBackground = null
+            if (this.done || this.sessions.get(session.id) !== session || !deferred) return
+            this.deliver({
+              sessionId: session.id,
+              backgroundRunning: { running: false, listed: deferred.listed },
+              map: () => ({
+                patches: [],
+                effects: [{ kind: 'backgroundRunning', running: false, listed: deferred.listed }],
+              }),
+            })
+          }, this.wakeupHandoffMs)
+          timer.unref?.()
+          session.wakeupHandoff = timer
+        }
+        return
+      }
+      this.clearWakeupHandoff(session)
+    }
+    this.deliver(delivery)
+  }
+
+  /** 取消唤醒交接保护定时器并丢弃暂缓的空闲通知（用于新后台任务启动或会话关闭）。 */
+  private clearWakeupHandoff(session: Session): void {
+    if (session.wakeupHandoff) {
+      clearTimeout(session.wakeupHandoff)
+      session.wakeupHandoff = null
+    }
+    session.deferredIdleBackground = null
+  }
+
+  /** 新回合已正式启动时释放交接保护，并补发暂缓的 `backgroundRunning: false`。 */
+  private flushWakeupHandoff(session: Session): void {
+    if (session.wakeupHandoff) {
+      clearTimeout(session.wakeupHandoff)
+      session.wakeupHandoff = null
+    }
+    const deferred = session.deferredIdleBackground
+    session.deferredIdleBackground = null
+    if (!deferred || this.done) return
+    this.deliver({
+      sessionId: session.id,
+      backgroundRunning: { running: false, listed: deferred.listed },
+      map: () => ({
+        patches: [],
+        effects: [{ kind: 'backgroundRunning', running: false, listed: deferred.listed }],
+      }),
+    })
+  }
+
+  private result(session: Session, result: ResultMessage): void {
+    const turn = session.turn
+    const totals = result.modelUsage ?? {}
+    // The first result after a resume carries the history's totals, so only its own usage counts.
+    const spent =
+      session.totals === undefined && session.resumed
+        ? new Map([[session.model ?? 'claude', tokenTotals(result.usage ?? {})]])
+        : spentSince(totals, session.totals ?? {})
+    session.totals = totals
+    const window = (session.model && totals[session.model]?.contextWindow) || undefined
+    this.deliver({
+      sessionId: session.id,
+      map: (ctx) => usageOutput(ctx, result.total_cost_usd, window),
+    })
+    for (const delivery of session.mapper.resized()) this.deliver(delivery)
+    if (!turn) return
+    turn.tokens = addTokenTotals(turn.tokens, tokenTotals(result.usage ?? {}))
+    for (const [model, tokens] of spent) {
+      turn.models.set(model, addTokenTotals(turn.models.get(model) ?? null, tokens))
+    }
+    // A steered turn runs on after the part the steering stopped, so its latest result says.
+    const aborted =
+      result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools'
+    turn.error = null
+    if (turn.cancelled || aborted) turn.stopReason = 'cancelled'
+    else if (result.stop_reason === 'max_tokens') turn.stopReason = 'max_tokens'
+    else if (result.stop_reason === 'refusal') turn.stopReason = 'refusal'
+    else if (result.subtype === 'error_max_turns' || result.subtype === 'error_max_budget_usd') {
+      turn.stopReason = 'max_turn_requests'
+    } else if (result.is_error) {
+      const text =
+        (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
+        turn.notice ||
+        result.subtype
+      const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
+      const missing = !signIn && missingSession(text)
+      turn.error = new AgentRequestError(
+        signIn ? 'auth_required' : 'agent_error',
+        text,
+        missing ? RESOURCE_NOT_FOUND : undefined,
+      )
+      if (missing) session.stale = true
+    } else {
+      turn.stopReason = 'end_turn'
+    }
+    // 不发送状态事件的旧版 CLI、收到 result 时已处于 idle 的会话、主动中断的回合，
+    // 以及仍有活跃后台任务/子代理（可能延后 idle）的回合，都在 result 到达时立即结算。
+    if (
+      !session.states ||
+      !session.busy ||
+      turn.cancelled ||
+      (!aborted && session.mapper.holdsIdleBack())
+    ) {
+      this.settle(session)
+    }
+  }
+
+  private turnResult(turn: Turn, stopReason: PromptResult['stopReason']): PromptResult {
+    const models: ModelTokens[] = [...turn.models].map(([model, tokens]) => ({ model, tokens }))
+    return { stopReason, tokens: turn.tokens, models }
+  }
+
+  private settle(session: Session): void {
+    const turn = session.turn
+    if (!turn) return
+    session.turn = null
+    for (const delivery of session.mapper.workSettled()) this.deliver(delivery)
+    if (turn.error && !turn.cancelled) {
+      // A turn that failed to sign in reopens its query, which reads the sign-in again.
+      if (turn.error.kind === 'auth_required') session.stale = true
+      turn.reject(turn.error)
+      return
+    }
+    turn.resolve(this.turnResult(turn, turn.cancelled ? 'cancelled' : turn.stopReason))
+    if (!turn.texts && !session.options.hidden) void this.title(session)
+  }
+
+  /**
+   * The session's title: one Claude Code stored, or one generated from the message. Nothing is
+   * asked again for text that already came back empty; a failure or a title that only repeats the
+   * message leaves a later call, such as the end of the turn, to try again.
+   */
+  private title(session: Session): Promise<void> {
+    if (session.titleText === null || session.options.hidden) return Promise.resolve()
+    if (session.titleText.trim().length < TITLE_MINIMUM) return Promise.resolve()
+    if (session.titleForRev === session.titleRev) return Promise.resolve()
+    if (session.titling) return session.titling.then(() => this.title(session))
+    const run = this.askTitle(session).finally(() => {
+      if (session.titling === run) session.titling = null
+    })
+    session.titling = run
+    return run
+  }
+
+  /** Asks once. A title is kept only once it is accepted, so a failed ask can be repeated. */
+  private async askTitle(session: Session): Promise<void> {
+    const asked = session.titleText?.trim() ?? ''
+    const rev = session.titleRev
+    if (asked.length < TITLE_MINIMUM) return
+    const sdk = this.requireSdk()
+    const query = session.query
+    let title: string | null = null
+    let generated = false
+    try {
+      const info = await this.withConfigDir(() =>
+        sdk.getSessionInfo(session.id, { dir: session.cwd }),
+      )
+      const stored = info?.customTitle?.trim() ? info.customTitle : null
+      if (stored && !repeatsFirstMessage(stored, asked)) title = stored
+      if (!title && query?.generateSessionTitle) {
+        generated = true
+        // Not persisted yet: a title that only repeats the message must not block the next ask.
+        title = await query.generateSessionTitle(asked, { persist: false })
+      }
+    } catch (error) {
+      this.context.hooks.log(
+        'warn',
+        `Could not read the title of ${session.id}: ${errorText(error)}`,
+      )
+      return
+    }
+    const value = title?.replace(/\s+/g, ' ').trim() ?? ''
+    if (!value || !this.keepTitle(session, value, asked)) {
+      // The same text gets one answer. Text that arrived while asking, after a repeat, is asked.
+      if (!value || session.titleRev === rev) session.titleForRev = session.titleRev
+      return
+    }
+    session.titleText = null
+    session.titleForRev = null
+    if (!generated) return
+    try {
+      await query?.renameSession?.(value, session.id)
+    } catch (error) {
+      this.context.hooks.log(
+        'warn',
+        `Could not store the title of ${session.id}: ${errorText(error)}`,
+      )
+    }
+  }
+
+  /** Whether `value` says more than the message it came from, and so can replace the title. */
+  private keepTitle(session: Session, value: string, asked: string): boolean {
+    if (repeatsFirstMessage(value, asked)) return false
+    let accepted = false
+    this.deliver({
+      sessionId: session.id,
+      map: (ctx) => {
+        if (
+          repeatsFirstMessage(value, firstUserMessage(ctx.thread)) ||
+          repeatsFirstMessage(value, asked)
+        ) {
+          return { patches: [], effects: [] }
+        }
+        accepted = true
+        return {
+          patches: [{ op: 'session.update', changes: { title: value, updatedAt: ctx.now } }],
+          effects: [{ kind: 'title', title: value }],
+        }
+      },
+    })
+    return accepted
+  }
+
+  // Routing.
+
+  private deliver(delivery: Delivery, replay = false): void {
+    const { sessionId } = delivery
+    const target = this.targets.get(sessionId)
+    if (target) {
+      const context = target.context()
+      if (replay && !context.replaying) {
+        target.apply(delivery.map({ ...context, replaying: true }))
+      } else {
+        target.apply(delivery.map(context))
+      }
+      return
+    }
+    if (this.unregistered.has(sessionId)) {
+      this.context.hooks.ignored(sessionId, 'update for a session Kettu closed')
+      return
+    }
+    const now = Date.now()
+    for (const [id, entry] of this.pending) {
+      if (now - entry.at > PENDING_TTL_MS) {
+        this.pending.delete(id)
+        this.context.hooks.ignored(
+          id,
+          `${entry.items.length} updates for a session Kettu does not have`,
+        )
+      }
+    }
+    let entry = this.pending.get(sessionId)
+    if (!entry) {
+      if (this.pending.size >= PENDING_SESSIONS) {
+        this.context.hooks.ignored(sessionId, 'update for an unknown session')
+        return
+      }
+      entry = { at: now, items: [] }
+      this.pending.set(sessionId, entry)
+    }
+    if (entry.items.length < PENDING_DELIVERIES) entry.items.push(delivery)
+  }
+
+  register(sessionId: string, target: SessionTarget): void {
+    this.targets.set(sessionId, target)
+    this.unregistered.delete(sessionId)
+    const early = this.pending.get(sessionId)
+    if (!early) return
+    this.pending.delete(sessionId)
+    for (const delivery of early.items) target.apply(delivery.map(target.context()))
+  }
+
+  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
+    if (target && this.targets.get(sessionId) !== target) return
+    this.targets.delete(sessionId)
+    if (options?.unload) return
+    this.pending.delete(sessionId)
+    this.unregistered.add(sessionId)
+    if (this.unregistered.size > CLOSED_SESSIONS) {
+      this.unregistered.delete(this.unregistered.values().next().value!)
+    }
+  }
+
+  reopen(sessionId: string): void {
+    this.unregistered.delete(sessionId)
+  }
+
+  rootOf(id: string): string {
+    return this.sessions.has(id) ? id : (this.children.get(id) ?? id)
+  }
+
+  // Turns.
+
+  /** The session, its query opened again when it ended or its sign-in failed. */
+  private async ready(sessionId: string): Promise<Session> {
+    const session = this.sessions.get(sessionId)
+    if (!session) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.notOpen', { id: sessionId }),
+        RESOURCE_NOT_FOUND,
+      )
+    }
+    if (session.query && !session.stale && (session.turn || !(await this.released(session)))) {
+      return session
+    }
+    if (session.options.hidden) {
+      throw new AgentRequestError('agent_error', t('agentRun.ended', { id: sessionId }))
+    }
+    let reopened: Session
+    try {
+      reopened = await this.open(sessionId, session.cwd, session.options, { resume: true })
+    } catch (error) {
+      // Claude Code keeps no history for a session never prompted, so it starts again as new.
+      if (!(error instanceof AgentRequestError) || error.code !== RESOURCE_NOT_FOUND) throw error
+      reopened = await this.open(sessionId, session.cwd, session.options, { resume: false })
+    }
+    // What the user chose before goes back to the reopened query.
+    await this.restoreChoices(reopened, session.choices)
+    reopened.buildMode = session.buildMode
+    reopened.titleText = session.titleText
+    return reopened
+  }
+
+  /**
+   * Whether the hooks and helpers of `cwd`'s own settings may not run: all of them without a gate,
+   * and those of settings that could not be read, which may declare some. Only `ask` asks the user.
+   */
+  private async hooksHeld(
+    cwd: string,
+    options: SessionOptions,
+    settings: { known: boolean; hooks: FolderHooks | null },
+    ask: boolean,
+  ): Promise<boolean> {
+    if (!settings.known) return true
+    if (!settings.hooks) return false
+    const gate = options.projectHooks
+    if (!gate) return true
+    try {
+      return await (ask ? gate.hold(cwd, settings.hooks) : gate.held(cwd, settings.hooks))
+    } catch (error) {
+      this.context.hooks.log('warn', `Could not read the answers for ${cwd}: ${errorText(error)}`)
+      return true
+    }
+  }
+
+  /**
+   * Whether the user allowed hooks or a server the query was started without since, which a
+   * running query never takes up, so it opens again.
+   */
+  private async released(session: Session): Promise<boolean> {
+    const hooks = session.options.projectHooks
+    if (session.hooksHeld && session.hooks && hooks) {
+      if (!(await hooks.held(session.cwd, session.hooks))) return true
+    }
+    return false
+  }
+
+  private async restoreChoices(session: Session, choices: SessionChoices): Promise<void> {
+    const options: [string, keyof SessionChoices][] = [
+      [OPTION_IDS.mode, 'mode'],
+      [OPTION_IDS.model, 'model'],
+      [OPTION_IDS.effort, 'effort'],
+      [OPTION_IDS.fast, 'fast'],
+      [OPTION_IDS.ultracode, 'ultracode'],
+    ]
+    for (const [id, key] of options) {
+      const value = choices[key]
+      const option = session.config.find((item) => item.id === id)
+      // The choices, not the option values: an effort left at its default shows the level it runs at.
+      if (!option || session.choices[key] === value) continue
+      try {
+        await this.applyOption(session, id, value)
+      } catch (error) {
+        this.context.hooks.log('warn', `Could not set ${id} again: ${errorText(error)}`)
+      }
+    }
+  }
+
+  private send(session: Session, blocks: readonly PromptBlock[], priority?: 'now'): string {
+    const content = promptContent(blocks)
+    this.context.hooks.traffic('out', {
+      method: priority ? 'steer' : 'prompt',
+      sessionId: session.id,
+      blocks: content.map((block) => block.type),
+    })
+    const text = blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
+    this.noteTitle(session, `\n${text}\n`)
+    // Claude Code keeps it as the message's uuid in the transcript, where a rewind finds it.
+    const uuid = randomUUID()
+    session.input!.push({
+      type: 'user',
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+      uuid,
+      session_id: session.id,
+      ...(priority ? { priority } : {}),
+    })
+    return uuid
+  }
+
+  private startTurn(session: Session, texts: string[] | null): Promise<PromptResult> {
+    const current = session.turn
+    // A prompt that crossed a turn Claude Code started joins it, as Claude Code runs them as one.
+    if (current?.byAgent && texts === null) {
+      current.byAgent = false
+      this.tellTurn(session, { kind: 'agentTurn', phase: 'joined' })
+      return new Promise((resolve, reject) => {
+        current.resolve = resolve
+        current.reject = reject
+      })
+    }
+    if (current) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    const promise = new Promise<PromptResult>((resolve, reject) => {
+      session.turn = newTurn(resolve, reject, texts)
+    })
+    this.flushWakeupHandoff(session)
+    return promise
+  }
+
+  /**
+   * Claude Code 在两轮用户消息间隙自主拉起的回合（如后台命令、Monitor 或子代理完成后唤醒）。
+   * 通知宿主切入运行态，并在交接后释放暂缓的 `backgroundRunning: false`。
+   */
+  private agentTurn(session: Session): Turn {
+    const turn = newTurn(
+      (result) => this.tellTurn(session, { kind: 'agentTurn', phase: 'ended', result }),
+      (error) => this.tellTurn(session, { kind: 'agentTurn', phase: 'failed', error }),
+      null,
+    )
+    turn.running = true
+    turn.byAgent = true
+    session.turn = turn
+    this.tellTurn(session, { kind: 'agentTurn', phase: 'started' })
+    this.flushWakeupHandoff(session)
+    return turn
+  }
+
+  private tellTurn(session: Session, effect: MapperEffect): void {
+    this.deliver({ sessionId: session.id, map: () => ({ patches: [], effects: [effect] }) })
+  }
+
+  async prompt(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+  ): Promise<PromptResult> {
+    const session = await this.ready(sessionId)
+    const turn = this.startTurn(session, null)
+    const uuid = this.send(session, prompt)
+    sent?.(uuid)
+    // Asked now, not after the turn: a long run would otherwise keep the raw message as its title.
+    void this.title(session)
+    return turn
+  }
+
+  /** Adds text the next title is written from, until one has been accepted. */
+  private noteTitle(session: Session, text: string): void {
+    if (session.titleText === null || text.trim() === '') return
+    session.titleText = `${session.titleText}${text}`.slice(-TITLE_CONTEXT)
+    session.titleRev += 1
+  }
+
+  async answerQuestion(
+    dir: string,
+    prompt: readonly PromptBlock[],
+    onText: (text: string) => void,
+    signal: AbortSignal,
+    options?: SideQuestionOverrides,
+  ): Promise<string> {
+    const sessionId = randomUUID()
+    const session = await this.open(
+      sessionId,
+      dir,
+      {
+        hidden: 'sample',
+        ...(options?.providerLaunch ? { providerLaunch: options.providerLaunch } : {}),
+      },
+      { resume: false },
+    )
+    const cancel = (): void => void this.cancel(sessionId).catch(() => {})
+    try {
+      signal.throwIfAborted()
+      if (options) {
+        await this.applyAnswerOverrides(session, options, signal)
+      }
+      signal.throwIfAborted()
+      const texts: string[] = []
+      const turn = this.startTurn(session, texts)
+      session.turn!.onText = onText
+      signal.addEventListener('abort', cancel, { once: true })
+      this.send(session, prompt)
+      const result = await turn
+      if (result.stopReason === 'cancelled') throw new Error(t('agentRun.questionCancelled'))
+      return texts.join('\n\n')
+    } finally {
+      signal.removeEventListener('abort', cancel)
+      await this.removeHidden(sessionId)
+    }
+  }
+
+  private async applyAnswerOverrides(
+    session: Session,
+    options: SideQuestionOverrides,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const wantedModel =
+      typeof options.model === 'string' && options.model.trim() !== '' ? options.model : null
+    if (wantedModel !== null) {
+      const modelOption = session.config.find((o) => o.category === 'model' && o.type === 'select')
+      if (
+        modelOption &&
+        wantedModel !== modelOption.value &&
+        modelOption.choices?.some((choice) => choice.value === wantedModel)
+      ) {
+        await this.applyOption(session, OPTION_IDS.model, wantedModel)
+      }
+    }
+    signal.throwIfAborted()
+    const wantedEffort =
+      typeof options.effort === 'string' && options.effort.trim() !== '' ? options.effort : null
+    if (wantedEffort !== null) {
+      const effortOption = session.config.find(
+        (o) => o.category === 'thought_level' && o.type === 'select',
+      )
+      if (effortOption) {
+        const target = effortOption.choices?.some((choice) => choice.value === wantedEffort)
+          ? wantedEffort
+          : carriedLevel(effortOption, wantedEffort)
+        if (target !== null && target !== effortOption.value) {
+          try {
+            await this.applyOption(session, OPTION_IDS.effort, target)
+          } catch (error) {
+            if (signal.aborted) throw error
+            this.context.hooks.log(
+              'warn',
+              `Could not set thinking effort on hidden Claude question ${session.id} to ${target}: ${errorText(error)}`,
+            )
+          }
+        }
+      }
+    }
+    signal.throwIfAborted()
+    if (typeof options.fast === 'boolean') {
+      const fastOption = session.config.find(
+        (o) => o.id === OPTION_IDS.fast && o.type === 'boolean',
+      )
+      if (fastOption && fastOption.value !== options.fast) {
+        try {
+          await this.applyOption(session, OPTION_IDS.fast, options.fast)
+        } catch (error) {
+          if (signal.aborted) throw error
+          this.context.hooks.log(
+            'warn',
+            `Could not set fast mode on hidden Claude question ${session.id} to ${String(options.fast)}: ${errorText(error)}`,
+          )
+        }
+      }
+    }
+  }
+
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const startedAt = performance.now()
+    const session = await this.ready(sessionId)
+    const texts: string[] = []
+    const turn = this.startTurn(session, texts)
+    this.send(session, typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt)
+    const result = await turn
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const model = result.models[0]?.model ?? session.model ?? null
+    return {
+      texts,
+      tokens: result.tokens,
+      model,
+      models: result.models,
+      durationMs,
+      coldStartMs: null,
+    }
+  }
+
+  async steer(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+  ): Promise<'injected' | 'promptRequired'> {
+    const session = this.sessions.get(sessionId)
+    if (!session?.turn || !session.input) return 'promptRequired'
+    this.send(session, prompt, 'now')
+    return 'injected'
+  }
+
+  async cancel(sessionId: string): Promise<void> {
+    const root = this.children.get(sessionId)
+    if (root) {
+      await this.sessions.get(root)?.query?.stopTask(sessionId)
+      return
+    }
+    const session = this.sessions.get(sessionId)
+    if (!session?.turn || !session.query) return
+    session.turn.cancelled = true
+    this.context.hooks.traffic('out', { method: 'interrupt', sessionId })
+    await session.query.interrupt()
+  }
+
+  async stopTask(sessionId: string, taskId: string): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    const query = session?.query
+    if (!session || !query) {
+      throw new AgentRequestError('agent_error', t('agentRun.notRunning', { agent: 'Claude Code' }))
+    }
+    this.context.hooks.traffic('out', { method: 'stopTask', sessionId, taskId })
+    session.stoppedTasks.add(taskId)
+    try {
+      await query.stopTask(taskId)
+    } catch (error) {
+      session.stoppedTasks.delete(taskId)
+      throw error
+    }
+  }
+
+  async taskOutput(
+    sessionId: string,
+    taskId: string,
+  ): Promise<{ output: string; truncated: boolean }> {
+    const query = this.sessions.get(sessionId)?.query
+    if (!query) {
+      throw new AgentRequestError('agent_error', t('agentRun.notRunning', { agent: 'Claude Code' }))
+    }
+    if (!query.getTaskOutput) {
+      throw new AgentRequestError('agent_error', t('claude.noTaskOutput'))
+    }
+    const read = await query.getTaskOutput(taskId)
+    const output = typeof read.output === 'string' ? read.output : ''
+    const cut = output.length > TASK_OUTPUT_LIMIT
+    return {
+      output: cut ? output.slice(-TASK_OUTPUT_LIMIT) : output,
+      truncated: cut || read.truncated === true,
+    }
+  }
+
+  async sideQuestion(
+    sessionId: string,
+    ask: SideQuestion,
+    events: SideAnswerEvents,
+    signal: AbortSignal,
+  ): Promise<SideAnswer> {
+    const session = await this.ready(sessionId)
+    const query = session.query
+    if (!query) {
+      throw new AgentRequestError('agent_error', t('agentRun.notRunning', { agent: 'Claude Code' }))
+    }
+    if (!query.askSideQuestion) throw new SideQuestionUnsupported()
+    if (ask.images && ask.images.length > 0) {
+      throw new SideQuestionUnsupported('Claude Code side questions do not accept images')
+    }
+    if (sideOverridesDiffer(session.config, ask)) {
+      throw new SideQuestionUnsupported(
+        'Claude Code native side questions cannot override model, effort, or fast mode',
+      )
+    }
+    this.context.hooks.traffic('out', { method: 'askSideQuestion', sessionId })
+    const history = ask.history.map((turn) => ({ question: turn.question, response: turn.answer }))
+    const answer = await query.askSideQuestion(nativeSidePrompt(ask.question), {
+      ...(history.length > 0 ? { history } : {}),
+      signal,
+    })
+    if (!answer || typeof answer.response !== 'string') return { text: '', synthetic: true }
+    if (answer.synthetic) return { text: answer.response, synthetic: true }
+    events.text(answer.response)
+    return { text: answer.response, synthetic: false }
+  }
+
+  // Options.
+
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    await this.setConfigOption(sessionId, MODE_OPTION_ID, modeId)
+  }
+
+  async setConfigOption(
+    sessionId: string,
+    optionId: string,
+    value: string | boolean,
+  ): Promise<ConfigOption[]> {
+    const session = await this.ready(sessionId)
+    await this.applyOption(session, optionId, value)
+    return session.config
+  }
+
+  async setPromptSuggestionsPaused(sessionId: string, paused: boolean): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (!session?.suggestionsEnabled || session.suggestionsPaused === paused) return
+    const query = session.query
+    if (!query?.setPromptSuggestionsPaused) return
+    session.suggestionsPaused = paused
+    try {
+      await query.setPromptSuggestionsPaused(paused)
+    } catch {
+      // Older Claude Code CLIs reject unknown control requests; revert state and ignore quietly.
+      session.suggestionsPaused = !paused
+    }
+  }
+
+  private async applyOption(
+    session: Session,
+    optionId: string,
+    value: string | boolean,
+  ): Promise<void> {
+    const query = session.query!
+    switch (optionId) {
+      case OPTION_IDS.mode:
+        if (typeof value !== 'string' || !session.modes.includes(value as PermissionMode)) break
+        await query.setPermissionMode(value as PermissionMode)
+        this.setChoice(session, 'mode', value)
+        return
+      case OPTION_IDS.model: {
+        if (typeof value !== 'string') break
+        const resolved =
+          value === DEFAULT_MODEL
+            ? DEFAULT_MODEL
+            : (resolveListedModel(session.models, value, { allowDefault: true })?.value ?? value)
+        await query.setModel(resolved === DEFAULT_MODEL ? undefined : resolved)
+        session.choices.model = resolved
+        // The effort and fast mode a model offers are its own: a chosen effort it lacks goes to the
+        // nearest lower level it offers, else to its default.
+        const levels =
+          session.customEffortLevels !== undefined
+            ? [...session.customEffortLevels]
+            : effortLevelsForModel(session.models, resolved)
+        const effort = session.choices.effort
+        if (effort !== DEFAULT_EFFORT && !levels.includes(effort)) {
+          const carried = carriedEffort(levels, effort)
+          session.choices.effort = DEFAULT_EFFORT
+          if (carried !== null) {
+            try {
+              await this.applyFlags(session, { effortLevel: carried })
+              session.choices.effort = carried
+            } catch (error) {
+              this.context.hooks.log(
+                'warn',
+                `Could not carry effort ${effort}: ${errorText(error)}`,
+              )
+            }
+          }
+        }
+        session.config = buildConfig(
+          session.models,
+          session.choices,
+          session.modes,
+          session.ultracodeDefault,
+          session.inheritedEffort,
+          session.customEffortLevels,
+        )
+        return
+      }
+      case OPTION_IDS.effort:
+        if (typeof value !== 'string') break
+        await this.applyFlags(session, { effortLevel: value === DEFAULT_EFFORT ? null : value })
+        session.choices.effort = value
+        session.config = buildConfig(
+          session.models,
+          session.choices,
+          session.modes,
+          session.ultracodeDefault,
+          session.inheritedEffort,
+          session.customEffortLevels,
+        )
+        return
+      case OPTION_IDS.fast:
+        await this.applyFlags(session, { fastMode: value === true })
+        session.choices.fast = value === true
+        session.config = buildConfig(
+          session.models,
+          session.choices,
+          session.modes,
+          session.ultracodeDefault,
+          session.inheritedEffort,
+          session.customEffortLevels,
+        )
+        return
+      case OPTION_IDS.ultracode: {
+        if (value !== 'default' && typeof value !== 'boolean') break
+        const ultracode = value === 'default' ? this.inheritedUltracode(session) : value
+        await query.applyFlagSettings({ ultracode })
+        session.choices.ultracode = value
+        session.config = buildConfig(
+          session.models,
+          session.choices,
+          session.modes,
+          session.ultracodeDefault,
+          session.inheritedEffort,
+          session.customEffortLevels,
+        )
+        return
+      }
+    }
+    throw new AgentRequestError(
+      'agent_error',
+      t('agentRun.noOptionTakes', { option: optionId, value: String(value) }),
+      INVALID_PARAMS,
+    )
+  }
+
+  /** Flag settings, with the effective ultracode sent again: an effort change without it turns it off. */
+  private async applyFlags(session: Session, settings: FlagSettings): Promise<void> {
+    const ultracode =
+      session.choices.ultracode === 'default'
+        ? this.inheritedUltracode(session)
+        : session.choices.ultracode
+    await session.query!.applyFlagSettings({ ...settings, ultracode })
+  }
+
+  /** The value a default choice inherits; unknown is refused rather than taken as off. */
+  private inheritedUltracode(session: Session): boolean {
+    if (session.ultracodeDefault === null) {
+      throw new AgentRequestError('agent_error', t('claude.ultracodeUnknown'), INVALID_PARAMS)
+    }
+    return session.ultracodeDefault
+  }
+
+  /**
+   * Claude Code's guess at the next prompt, which comes after the turn went idle. One that comes
+   * once the next turn started is about the turn before it.
+   */
+  private suggested(session: Session, message: PromptSuggestionMessage): void {
+    if (session.options.hidden || session.turn || session.busy) return
+    if (typeof message.suggestion !== 'string' || !message.suggestion.trim()) return
+    const text = message.suggestion
+    this.deliver({
+      sessionId: session.id,
+      map: () => ({ patches: [], effects: [{ kind: 'suggestion', text }] }),
+    })
+  }
+
+  /** Tells the session how many jobs will wake it later, when that changed. */
+  private scheduled(session: Session, jobs: number): void {
+    if (session.jobs === jobs) return
+    session.jobs = jobs
+    this.deliver({
+      sessionId: session.id,
+      map: () => ({ patches: [], effects: [{ kind: 'scheduled', jobs }] }),
+    })
+  }
+
+  /** A model the user switched to in Claude Code, with `/model` or its picker, is their choice. */
+  private modelSwitched(session: Session, switched: PostModelSwitchHookInput): void {
+    if (switched.source !== 'command' && switched.source !== 'picker') return
+    const model = settingsModel(session.models, switched.requested_model)
+    if (session.choices.model === model) return
+    session.choices.model = model
+    session.config = buildConfig(
+      session.models,
+      session.choices,
+      session.modes,
+      session.ultracodeDefault,
+      session.inheritedEffort,
+      session.customEffortLevels,
+    )
+    const config = session.config
+    this.deliver({
+      sessionId: session.id,
+      map: (ctx) => ({
+        patches: [
+          {
+            op: 'session.update',
+            changes: { config: mergeConfig(ctx.thread.session.config, config) },
+          },
+        ],
+        effects: [],
+      }),
+    })
+  }
+
+  /** Records a choice Claude Code made or took, such as the mode a plan's approval set. */
+  private setChoice(session: Session, id: 'mode', value: string): void {
+    if (session.choices[id] === value) return
+    session.choices[id] = value
+    if (value !== 'plan') session.buildMode = value as PermissionMode
+    session.config = buildConfig(
+      session.models,
+      session.choices,
+      session.modes,
+      session.ultracodeDefault,
+      session.inheritedEffort,
+      session.customEffortLevels,
+    )
+  }
+
+  // Permissions.
+
+  private async canUseTool(
+    session: Session,
+    toolName: string,
+    input: Record<string, unknown>,
+    permission: ToolPermissionContext,
+  ): Promise<PermissionResult> {
+    const own = permission.agentID && this.children.get(permission.agentID) === session.id
+    const targetId = own ? permission.agentID! : session.id
+    const target = this.targets.get(targetId)
+    if (!target) return permissionResult(null, input, permission)
+    // 会话已切到完全访问时，对运行中回合或已启动原生子代理仍发来的普通工具审批自动放行；
+    // 提问（AskUserQuestion）与退出计划审批（ExitPlanMode）始终保留给用户确认。
+    // 同时对 `call_kettu_tool` 解包：仅查询 schema 或调用 Kettu 已标记自动放行的内置只读/自确认工具时自动放行。
+    const gatewayAutoAllow =
+      toolName === `mcp__${SERVICE_NAME}__${GATEWAY_TOOL}` &&
+      input.server == null &&
+      typeof input.tool === 'string' &&
+      (input.arguments == null || session.kettuAutoAllow.has(input.tool))
+    if (
+      gatewayAutoAllow ||
+      (session.choices.mode === 'bypassPermissions' &&
+        toolName !== 'AskUserQuestion' &&
+        toolName !== 'ExitPlanMode')
+    ) {
+      const options = permissionOptions(toolName, permission, session.modes)
+      const ctx = target.context()
+      const output = session.mapper.permissionTool(
+        ctx,
+        { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
+        targetId,
+      )
+      const entryId = toolEntryId(ctx, permission.toolUseID)
+      if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+        const denied = await target.checkPermissionPlugin(
+          {
+            toolCallId: permission.toolUseID,
+            toolEntryId: entryId,
+            output,
+            options,
+            ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+          },
+          permission.signal,
+        )
+        if (denied !== null) {
+          const picked = optionAnswer(denied)
+          return permissionResult(
+            picked === 'cancelled' ? null : picked.optionId,
+            input,
+            permission,
+          )
+        }
+      }
+      target.apply(output)
+      target.apply(session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'))
+      return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
+    }
+    if (targetId === session.id)
+      return this.ask(session, target, targetId, toolName, input, permission)
+    // A subagent waits while any of its permissions is open, as its parent's card shows.
+    const open = (this.asking.get(targetId) ?? 0) + 1
+    this.asking.set(targetId, open)
+    if (open === 1)
+      for (const delivery of session.mapper.waiting(targetId, true)) this.deliver(delivery)
+    try {
+      return await this.ask(session, target, targetId, toolName, input, permission)
+    } finally {
+      const left = (this.asking.get(targetId) ?? 1) - 1
+      if (left > 0) this.asking.set(targetId, left)
+      else {
+        this.asking.delete(targetId)
+        // Withdrawn, the subagent is being stopped rather than running on.
+        if (!permission.signal.aborted) {
+          for (const delivery of session.mapper.waiting(targetId, false)) this.deliver(delivery)
+        }
+      }
+    }
+  }
+
+  private async ask(
+    session: Session,
+    target: SessionTarget,
+    targetId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+    permission: ToolPermissionContext,
+  ): Promise<PermissionResult> {
+    if (toolName === 'AskUserQuestion')
+      return this.askQuestions(session, target, targetId, input, permission)
+    const plan = toolName === 'ExitPlanMode'
+    const options = permissionOptions(
+      toolName,
+      permission,
+      session.modes,
+      plan ? this.buildMode(session, target) : undefined,
+    )
+    const ctx = target.context()
+    const output = session.mapper.permissionTool(
+      ctx,
+      { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
+      targetId,
+    )
+    const entryId = toolEntryId(ctx, permission.toolUseID)
+    const mcpOrigin = mcpCallOf(toolName)
+    let picked: { optionId: string; note?: string } | null
+    try {
+      const answer = optionAnswer(
+        await target.requestPermission(
+          {
+            toolCallId: permission.toolUseID,
+            toolEntryId: entryId,
+            output,
+            options,
+            ...(plan ? { plan: typeof input.plan === 'string' ? input.plan : '' } : {}),
+            ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+            ...(mcpOrigin && mcpOrigin.direct
+              ? { mcpTool: { server: mcpOrigin.server, tool: mcpOrigin.tool, rawInput: input } }
+              : {}),
+          },
+          permission.signal,
+        ),
+      )
+      picked = answer === 'cancelled' ? null : answer
+    } catch {
+      // Withdrawn: Claude Code no longer waits for the answer.
+      return permissionResult(null, input, permission)
+    }
+    const optionId = picked?.optionId ?? null
+    const result = plan
+      ? planResult(picked, input, permission)
+      : permissionResult(optionId, input, permission)
+    if (result.behavior === 'allow') {
+      target.apply(session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'))
+      const mode = optionId ? answeredMode(optionId) : null
+      if (mode) this.setChoice(session, 'mode', mode)
+    }
+    return result
+  }
+
+  /**
+   * The mode a plan's approval starts with chosen: the last one the session used before it
+   * planned; for a session that started in plan mode, the one its agent's new sessions start in.
+   */
+  private buildMode(session: Session, target: SessionTarget): PermissionMode {
+    const candidates = [session.buildMode, target.startMode(), session.openMode]
+    const offered = candidates.find(
+      (mode): mode is PermissionMode =>
+        typeof mode === 'string' &&
+        BUILD_MODES.includes(mode as PermissionMode) &&
+        session.modes.includes(mode as PermissionMode),
+    )
+    return offered ?? 'default'
+  }
+
+  /**
+   * AskUserQuestion's questions as one card, answered together; Claude Code takes the answers
+   * keyed by question, and a question the user skipped has none. Something else is the user's own
+   * words in the card; a client without the card's questions sends an option id instead, which
+   * answers the first question alone or, for Something else, waits for the next message.
+   */
+  private async askQuestions(
+    session: Session,
+    target: SessionTarget,
+    targetId: string,
+    input: Record<string, unknown>,
+    permission: ToolPermissionContext,
+  ): Promise<PermissionResult> {
+    const { toolUseID } = permission
+    const questions = askedQuestions(input)
+    if (!questions) return { behavior: 'deny', message: QUESTION_UNREADABLE, toolUseID }
+    const block = { type: 'tool_use' as const, id: toolUseID, name: 'AskUserQuestion', input }
+    const ctx = target.context()
+    const output = session.mapper.permissionTool(ctx, block, targetId)
+    const entryId = toolEntryId(ctx, toolUseID)
+    let answer: PermissionAnswer
+    try {
+      answer = await target.requestPermission(
+        {
+          toolCallId: toolUseID,
+          toolEntryId: entryId,
+          output,
+          options: questionOptions(questions[0]!),
+          questions: pendingQuestions(questions),
+        },
+        permission.signal,
+      )
+    } catch {
+      return permissionResult(null, input, permission)
+    }
+    if (answer === 'cancelled' || 'values' in answer)
+      return permissionResult(null, input, permission)
+    let answers: Record<string, string>
+    if ('answers' in answer) {
+      answers = questionAnswers(questions, answer.answers)
+      if (Object.keys(answers).length === 0) {
+        return { behavior: 'deny', message: QUESTIONS_SKIPPED, toolUseID }
+      }
+    } else {
+      const chosen = questions[0]!.options[Number(answer.optionId.replace(/^answer:/, ''))]
+      if (answer.optionId === OTHER_ANSWER || !chosen) {
+        return { behavior: 'deny', message: ANSWER_IN_REPLY, toolUseID }
+      }
+      answers = { [questions[0]!.question]: chosen.label }
+    }
+    target.apply(session.mapper.toolStatus(target.context(), toolUseID, 'in_progress'))
+    return { behavior: 'allow', updatedInput: { ...input, answers }, toolUseID }
+  }
+
+  // MCP servers' requests.
+
+  /**
+   * An MCP server's form or page as a card, answered with the form's values or by opening the page.
+   * A page the user opened stays in progress until its server reports it done.
+   */
+  private async elicit(
+    session: Session,
+    request: ElicitationRequest,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<ElicitationResult> {
+    const target = this.targets.get(session.id)
+    if (!target || session.quiet) return { action: 'decline' }
+    const server = request.displayName || request.serverName
+    let elicitation: PendingElicitation
+    if (request.mode === 'url') {
+      // Only a web page is offered; anything else could open a program on the user's computer.
+      if (!request.url || !isWebUrl(request.url)) return { action: 'decline' }
+      elicitation = { kind: 'url', server, message: request.message, url: request.url }
+    } else {
+      const fields = formFields(request.requestedSchema ?? {})
+      if (!fields) {
+        this.context.hooks.ignored(session.id, `a form from ${server} that Kettu cannot show`)
+        return { action: 'decline' }
+      }
+      elicitation = { kind: 'form', server, message: request.message, fields }
+    }
+    const ctx = target.context()
+    const entryId = ctx.nextId()
+    const entry: ToolEntry = {
+      kind: 'tool',
+      id: entryId,
+      title:
+        request.title ||
+        t(elicitation.kind === 'url' ? 'elicitation.urlTitle' : 'elicitation.formTitle', {
+          server,
+        }),
+      toolKind: 'other',
+      status: 'pending',
+      content: request.message ? [{ type: 'markdown', markdown: request.message }] : [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+      elicitation: {
+        server,
+        kind: elicitation.kind,
+        ...(elicitation.kind === 'url' ? { url: elicitation.url } : {}),
+      },
+    }
+    const options =
+      elicitation.kind === 'url'
+        ? [
+            { id: 'accept', name: t('elicitation.open'), kind: 'allow_once' as const },
+            { id: 'decline', name: t('elicitation.decline'), kind: 'reject_once' as const },
+          ]
+        : [
+            { id: 'accept', name: t('elicitation.submit'), kind: 'allow_once' as const },
+            { id: 'decline', name: t('elicitation.decline'), kind: 'reject_once' as const },
+          ]
+    let result: ElicitationResult
+    try {
+      const answer = await target.requestPermission(
+        {
+          toolCallId: `elicitation:${requestId}`,
+          toolEntryId: entryId,
+          output: { patches: [{ op: 'entry.add', entry }], effects: [] },
+          options,
+          elicitation,
+        },
+        signal,
+      )
+      if (answer === 'cancelled' || 'answers' in answer) result = { action: 'cancel' }
+      else if ('values' in answer) result = { action: 'accept', content: answer.values }
+      else result = { action: answer.optionId === 'accept' ? 'accept' : 'decline' }
+    } catch {
+      // Withdrawn: the SDK no longer waits for the answer.
+      return { action: 'cancel' }
+    }
+    let status: ToolEntry['status'] = result.action === 'cancel' ? 'cancelled' : 'completed'
+    if (result.action === 'accept' && elicitation.kind === 'url' && request.elicitationId) {
+      status = 'in_progress'
+      this.openPages.set(request.elicitationId, { targetId: session.id, entryId })
+      if (this.openPages.size > OPEN_PAGES) {
+        this.openPages.delete(this.openPages.keys().next().value!)
+      }
+    }
+    this.setStatus(target, entryId, status)
+    return result
+  }
+
+  private pageDone(message: ElicitationCompleteMessage): void {
+    const page = this.openPages.get(message.elicitation_id)
+    if (!page) return
+    this.openPages.delete(message.elicitation_id)
+    const target = this.targets.get(page.targetId)
+    if (target) this.setStatus(target, page.entryId, 'completed')
+  }
+
+  private setStatus(target: SessionTarget, entryId: string, status: ToolEntry['status']): void {
+    const entry = target.context().thread.byId[entryId]
+    if (entry?.kind !== 'tool' || entry.status === status) return
+    target.apply({
+      patches: [{ op: 'entry.update', id: entryId, changes: { status } }],
+      effects: [],
+    })
+  }
+
+  // Reports.
+
+  /** The plan limits, and the account with them, which Settings reads together. */
+  async readLimits(): Promise<PlanLimit[]> {
+    // Reported again even when unchanged, since the reader may have forgotten it.
+    this.account = null
+    // A session on a model provider answers for the provider, not the agent's own sign-in.
+    const open = [...this.sessions.values()].find(
+      (session) => session.query && !session.stale && !session.options.providerLaunch,
+    )
+    let temporary: Session | null = null
+    if (!open) {
+      try {
+        temporary = await this.temporary(os.tmpdir(), { hidden: 'limits' })
+      } catch (error) {
+        // The query can fail while the CLI already knows the sign-in. Ask it before giving up.
+        this.context.hooks.log(
+          'warn',
+          `Claude Code's plan limits could not be read: ${errorText(error)}`,
+        )
+        const account = await this.authStatus()
+        if (account) this.report(account)
+        return []
+      }
+    }
+    const query = open?.query ?? temporary?.query
+    try {
+      const account = query ? await this.readAccount(query) : null
+      if (account && account.kind !== 'account') return []
+      if (!query?.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET) return []
+      const answer = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+        skipBehaviors: true,
+      })
+      return mapUsageLimits(answer, Date.now())
+    } catch (error) {
+      this.context.hooks.log(
+        'warn',
+        `Claude Code's plan limits could not be read: ${errorText(error)}`,
+      )
+      return []
+    } finally {
+      if (temporary) await this.closeSession(temporary.id)
+    }
+  }
+
+  /** 读取并合并用户级 settings.json 与 settings.local.json，与 Claude Code 的生效优先级一致。 */
+  private async readUserSettings(): Promise<Record<string, unknown>> {
+    const folder = this.configFolder()
+    const [base, local] = await Promise.all([
+      readSettings(path.join(folder, 'settings.json')).catch(() => ({})),
+      readSettings(path.join(folder, 'settings.local.json')).catch(() => ({})),
+    ])
+    return mergeClaudeSettings(base, local)
+  }
+
+  /** The account a query runs under; Claude Code's own status tells when it is signed out. */
+  private async readAccount(query: Query): Promise<AgentAccount | null> {
+    const settings = await this.readUserSettings()
+    const configured = configuredClaudeAccount(this.env, settings, process.platform)
+    if (configured) {
+      this.report(configured)
+      return configured
+    }
+    let info: AccountInfo | undefined
+    try {
+      info = await query.accountInfo()
+    } catch (error) {
+      this.context.hooks.log('warn', `Claude Code's account could not be read: ${errorText(error)}`)
+    }
+    const account = mapAccount(info) ?? (await this.authStatus(settings))
+    if (account) this.report(account)
+    return account
+  }
+
+  private async authStatus(
+    preloadedSettings?: Record<string, unknown>,
+  ): Promise<AgentAccount | null> {
+    const env = this.env
+    const settings = preloadedSettings ?? (await this.readUserSettings())
+    const configured = configuredClaudeAccount(env, settings, process.platform)
+    if (configured) return configured
+    if (!this.cli) return null
+    const child = this.context.spawn({
+      command: this.cli,
+      args: ['auth', 'status', '--json'],
+      env,
+      signal: AbortSignal.timeout(AUTH_STATUS_MS),
+    })
+    let stdout = ''
+    child.stdout?.on('data', (chunk: Buffer) => (stdout += chunk.toString()))
+    child.stderr?.resume()
+    try {
+      // Signed out, it exits with 1 and still writes its status.
+      await new Promise<void>((resolve, reject) => {
+        child.once('error', reject)
+        child.once('close', () => resolve())
+      })
+    } catch (error) {
+      this.context.hooks.log('warn', `claude auth status failed: ${errorText(error)}`)
+      return null
+    }
+    return mapAuthStatus(stdout, {
+      authToken: hasClaudeAuthToken(env, settings, process.platform),
+      customBaseUrl: hasCustomClaudeBaseUrl(env, settings, process.platform),
+    })
+  }
+
+  async readContext(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions,
+  ): Promise<ContextBreakdown> {
+    const open = this.sessions.get(sessionId)
+    const live = open?.query && !open.stale ? open : null
+    const temporary = live
+      ? null
+      : await this.temporary(cwd, { ...options, hidden: 'context' }, sessionId)
+    const query = (live ?? temporary)!.query!
+    try {
+      if (temporary) await this.serversConnected(query)
+      return mapContextUsage(await query.getContextUsage({ detail: 'summary' }), Date.now(), {
+        cwd,
+        home: os.homedir(),
+      })
+    } finally {
+      if (temporary) await this.closeSession(temporary.id)
+    }
+  }
+
+  /**
+   * Waits, up to a bound, for a query just opened to connect its MCP servers: Claude Code connects
+   * them after it starts, and its context breakdown leaves out the tools of those still connecting.
+   */
+  private async serversConnected(query: Query): Promise<void> {
+    const deadline = Date.now() + MCP_CONNECT_MS
+    while (Date.now() < deadline) {
+      try {
+        const servers = await query.mcpServerStatus()
+        if (!servers.some((server) => server.status === 'pending')) return
+      } catch (error) {
+        this.context.hooks.log(
+          'warn',
+          `Claude Code's MCP servers could not be read: ${errorText(error)}`,
+        )
+        return
+      }
+      await sleep(MCP_POLL_MS)
+    }
+    this.context.hooks.log(
+      'warn',
+      `Claude Code's MCP servers were still connecting after ${MCP_CONNECT_MS} ms; the context leaves their tools out`,
+    )
+  }
+
+  /** A query opened only to read from, which keeps no history: of `from`, when it is given. */
+  private temporary(cwd: string, options: SessionOptions, from?: string): Promise<Session> {
+    const id = randomUUID()
+    this.unregistered.add(id)
+    return this.open(id, cwd, options, {
+      resume: from !== undefined,
+      quiet: true,
+      ...(from ? { from } : {}),
+    })
+  }
+}
+
+/** The window Claude Code reported for a model of the session's, under any spelling of it. */
+function ownWindow(totals: Record<string, ModelUsage> | undefined, model: string): number | null {
+  if (!totals) return null
+  const exact = totals[model]?.contextWindow
+  if (exact) return exact
+  const canonical = canonicalClaudeModel(model)
+  for (const [key, usage] of Object.entries(totals)) {
+    if (usage.contextWindow && canonicalClaudeModel(key) === canonical) return usage.contextWindow
+  }
+  return null
+}
+
+/** The session's cost so far and its context window, after a result. */
+function usageOutput(ctx: MapperContext, cost: number, window: number | undefined): MapperOutput {
+  const previous = ctx.thread.session.usage
+  const size = window ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+  return {
+    patches: [
+      {
+        op: 'session.update',
+        changes: {
+          usage: {
+            used: previous?.used ?? 0,
+            size,
+            cost: Number.isFinite(cost)
+              ? { amount: cost, currency: 'USD' }
+              : (previous?.cost ?? null),
+            tokens: previous?.tokens ?? null,
+            ...(previous?.cache ? { cache: previous.cache } : {}),
+            ...(previous?.pending ? { pending: true } : {}),
+          },
+        },
+      },
+    ],
+    effects: [],
+  }
+}

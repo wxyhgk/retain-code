@@ -1,0 +1,1779 @@
+// The session router as a process: each session gets an adapter process of its own, started where
+// and with what the session asks.
+
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { killPosixTree } from './router'
+
+const ROUTER = path.resolve('src/backend/agent-host/session-router/router.ts')
+
+// An adapter that answers with what it was sent, its arguments and where it started; with
+// \`--help\` it prints \`AGENT_HELP\` and exits.
+const CHILD = `
+import { createInterface } from 'node:readline'
+if (process.argv.includes('--help')) {
+  process.stdout.write(process.env.AGENT_HELP ?? '')
+  process.exit(0)
+}
+let initParams = null
+const where = () => ({
+  cwd: process.cwd(),
+  electron: process.env.ELECTRON_RUN_AS_NODE ?? null,
+  pid: process.pid,
+  initParams,
+})
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') initParams = message.params
+  const seen = { params: message.params, args: process.argv.slice(2), ...where() }
+  const result =
+    message.method === 'session/new'
+      ? { sessionId: 'session-' + process.pid, _meta: seen }
+      : message.method === 'session/fork'
+        ? { sessionId: 'fork-' + process.pid, _meta: seen }
+        : message.method === 'initialize'
+          ? { protocolVersion: 1, agentCapabilities: {}, _meta: seen }
+          : { _meta: seen }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n')
+})
+`
+
+interface Seen {
+  params: Record<string, unknown>
+  args: string[]
+  cwd: string
+  electron: string | null
+  pid: number
+  initParams: Record<string, unknown> | null
+}
+
+const dirs: string[] = []
+const routers: ChildProcess[] = []
+
+afterEach(async () => {
+  for (const router of routers.splice(0)) {
+    router.stdin?.end()
+    if (router.exitCode === null) await new Promise((resolve) => router.once('exit', resolve))
+  }
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+async function startRouter(
+  options: {
+    folderPerSession?: boolean
+    sessionFlag?: string
+    sessionArgs?: readonly string[]
+    childArgs?: readonly string[]
+    help?: string
+    controlIdleMs?: number
+  } = {},
+) {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-')))
+  dirs.push(dir)
+  const child = path.join(dir, 'adapter.mjs')
+  await writeFile(child, CHILD)
+  // A copy of the runtime under another name stands for a program of another kind.
+  const program = path.join(dir, 'program')
+  await writeFile(program, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 })
+  const words = options.folderPerSession
+    ? ['--folder-per-session', program, child, ...(options.childArgs ?? [])]
+    : [process.execPath, child, ...(options.childArgs ?? [])]
+  if (options.controlIdleMs !== undefined) {
+    words.unshift(`--control-idle-ms=${options.controlIdleMs}`)
+  }
+  for (const arg of [...(options.sessionArgs ?? [])].reverse()) {
+    words.unshift(`--session-arg=${arg}`)
+  }
+  if (options.sessionFlag) words.unshift(`--session-flag=${options.sessionFlag}`)
+  const router = spawn(process.execPath, [ROUTER, ...words], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      AGENT_HELP: options.help ?? '',
+    },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  routers.push(router)
+  const waiting = new Map<number, (result: { _meta: Seen }) => void>()
+  createInterface({ input: router.stdout! }).on('line', (line) => {
+    const message = JSON.parse(line) as {
+      id?: number
+      result?: { _meta: Seen }
+      error?: { message: string }
+    }
+    if (message.error) {
+      waiting.get(message.id!)?.({ _meta: { error: message.error } } as never)
+      return
+    }
+    if (message.id === undefined) return
+    waiting.get(message.id)?.(message.result ?? { _meta: { error: message.error } as never })
+  })
+  let next = 1
+  const request = (method: string, params: unknown) =>
+    new Promise<{ sessionId?: string; _meta: Seen }>((resolve) => {
+      const id = next++
+      waiting.set(id, resolve)
+      router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+    })
+  return { request, dir }
+}
+
+describe('the session router', () => {
+  it.skipIf(process.platform === 'win32')(
+    "starts each session's process in its folder, for new, load and resume",
+    async () => {
+      const { request, dir } = await startRouter({ folderPerSession: true })
+      const control = await request('initialize', { protocolVersion: 1 })
+      expect(control._meta.cwd).toBe(dir)
+      const first = path.join(dir, 'first')
+      const second = path.join(dir, 'second')
+      await mkdir(first)
+      await mkdir(second)
+
+      const opened = await request('session/new', { cwd: first, mcpServers: [] })
+      expect(opened._meta.cwd).toBe(first)
+      // The runtime's switch to Node.js is not passed on to a program of another kind.
+      expect(opened._meta.electron).toBeNull()
+      const later = await request('session/prompt', { sessionId: opened.sessionId, prompt: [] })
+      expect(later._meta.cwd).toBe(first)
+
+      const loaded = await request('session/load', { sessionId: 'a', cwd: second, mcpServers: [] })
+      expect(loaded._meta.cwd).toBe(second)
+      const resumed = await request('session/resume', { sessionId: 'b', cwd: second })
+      expect(resumed._meta.cwd).toBe(second)
+      expect(resumed._meta.params).toEqual({ sessionId: 'b', cwd: second })
+      const afterResume = await request('session/prompt', { sessionId: 'b', prompt: [] })
+      expect(afterResume._meta.cwd).toBe(second)
+
+      const missing = await request('session/new', {
+        cwd: path.join(dir, 'gone'),
+        mcpServers: [],
+      })
+      expect(missing.sessionId).toBeUndefined()
+      // The failed request ended nothing else.
+      const still = await request('session/prompt', { sessionId: opened.sessionId, prompt: [] })
+      expect(still._meta.cwd).toBe(first)
+    },
+  )
+
+  it("starts a session's process with the session flag when asked, once its help lists it", async () => {
+    const help = 'Usage: agent acp [flags]\n  --dangerously-skip-permissions   Auto-approve all\n'
+    const { request } = await startRouter({ sessionFlag: '--dangerously-skip-permissions', help })
+    const control = await request('initialize', { protocolVersion: 1 })
+    expect(
+      (control as unknown as { _meta: Record<string, unknown> })._meta['sh.kettu/session-flag'],
+    ).toBe('--dangerously-skip-permissions')
+    expect(control._meta.args).not.toContain('--dangerously-skip-permissions')
+
+    const opened = await request('session/new', { cwd: '/repo', mcpServers: [] })
+    expect(opened._meta.args).not.toContain('--dangerously-skip-permissions')
+    const sessionId = opened.sessionId!
+
+    const flagged = await request('session/resume', {
+      sessionId,
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: { 'sh.kettu/session-flag': true, other: 1 },
+    })
+    expect(flagged._meta.args).toContain('--dangerously-skip-permissions')
+    expect(flagged._meta.params).toEqual({
+      sessionId,
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: { other: 1 },
+    })
+    const prompt = await request('session/prompt', { sessionId, prompt: [] })
+    expect(prompt._meta.args).toContain('--dangerously-skip-permissions')
+
+    const plain = await request('session/resume', { sessionId, cwd: '/repo', mcpServers: [] })
+    expect(plain._meta.args).not.toContain('--dangerously-skip-permissions')
+  })
+
+  it('refuses the session flag when its help does not list it or it was given none', async () => {
+    const unlisted = await startRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      help: 'Usage: agent acp\n  --dangerously-skip-permissions-later   Something else\n',
+    })
+    const control = await unlisted.request('initialize', { protocolVersion: 1 })
+    expect(
+      (control as unknown as { _meta: Record<string, unknown> })._meta['sh.kettu/session-flag'],
+    ).toBe(undefined)
+    const refused = await unlisted.request('session/resume', {
+      sessionId: 'a',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect((refused._meta as unknown as { error?: unknown }).error).toBeDefined()
+
+    const none = await startRouter()
+    await none.request('initialize', { protocolVersion: 1 })
+    const alsoRefused = await none.request('session/new', {
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect((alsoRefused._meta as unknown as { error?: unknown }).error).toBeDefined()
+    expect(alsoRefused.sessionId).toBeUndefined()
+  })
+
+  it("loads a sub-agent in its parent's process, which keeps it until the parent goes", async () => {
+    const { request } = await startRouter()
+    await request('initialize', { protocolVersion: 1 })
+    const parent = await request('session/new', { cwd: '/repo', mcpServers: [] })
+    const other = await request('session/new', { cwd: '/repo', mcpServers: [] })
+    const parentId = parent.sessionId!
+    const asParent = { _meta: { 'sh.kettu/parent-session': parentId, other: 1 } }
+
+    const loaded = await request('session/load', {
+      sessionId: 'child',
+      cwd: '/repo',
+      mcpServers: [],
+      ...asParent,
+    })
+    expect(loaded._meta.pid).toBe(parent._meta.pid)
+    expect(loaded._meta.params).toEqual({
+      sessionId: 'child',
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: { other: 1 },
+    })
+    const prompted = await request('session/prompt', { sessionId: 'child', prompt: [] })
+    expect(prompted._meta.pid).toBe(parent._meta.pid)
+    // A sub-agent of the sub-agent lives in the same process.
+    const nested = await request('session/load', {
+      sessionId: 'grandchild',
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: { 'sh.kettu/parent-session': 'child' },
+    })
+    expect(nested._meta.pid).toBe(parent._meta.pid)
+
+    // Closing the sub-agent leaves the parent's process running.
+    await request('session/close', { sessionId: 'child' })
+    const still = await request('session/prompt', { sessionId: parentId, prompt: [] })
+    expect(still._meta.pid).toBe(parent._meta.pid)
+    const gone = await request('session/prompt', { sessionId: 'child', prompt: [] })
+    expect((gone._meta as unknown as { error?: unknown }).error).toBeDefined()
+
+    // The parent's process going takes its sub-agents with it, and leaves the other session's.
+    await request('session/close', { sessionId: parentId })
+    const orphan = await request('session/prompt', { sessionId: 'grandchild', prompt: [] })
+    expect((orphan._meta as unknown as { error?: unknown }).error).toBeDefined()
+    const unrelated = await request('session/prompt', { sessionId: other.sessionId, prompt: [] })
+    expect(unrelated._meta.pid).toBe(other._meta.pid)
+
+    const unknown = await request('session/load', {
+      sessionId: 'lost',
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: { 'sh.kettu/parent-session': 'nobody' },
+    })
+    expect((unknown._meta as unknown as { error?: unknown }).error).toBeDefined()
+  })
+
+  it('keeps the runtime switch for a child that is the runtime itself', async () => {
+    const { request } = await startRouter()
+    await request('initialize', { protocolVersion: 1 })
+    const opened = await request('session/new', { cwd: '/repo', mcpServers: [] })
+    expect(opened._meta.electron).toBe('1')
+  })
+
+  it('routes per-session --app-data-dir isolated per worker and composes with --gemini-dir and sessionFlag', async () => {
+    const help = [
+      'Usage: agy acp [flags]',
+      '  --app-data-dir                    Path where application data is stored',
+      '  --dangerously-skip-permissions    Auto-approve all tool permission requests',
+      '  --gemini-dir                      Path where Gemini files are stored',
+    ].join('\n')
+    const { request } = await startRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      childArgs: ['--gemini-dir', '/work/.gemini'],
+      help,
+    })
+    const control = await request('initialize', { protocolVersion: 1 })
+    const initMeta = (control as unknown as { _meta: Record<string, unknown> })._meta
+    expect(initMeta['sh.kettu/session-flag']).toBe('--dangerously-skip-permissions')
+    expect(initMeta['sh.kettu/session-args']).toEqual(['--app-data-dir'])
+    expect(control._meta.args).toContain('--gemini-dir')
+    expect(control._meta.args).not.toContain('--app-data-dir')
+
+    // IDE session loads with --app-data-dir antigravity alongside --gemini-dir; internal _meta is stripped.
+    const ide = await request('session/load', {
+      sessionId: 'ide-1',
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' }, keep: 1 },
+    })
+    expect(ide._meta.args).toEqual(
+      expect.arrayContaining(['--gemini-dir', '/work/.gemini', '--app-data-dir', 'antigravity']),
+    )
+    expect(ide._meta.params).toEqual({
+      sessionId: 'ide-1',
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: { keep: 1 },
+    })
+
+    // CLI session gets its own worker without --app-data-dir (never reuses the IDE worker).
+    const cli = await request('session/load', {
+      sessionId: 'cli-1',
+      cwd: '/repo',
+      mcpServers: [],
+    })
+    expect(cli._meta.pid).not.toBe(ide._meta.pid)
+    expect(cli._meta.args).toEqual(expect.arrayContaining(['--gemini-dir', '/work/.gemini']))
+    expect(cli._meta.args).not.toContain('--app-data-dir')
+
+    // New sessions stay on default app_data_dir and get their own worker.
+    const fresh = await request('session/new', { cwd: '/repo', mcpServers: [] })
+    expect(fresh._meta.pid).not.toBe(ide._meta.pid)
+    expect(fresh._meta.args).not.toContain('--app-data-dir')
+
+    // Resuming the IDE session with full access composes both flags cleanly on a replaced worker.
+    const resumed = await request('session/resume', {
+      sessionId: 'ide-1',
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: {
+        'sh.kettu/session-flag': true,
+        'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+      },
+    })
+    expect(resumed._meta.pid).not.toBe(ide._meta.pid)
+    expect(resumed._meta.args).toEqual(
+      expect.arrayContaining([
+        '--gemini-dir',
+        '/work/.gemini',
+        '--dangerously-skip-permissions',
+        '--app-data-dir',
+        'antigravity',
+      ]),
+    )
+    expect(resumed._meta.params).toEqual({
+      sessionId: 'ide-1',
+      cwd: '/repo',
+      mcpServers: [],
+    })
+
+    // A sub-agent guest runs inside its parent's IDE worker with internal _meta stripped.
+    const guest = await request('session/load', {
+      sessionId: 'ide-child',
+      cwd: '/repo',
+      mcpServers: [],
+      _meta: {
+        'sh.kettu/parent-session': 'ide-1',
+        'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+      },
+    })
+    expect(guest._meta.pid).toBe(resumed._meta.pid)
+    expect(guest._meta.params).toEqual({ sessionId: 'ide-child', cwd: '/repo', mcpServers: [] })
+  })
+
+  it('rejects unsafe, unconfigured, or unlisted per-session value flags', async () => {
+    const { request } = await startRouter({
+      sessionArgs: ['--app-data-dir'],
+      help: 'Usage: agy acp\n  --app-data-dir   App data dir\n',
+    })
+    await request('initialize', { protocolVersion: 1 })
+
+    const traversal = await request('session/load', {
+      sessionId: 's1',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-args': { '--app-data-dir': '../escape' } },
+    })
+    expect((traversal._meta as unknown as { error?: unknown }).error).toBeDefined()
+
+    const unknownFlag = await request('session/load', {
+      sessionId: 's2',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-args': { '--other-flag': 'ok' } },
+    })
+    expect((unknownFlag._meta as unknown as { error?: unknown }).error).toBeDefined()
+
+    const unlisted = await startRouter({
+      sessionArgs: ['--app-data-dir'],
+      help: 'Usage: old-agy acp\n',
+    })
+    const init = await unlisted.request('initialize', { protocolVersion: 1 })
+    expect(
+      (init as unknown as { _meta: Record<string, unknown> })._meta['sh.kettu/session-args'],
+    ).toBeUndefined()
+    const rejected = await unlisted.request('session/load', {
+      sessionId: 's3',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+    })
+    expect((rejected._meta as unknown as { error?: unknown }).error).toBeDefined()
+  })
+
+  it('flushes crashed child stderr and preserves its non-zero exit code', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-crash-')))
+    dirs.push(dir)
+    const crashingChild = path.join(dir, 'crash.mjs')
+    await writeFile(
+      crashingChild,
+      `
+import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId: 's-crash' } }) + '\\n')
+    return
+  }
+  if (message.method === 'session/prompt') {
+    process.stderr.write('Error: ENOSPC: no space left on device, write\\n')
+    process.exit(42)
+  }
+})
+`,
+    )
+    const router = spawn(process.execPath, [ROUTER, process.execPath, crashingChild], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    routers.push(router)
+    let stderr = ''
+    router.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk
+    })
+    const exited = new Promise<number | null>((resolve) =>
+      router.once('exit', (code) => resolve(code)),
+    )
+    const waiting = new Map<number, () => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as { id?: number }
+      if (msg.id !== undefined) waiting.get(msg.id)?.()
+    })
+    const send = (id: number, method: string, params: unknown) =>
+      new Promise<void>((resolve) => {
+        waiting.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+    await send(1, 'initialize', { protocolVersion: 1 })
+    await send(2, 'session/new', { cwd: dir, mcpServers: [] })
+    router.stdin!.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 's-crash', prompt: [] } })}\n`,
+    )
+    const code = await exited
+    expect(code).toBe(42)
+    expect(stderr).toContain('ENOSPC: no space left on device')
+  })
+
+  it('preserves ACP v2 capabilities, returns -32002 for unknown sessions, and rejects JSON-RPC batches', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-v2-')))
+    dirs.push(dir)
+    const v2Child = path.join(dir, 'v2-adapter.mjs')
+    await writeFile(
+      v2Child,
+      `
+import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        protocolVersion: 2,
+        info: { name: 'v2-child', version: '1.0.0' },
+        capabilities: { session: {} },
+      },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'v2-1' } }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+})
+`,
+    )
+    const router = spawn(process.execPath, [ROUTER, process.execPath, v2Child], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+    const replies: Record<string, unknown>[] = []
+    const waiters = new Map<string, (msg: Record<string, unknown>) => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      replies.push(msg)
+      const key = String(msg.id)
+      const fn = waiters.get(key)
+      if (fn) {
+        waiters.delete(key)
+        fn(msg)
+      }
+    })
+    const sendRaw = (idKey: string, payload: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        waiters.set(idKey, resolve)
+        router.stdin!.write(`${JSON.stringify(payload)}\n`)
+      })
+
+    const init = await sendRaw('1', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: 2, info: { name: 'test', version: '1.0' }, capabilities: {} },
+    })
+    expect(init.result).toEqual({
+      protocolVersion: 2,
+      info: { name: 'v2-child', version: '1.0.0' },
+      capabilities: { session: {} },
+    })
+    expect((init.result as Record<string, unknown>).agentCapabilities).toBeUndefined()
+
+    const missing = await sendRaw('2', {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/prompt',
+      params: { sessionId: 'does-not-exist', prompt: [{ type: 'text', text: 'hi' }] },
+    })
+    expect(missing.error).toEqual({
+      code: -32002,
+      message: 'Unknown session does-not-exist',
+      data: { sessionId: 'does-not-exist' },
+    })
+
+    const batch = await sendRaw('null', [
+      { jsonrpc: '2.0', id: 3, method: 'session/list', params: {} },
+    ])
+    expect(batch).toMatchObject({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600 },
+    })
+  })
+
+  it('isolates concurrent session/new, session/load, and overlapping prompts for single-session adapters (issue #3427)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-cb-')))
+    dirs.push(dir)
+    const singleSessionChild = path.join(dir, 'single-session-adapter.mjs')
+    // Mimics CodeBuddy Code's per-connection singleton admission slot and single active prompt:
+    // any second session/new or session/load in the same process fails immediately, and a second
+    // prompt while one is running fails immediately.
+    await writeFile(
+      singleSessionChild,
+      `
+import { createInterface } from 'node:readline'
+let admitted = false
+let activeSession = null
+let prompting = false
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new' || message.method === 'session/load') {
+    if (admitted) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32603, message: 'session admission overwritten in same process' },
+      }) + '\\n')
+      return
+    }
+    admitted = true
+    const sessionId = message.method === 'session/load'
+      ? message.params.sessionId
+      : 'new-' + process.pid
+    activeSession = sessionId
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: message.method === 'session/new' ? { sessionId, pid: process.pid } : { pid: process.pid },
+      }) + '\\n')
+    }, 30)
+    return
+  }
+  if (message.method === 'session/prompt') {
+    if (prompting || message.params.sessionId !== activeSession) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32603, message: 'prompt collided on shared process' },
+      }) + '\\n')
+      return
+    }
+    prompting = true
+    setTimeout(() => {
+      prompting = false
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: { stopReason: 'end_turn', pid: process.pid, sessionId: activeSession },
+      }) + '\\n')
+    }, 60)
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+})
+`,
+    )
+
+    const router = spawn(process.execPath, [ROUTER, process.execPath, singleSessionChild], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      }
+    })
+    let next = 1
+    const send = (method: string, params: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const id = next++
+        waiters.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+
+    const init = await send('initialize', { protocolVersion: 1 })
+    expect(
+      (init.result as { agentCapabilities?: { sessionCapabilities?: { close?: unknown } } })
+        .agentCapabilities?.sessionCapabilities?.close,
+    ).toEqual({})
+
+    // Fire session/new and session/load concurrently (matching the 2 ms gap in issue #3427).
+    const [created, loaded] = await Promise.all([
+      send('session/new', { cwd: dir, mcpServers: [] }),
+      send('session/load', { sessionId: 'existing-session', cwd: dir, mcpServers: [] }),
+    ])
+    expect(created.error).toBeUndefined()
+    expect(loaded.error).toBeUndefined()
+    const createdResult = created.result as { sessionId: string; pid: number }
+    const loadedResult = loaded.result as { pid: number }
+    expect(createdResult.pid).not.toBe(loadedResult.pid)
+
+    // Start a prompt on the loaded session and concurrently open and prompt a third session.
+    const promptA = send('session/prompt', {
+      sessionId: 'existing-session',
+      prompt: [{ type: 'text', text: 'first' }],
+    })
+    const third = await send('session/new', { cwd: dir, mcpServers: [] })
+    expect(third.error).toBeUndefined()
+    const thirdResult = third.result as { sessionId: string; pid: number }
+    expect(thirdResult.pid).not.toBe(loadedResult.pid)
+    const promptB = send('session/prompt', {
+      sessionId: thirdResult.sessionId,
+      prompt: [{ type: 'text', text: 'second' }],
+    })
+
+    const [resA, resB] = await Promise.all([promptA, promptB])
+    expect(resA.error).toBeUndefined()
+    expect(resB.error).toBeUndefined()
+    expect(resA.result).toMatchObject({ stopReason: 'end_turn', sessionId: 'existing-session' })
+    expect(resB.result).toMatchObject({ stopReason: 'end_turn', sessionId: thirdResult.sessionId })
+  })
+
+  it('retires an idle control child and respawns a single initialized one on demand', async () => {
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const waitForExit = async (pid: number, timeoutMs = 4_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (!isAlive(pid)) return
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error(`Process ${pid} did not exit within ${timeoutMs} ms`)
+    }
+
+    const { request } = await startRouter({ controlIdleMs: 80 })
+    const initParams = { protocolVersion: 1, clientInfo: { name: 'test', version: '1.0' } }
+    const init = await request('initialize', initParams)
+    const firstControlPid = init._meta.pid
+
+    const opened = await request('session/new', { cwd: '/repo', mcpServers: [] })
+    const sessionPid = opened._meta.pid
+    expect(sessionPid).not.toBe(firstControlPid)
+
+    // The idle control child exits cleanly without disturbing live session children.
+    await waitForExit(firstControlPid)
+    const prompted = await request('session/prompt', { sessionId: opened.sessionId, prompt: [] })
+    expect(prompted._meta.pid).toBe(sessionPid)
+
+    // Concurrent control requests after retirement share one freshly initialized control child.
+    const [listed, authed, deleted] = await Promise.all([
+      request('session/list', {}),
+      request('auth/status', {}),
+      request('session/delete', { sessionId: 'other-session' }),
+    ])
+    const secondControlPid = listed._meta.pid
+    expect(secondControlPid).not.toBe(firstControlPid)
+    expect(secondControlPid).not.toBe(sessionPid)
+    expect(authed._meta.pid).toBe(secondControlPid)
+    expect(deleted._meta.pid).toBe(secondControlPid)
+    expect(listed._meta.initParams).toEqual(initParams)
+
+    // The respawned control child retires again once idle.
+    await waitForExit(secondControlPid)
+    const stillPrompting = await request('session/prompt', {
+      sessionId: opened.sessionId,
+      prompt: [],
+    })
+    expect(stillPrompting._meta.pid).toBe(sessionPid)
+  })
+
+  it('keeps the control child alive while a control request awaits a host response', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-ctrl-busy-')))
+    dirs.push(dir)
+    const childScript = path.join(dir, 'auth-adapter.mjs')
+    await writeFile(
+      childScript,
+      `
+import { createInterface } from 'node:readline'
+const pending = new Map()
+let next = 1
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: {}, _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'authenticate') {
+    const reqId = next++
+    pending.set(reqId, message.id)
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: reqId,
+      method: 'elicitation/create',
+      params: { url: 'https://example.test/auth' },
+    }) + '\\n')
+    return
+  }
+  if (message.method === undefined && message.id !== undefined) {
+    const callerId = pending.get(message.id)
+    if (callerId !== undefined) {
+      pending.delete(message.id)
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: callerId,
+        result: { ok: true, pid: process.pid, hostAnswer: message.result },
+      }) + '\\n')
+    }
+  }
+})
+`,
+    )
+    const router = spawn(
+      process.execPath,
+      [ROUTER, '--control-idle-ms=60', process.execPath, childScript],
+      { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'] },
+    )
+    routers.push(router)
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (msg.method === 'elicitation/create' && msg.id !== undefined) {
+        // Delay the host response well past the 60 ms control idle timeout.
+        setTimeout(() => {
+          router.stdin!.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { accepted: true } })}\n`,
+          )
+        }, 180)
+        return
+      }
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      }
+    })
+    let next = 1
+    const send = (method: string, params: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const id = next++
+        waiters.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+
+    const init = await send('initialize', { protocolVersion: 1 })
+    const controlPid = (init.result as { _meta: { pid: number } })._meta.pid
+    const auth = await send('authenticate', { methodId: 'oauth' })
+    expect(auth.error).toBeUndefined()
+    expect(auth.result).toEqual({
+      ok: true,
+      pid: controlPid,
+      hostAnswer: { accepted: true },
+    })
+
+    // Once authenticate settles, the idle timer retires the control child cleanly.
+    const deadline = Date.now() + 4_000
+    let exited = false
+    while (Date.now() < deadline) {
+      try {
+        process.kill(controlPid, 0)
+      } catch {
+        exited = true
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(exited).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'kills descendant processes on POSIX when a hung session child ignores EOF',
+    async () => {
+      const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-tree-')))
+      dirs.push(dir)
+      const childScript = path.join(dir, 'hung-tree-adapter.mjs')
+      await writeFile(
+        childScript,
+        `
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+
+let grandchild = null
+// Keep stdin open and stay alive past EOF until forcibly killed.
+const keepAlive = setInterval(() => {}, 60_000)
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { delete: {} } } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], {
+      stdio: 'ignore',
+    })
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'hung-1', pid: process.pid, grandchildPid: grandchild.pid },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/delete') {
+    clearInterval(keepAlive)
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+})
+`,
+      )
+      const router = spawn(process.execPath, [ROUTER, process.execPath, childScript], {
+        cwd: dir,
+        stdio: ['pipe', 'pipe', 'inherit'],
+      })
+      routers.push(router)
+      const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+      createInterface({ input: router.stdout! }).on('line', (line) => {
+        const msg = JSON.parse(line) as Record<string, unknown>
+        if (typeof msg.id === 'number') {
+          const fn = waiters.get(msg.id)
+          if (fn) {
+            waiters.delete(msg.id)
+            fn(msg)
+          }
+        }
+      })
+      let next = 1
+      const send = (method: string, params: unknown) =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          const id = next++
+          waiters.set(id, resolve)
+          router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+        })
+
+      await send('initialize', { protocolVersion: 1 })
+      const opened = await send('session/new', { cwd: dir, mcpServers: [] })
+      const { pid, grandchildPid } = opened.result as { pid: number; grandchildPid: number }
+      expect(pid).toBeGreaterThan(0)
+      expect(grandchildPid).toBeGreaterThan(0)
+
+      // Deleting the session ends the hung child via endChildAndWait -> killChild -> killPosixTree.
+      const deleted = await send('session/delete', { sessionId: 'hung-1' })
+      expect(deleted.error).toBeUndefined()
+
+      const isAlive = (targetPid: number): boolean => {
+        try {
+          process.kill(targetPid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      const deadline = Date.now() + 4_000
+      while (Date.now() < deadline && (isAlive(pid) || isAlive(grandchildPid))) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      try {
+        expect(isAlive(pid)).toBe(false)
+        expect(isAlive(grandchildPid)).toBe(false)
+      } finally {
+        for (const leftover of [grandchildPid, pid]) {
+          try {
+            process.kill(leftover, 'SIGKILL')
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+    },
+    15_000,
+  )
+
+  it('forks sessions in an isolated worker process and routes subsequent prompts to the fork', async () => {
+    const { dir, request } = await startRouter({
+      folderPerSession: true,
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      help: [
+        '  --dangerously-skip-permissions  Auto-approve',
+        '  --app-data-dir                  Data directory',
+      ].join('\n'),
+    })
+    const mainDir = path.join(dir, 'main-project')
+    await mkdir(mainDir)
+    await request('initialize', { protocolVersion: 1 })
+
+    const main = await request('session/new', { cwd: mainDir, mcpServers: [] })
+    const forked = await request('session/fork', {
+      sessionId: main.sessionId,
+      cwd: mainDir,
+      mcpServers: [],
+      _meta: {
+        'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+        keep: true,
+      },
+    })
+    expect(forked.sessionId).toMatch(/^fork-\d+$/)
+    expect(forked._meta.pid).not.toBe(main._meta.pid)
+    expect(forked._meta.cwd).toBe(mainDir)
+    expect(forked._meta.args).toContain('--app-data-dir')
+    expect(forked._meta.args).toContain('antigravity')
+    expect(forked._meta.params._meta).toEqual({ keep: true })
+
+    // 后续对分支与主会话的 prompt 分别路由到各自独立进程，互不干扰。
+    const forkPrompt = await request('session/prompt', { sessionId: forked.sessionId, prompt: [] })
+    const mainPrompt = await request('session/prompt', { sessionId: main.sessionId, prompt: [] })
+    expect(forkPrompt._meta.pid).toBe(forked._meta.pid)
+    expect(mainPrompt._meta.pid).toBe(main._meta.pid)
+
+    // 带 sh.kettu/wait-exit 关闭分支会话时，返回前分支子进程已彻底退出，且主会话仍存活。
+    await request('session/close', {
+      sessionId: forked.sessionId,
+      _meta: { 'sh.kettu/wait-exit': true },
+    })
+    let forkAlive = true
+    try {
+      process.kill(forked._meta.pid, 0)
+    } catch {
+      forkAlive = false
+    }
+    expect(forkAlive).toBe(false)
+
+    const mainStillAlive = await request('session/prompt', {
+      sessionId: main.sessionId,
+      prompt: [],
+    })
+    expect(mainStillAlive._meta.pid).toBe(main._meta.pid)
+  })
+
+  it('reports per-session child process identity in _meta for new, load, resume, fork, and guest sessions', async () => {
+    const { dir, request } = await startRouter()
+    await request('initialize', { protocolVersion: 1 })
+
+    const readProc = (response: unknown) =>
+      ((response as { _meta?: Record<string, unknown> })._meta?.['sh.kettu/session-process'] as
+        { pid: number; startedAt: number } | undefined) ?? null
+
+    const created = await request('session/new', { cwd: dir, mcpServers: [] })
+    const createdProc = readProc(created)
+    expect(createdProc?.pid).toBe(created._meta.pid)
+    expect(createdProc?.startedAt).toBeGreaterThan(0)
+
+    const guest = await request('session/load', {
+      sessionId: 'guest-1',
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/parent-session': created.sessionId },
+    })
+    expect(readProc(guest)).toEqual(createdProc)
+
+    const loaded = await request('session/load', {
+      sessionId: 'standalone-load',
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(loaded)?.pid).toBe(loaded._meta.pid)
+    expect(readProc(loaded)?.pid).not.toBe(createdProc?.pid)
+
+    const resumed = await request('session/resume', {
+      sessionId: 'standalone-load',
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(resumed)?.pid).toBe(resumed._meta.pid)
+    expect(readProc(resumed)?.pid).not.toBe(loaded._meta.pid)
+
+    const forked = await request('session/fork', {
+      sessionId: created.sessionId,
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(forked)?.pid).toBe(forked._meta.pid)
+    expect(readProc(forked)?.pid).not.toBe(createdProc?.pid)
+  })
+
+  it('routes set_config_option, set_mode, and full-access resume on a forked session without Unknown session (#4288)', async () => {
+    const { dir, request } = await startRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      help: [
+        '  --dangerously-skip-permissions  Auto-approve',
+        '  --app-data-dir                  Data directory',
+      ].join('\n'),
+    })
+    await request('initialize', { protocolVersion: 1 })
+
+    const main = await request('session/new', { cwd: dir, mcpServers: [] })
+
+    // 1. 普通分支后立即修改审批配置与模式，均命中分支独立子进程且不报 Unknown session。
+    const forked = await request('session/fork', {
+      sessionId: main.sessionId,
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(forked.sessionId).toMatch(/^fork-\d+$/)
+    expect(forked._meta.pid).not.toBe(main._meta.pid)
+    expect(forked._meta.args).not.toContain('--dangerously-skip-permissions')
+
+    const setModeOption = await request('session/set_config_option', {
+      sessionId: forked.sessionId,
+      configId: 'mode',
+      value: 'accept-edits',
+    })
+    expect(setModeOption._meta.pid).toBe(forked._meta.pid)
+    expect(setModeOption._meta.params).toMatchObject({
+      sessionId: forked.sessionId,
+      configId: 'mode',
+      value: 'accept-edits',
+    })
+
+    const setModelOption = await request('session/set_config_option', {
+      sessionId: forked.sessionId,
+      configId: 'model',
+      value: 'claude',
+    })
+    expect(setModelOption._meta.pid).toBe(forked._meta.pid)
+
+    const setLegacyMode = await request('session/set_mode', {
+      sessionId: forked.sessionId,
+      modeId: 'plan',
+    })
+    expect(setLegacyMode._meta.pid).toBe(forked._meta.pid)
+
+    // 2. 分支会话经 session/resume 切换完全访问后，路由更新到新子进程且源会话进程不受影响。
+    const resumedFull = await request('session/resume', {
+      sessionId: forked.sessionId,
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect(resumedFull._meta.pid).not.toBe(forked._meta.pid)
+    expect(resumedFull._meta.args).toContain('--dangerously-skip-permissions')
+
+    const afterResumeConfig = await request('session/set_config_option', {
+      sessionId: forked.sessionId,
+      configId: 'thought_level',
+      value: 'high',
+    })
+    expect(afterResumeConfig._meta.pid).toBe(resumedFull._meta.pid)
+
+    // 3. 带 sh.kettu/session-flag 的分支一步以完全访问启动，并剥离内部元信息。
+    const fullFork = await request('session/fork', {
+      sessionId: main.sessionId,
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/session-flag': true, keep: 'yes' },
+    })
+    expect(fullFork.sessionId).toMatch(/^fork-\d+$/)
+    expect(fullFork._meta.args).toContain('--dangerously-skip-permissions')
+    expect(fullFork._meta.params._meta).toEqual({ keep: 'yes' })
+
+    const fullForkConfig = await request('session/set_config_option', {
+      sessionId: fullFork.sessionId,
+      configId: 'model',
+      value: 'gemini',
+    })
+    expect(fullForkConfig._meta.pid).toBe(fullFork._meta.pid)
+
+    const mainCheck = await request('session/set_config_option', {
+      sessionId: main.sessionId,
+      configId: 'mode',
+      value: 'default',
+    })
+    expect(mainCheck._meta.pid).toBe(main._meta.pid)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects empty sessionId on session/fork and preserves the live child when resume fails folder check',
+    async () => {
+      const { dir, request } = await startRouter({ folderPerSession: true })
+      await request('initialize', { protocolVersion: 1 })
+
+      const emptyFork = await request('session/fork', { sessionId: '', cwd: dir, mcpServers: [] })
+      expect(
+        (emptyFork._meta as { error?: { code: number; message: string } }).error,
+      ).toMatchObject({
+        code: -32602,
+        message: 'session/fork names no session',
+      })
+
+      const live = await request('session/new', { cwd: dir, mcpServers: [] })
+      const failedResume = await request('session/resume', {
+        sessionId: live.sessionId,
+        cwd: path.join(dir, 'missing-folder'),
+        mcpServers: [],
+      })
+      expect(
+        (failedResume._meta as { error?: { data?: { reason?: string } } }).error?.data?.reason,
+      ).toBe('folder_missing')
+
+      // 目录校验失败不应误杀原活进程，后续配置更新仍正常命中原进程。
+      const stillAlive = await request('session/set_config_option', {
+        sessionId: live.sessionId,
+        configId: 'mode',
+        value: 'plan',
+      })
+      expect(stillAlive._meta.pid).toBe(live._meta.pid)
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'exits cleanly on host stdout EPIPE without crashing and tears down active child processes (#4960)',
+    async () => {
+      const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-epipe-')))
+      dirs.push(dir)
+      const chattyChild = path.join(dir, 'chatty-adapter.mjs')
+      await writeFile(
+        chattyChild,
+        `
+import { createInterface } from 'node:readline'
+const keepAlive = setInterval(() => {}, 60_000)
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: {}, _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'epipe-session', _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/prompt') {
+    // 持续向 router stdout 刷出多条通知，确保在宿主关闭 stdout 后触发真实异步 EPIPE。
+    let count = 0
+    const burst = setInterval(() => {
+      count += 1
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 'epipe-session', chunk: 'x'.repeat(16_384), seq: count },
+      }) + '\\n')
+      if (count >= 20) clearInterval(burst)
+    }, 10)
+  }
+})
+process.stdin.on('end', () => {
+  clearInterval(keepAlive)
+  process.exit(0)
+})
+`,
+      )
+      const router = spawn(process.execPath, [ROUTER, process.execPath, chattyChild], {
+        cwd: dir,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      routers.push(router)
+      let stderr = ''
+      router.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+        stderr += chunk
+      })
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve) => router.once('exit', (code, signal) => resolve({ code, signal })),
+      )
+      const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+      const reader = createInterface({ input: router.stdout! })
+      reader.on('line', (line) => {
+        const msg = JSON.parse(line) as Record<string, unknown>
+        if (typeof msg.id === 'number') {
+          const fn = waiters.get(msg.id)
+          if (fn) {
+            waiters.delete(msg.id)
+            fn(msg)
+          }
+        }
+      })
+      const send = (id: number, method: string, params: unknown) =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          waiters.set(id, resolve)
+          router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+        })
+
+      await send(1, 'initialize', { protocolVersion: 1 })
+      const opened = await send(2, 'session/new', { cwd: dir, mcpServers: [] })
+      const childPid = (opened.result as { _meta: { pid: number } })._meta.pid
+      expect(childPid).toBeGreaterThan(0)
+
+      // 保持 router.stdin 打开，主动销毁 router.stdout 读端，然后触发高频写入以产生异步 EPIPE。
+      reader.close()
+      router.stdout!.destroy()
+      router.stdin!.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 'epipe-session', prompt: [] } })}\n`,
+      )
+
+      const outcome = await exited
+      expect(outcome.code).toBe(0)
+      expect(outcome.signal).toBeNull()
+      expect(stderr).not.toContain('Unhandled')
+      expect(stderr).not.toContain('EPIPE')
+
+      const isAlive = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      const deadline = Date.now() + 3_000
+      while (Date.now() < deadline && isAlive(childPid)) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(isAlive(childPid)).toBe(false)
+    },
+    10_000,
+  )
+
+  it('routes session/list with per-session --app-data-dir through an isolated idle-retired control child (#4986)', async () => {
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const waitForExit = async (pid: number, timeoutMs = 4_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (!isAlive(pid)) return
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error(`Process ${pid} did not exit within ${timeoutMs} ms`)
+    }
+
+    const help = [
+      'Usage: agy acp [flags]',
+      '  --app-data-dir   Path where application data is stored',
+      '  --gemini-dir     Path where Gemini files are stored',
+    ].join('\n')
+    const { request } = await startRouter({
+      sessionArgs: ['--app-data-dir'],
+      childArgs: ['--gemini-dir', '/work/.gemini'],
+      help,
+      controlIdleMs: 120,
+    })
+    const init = await request('initialize', { protocolVersion: 1 })
+    const defaultPid = init._meta.pid
+
+    // Default session/list stays on the default control child without --app-data-dir.
+    const cliList = await request('session/list', {})
+    expect(cliList._meta.pid).toBe(defaultPid)
+    expect(cliList._meta.args).not.toContain('--app-data-dir')
+
+    // Scoped session/list spawns a dedicated control child with --app-data-dir and strips internal _meta.
+    const [deskA, deskB] = await Promise.all([
+      request('session/list', {
+        _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' }, keep: 1 },
+      }),
+      request('session/list', {
+        _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+      }),
+    ])
+    expect(deskA._meta.pid).not.toBe(defaultPid)
+    expect(deskB._meta.pid).toBe(deskA._meta.pid)
+    expect(deskA._meta.args).toEqual(
+      expect.arrayContaining(['--gemini-dir', '/work/.gemini', '--app-data-dir', 'antigravity']),
+    )
+    expect(deskA._meta.params).toEqual({ _meta: { keep: 1 } })
+    expect(deskB._meta.params).toEqual({})
+
+    // Unsafe session-args on session/list are rejected without spawning a child.
+    const bad = await request('session/list', {
+      _meta: { 'sh.kettu/session-args': { '--app-data-dir': '../escape' } },
+    })
+    expect((bad._meta as unknown as { error?: unknown }).error).toBeDefined()
+
+    // Scoped control child retires cleanly once idle.
+    await waitForExit(deskA._meta.pid)
+  })
+
+  it('isolates unexpected exit of a scoped control child so live sessions stay intact (#4986)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-scoped-crash-')))
+    dirs.push(dir)
+    const childScript = path.join(dir, 'scoped-crash.mjs')
+    await writeFile(
+      childScript,
+      `
+import { createInterface } from 'node:readline'
+if (process.argv.includes('--help')) {
+  process.stdout.write('  --app-data-dir  App data dir\\n')
+  process.exit(0)
+}
+const crashOnList = process.argv.includes('antigravity-idea')
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: {}, _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'live-' + process.pid, _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/list' && crashOnList) {
+    process.exit(1)
+  }
+  process.stdout.write(JSON.stringify({
+    jsonrpc: '2.0',
+    id: message.id,
+    result: { ok: true, _meta: { pid: process.pid } },
+  }) + '\\n')
+})
+`,
+    )
+    const router = spawn(
+      process.execPath,
+      [ROUTER, '--session-arg=--app-data-dir', process.execPath, childScript],
+      { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] },
+    )
+    routers.push(router)
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      }
+    })
+    const send = (id: number, method: string, params: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        waiters.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+
+    await send(1, 'initialize', { protocolVersion: 1 })
+    const live = await send(2, 'session/new', { cwd: dir, mcpServers: [] })
+    const liveId = (live.result as { sessionId: string }).sessionId
+
+    // Scoped control child crashes during session/list: only that call errors.
+    const failedList = await send(3, 'session/list', {
+      _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity-idea' } },
+    })
+    expect(failedList.error).toBeDefined()
+
+    // Existing live session and default session/list remain completely healthy.
+    const promptRes = await send(4, 'session/prompt', { sessionId: liveId, prompt: [] })
+    expect(promptRes.error).toBeUndefined()
+    const okList = await send(5, 'session/list', {})
+    expect(okList.error).toBeUndefined()
+  })
+
+  it('preserves raw U+2028 and U+2029 payloads across host stdin, child stdout, CRLF, and split UTF-8 chunks (#5194)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-u2028-')))
+    dirs.push(dir)
+    const childScript = path.join(dir, 'u2028-child.mjs')
+    await writeFile(
+      childScript,
+      `
+import { StringDecoder } from 'node:string_decoder'
+const decoder = new StringDecoder('utf8')
+let buf = ''
+process.stdin.on('data', (chunk) => {
+  buf += decoder.write(chunk)
+  for (;;) {
+    const nl = buf.indexOf('\\n')
+    if (nl === -1) break
+    const line = buf.slice(0, nl).replace(/\\r$/, '')
+    buf = buf.slice(nl + 1)
+    if (!line.trim()) continue
+    const msg = JSON.parse(line)
+    if (msg.method === 'initialize') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n')
+      continue
+    }
+    if (msg.method === 'session/new') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'u2028-session' } }) + '\\n')
+      continue
+    }
+    if (msg.method === 'session/prompt') {
+      // Emit a child notification containing raw unescaped UTF-8 U+2028 and U+2029 with CRLF.
+      const notif = JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: msg.params.sessionId, text: 'child\\u2028line\\u2029para' },
+      }) + '\\r\\n'
+      const rawBytes = Buffer.from(notif, 'utf8')
+      // Split right inside the 3-byte UTF-8 sequence for U+2028 (0xE2 0x80 0xA8).
+      const seqIdx = rawBytes.indexOf(Buffer.from([0xe2, 0x80, 0xa8]))
+      process.stdout.write(rawBytes.subarray(0, seqIdx + 2))
+      process.stdout.write(rawBytes.subarray(seqIdx + 2))
+      // Echo the prompt payload back with raw unescaped U+2028/U+2029.
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { echoed: msg.params.prompt },
+      }) + '\\n')
+    }
+  }
+})
+`,
+    )
+    const router = spawn(process.execPath, [ROUTER, process.execPath, childScript], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    routers.push(router)
+
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    const notifications: Record<string, unknown>[] = []
+    let outBuf = ''
+    router.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      outBuf += chunk
+      for (;;) {
+        const nl = outBuf.indexOf('\n')
+        if (nl === -1) break
+        const line = outBuf.slice(0, nl).replace(/\r$/, '')
+        outBuf = outBuf.slice(nl + 1)
+        if (!line.trim()) continue
+        const msg = JSON.parse(line) as Record<string, unknown>
+        if (typeof msg.id === 'number') {
+          const fn = waiters.get(msg.id)
+          if (fn) {
+            waiters.delete(msg.id)
+            fn(msg)
+          }
+        } else {
+          notifications.push(msg)
+        }
+      }
+    })
+
+    const sendRaw = (id: number, payload: Buffer) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        waiters.set(id, resolve)
+        // Split right inside U+2028 (0xE2 0x80 0xA8) if present to verify streaming UTF-8 decoding.
+        const seqIdx = payload.indexOf(Buffer.from([0xe2, 0x80, 0xa8]))
+        if (seqIdx >= 0) {
+          router.stdin!.write(payload.subarray(0, seqIdx + 1))
+          router.stdin!.write(payload.subarray(seqIdx + 1))
+        } else {
+          router.stdin!.write(payload)
+        }
+      })
+
+    await sendRaw(
+      1,
+      Buffer.from(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } })}\n`,
+        'utf8',
+      ),
+    )
+    const opened = await sendRaw(
+      2,
+      Buffer.from(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: dir, mcpServers: [] } })}\r\n`,
+        'utf8',
+      ),
+    )
+    const sessionId = (opened.result as { sessionId: string }).sessionId
+
+    const textWithSeparators = 'hello\u2028line-sep\u2029para-sep'
+    const rawWire = Buffer.from(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'session/prompt',
+        params: { sessionId, prompt: [{ type: 'text', text: textWithSeparators }] },
+      })}\r\n`,
+      'utf8',
+    )
+    // Confirm the wire bytes actually contain raw unescaped UTF-8 U+2028 and U+2029.
+    expect(rawWire.includes(Buffer.from([0xe2, 0x80, 0xa8]))).toBe(true)
+    expect(rawWire.includes(Buffer.from([0xe2, 0x80, 0xa9]))).toBe(true)
+
+    const promptRes = await sendRaw(3, rawWire)
+    expect(promptRes.error).toBeUndefined()
+    expect(promptRes.result).toEqual({
+      echoed: [{ type: 'text', text: textWithSeparators }],
+    })
+    expect(notifications).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId, text: 'child\u2028line\u2029para' },
+    })
+  })
+
+  it('logs malformed JSON-RPC lines from host and child to stderr without hanging subsequent calls (#5194)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-badjson-')))
+    dirs.push(dir)
+    const childScript = path.join(dir, 'badjson-child.mjs')
+    await writeFile(
+      childScript,
+      `
+let buf = ''
+process.stdin.setEncoding('utf8').on('data', (chunk) => {
+  buf += chunk
+  for (;;) {
+    const nl = buf.indexOf('\\n')
+    if (nl === -1) break
+    const line = buf.slice(0, nl).replace(/\\r$/, '')
+    buf = buf.slice(nl + 1)
+    if (!line.trim()) continue
+    const msg = JSON.parse(line)
+    if (msg.method === 'initialize') {
+      process.stdout.write('not-valid-child-json\\n')
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n')
+      continue
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
+  }
+})
+`,
+    )
+    const router = spawn(process.execPath, [ROUTER, process.execPath, childScript], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    routers.push(router)
+
+    let stderr = ''
+    router.stderr!.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk
+    })
+
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    let outBuf = ''
+    router.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      outBuf += chunk
+      for (;;) {
+        const nl = outBuf.indexOf('\n')
+        if (nl === -1) break
+        const line = outBuf.slice(0, nl).replace(/\r$/, '')
+        outBuf = outBuf.slice(nl + 1)
+        if (!line.trim()) continue
+        const msg = JSON.parse(line) as Record<string, unknown>
+        if (typeof msg.id === 'number') {
+          waiters.get(msg.id)?.(msg)
+          waiters.delete(msg.id)
+        }
+      }
+    })
+
+    const send = (id: number, method: string, params: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        waiters.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+
+    // Send a malformed line from host first, then a valid initialize request.
+    router.stdin!.write('{broken-host-json\n')
+    const initRes = await send(1, 'initialize', { protocolVersion: 1 })
+    expect(initRes.error).toBeUndefined()
+    await expect.poll(() => stderr).toContain('failed to parse host JSON-RPC line')
+    await expect.poll(() => stderr).toContain('failed to parse child JSON-RPC line')
+  })
+})
+
+describe('killPosixTree', () => {
+  it('kills rootPid and descendants when live and owned by selfPid', async () => {
+    const killed: Array<[number, NodeJS.Signals]> = []
+    await killPosixTree(100, () => false, {
+      selfPid: 50,
+      readPs: async () => ['  50   1', ' 100  50', ' 101 100', ' 102 101', ' 200   1'].join('\n'),
+      kill: (pid, signal) => {
+        killed.push([pid, signal])
+      },
+    })
+    expect(killed).toEqual([
+      [100, 'SIGKILL'],
+      [101, 'SIGKILL'],
+      [102, 'SIGKILL'],
+    ])
+  })
+
+  it('skips ps and kills nothing when isExited() is already true', async () => {
+    const readPs = vi.fn(async () => ' 100 50\n')
+    const kill = vi.fn()
+    await killPosixTree(100, () => true, { selfPid: 50, readPs, kill })
+    expect(readPs).not.toHaveBeenCalled()
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('skips walking descendants and skips killing rootPid when isExited() flips true during ps', async () => {
+    let exited = false
+    const kill = vi.fn()
+    await killPosixTree(100, () => exited, {
+      selfPid: 50,
+      readPs: async () => {
+        exited = true
+        return [' 100  50', ' 101 100'].join('\n')
+      },
+      kill,
+    })
+    expect(kill).not.toHaveBeenCalled()
+
+    // Also skips fallback SIGKILL when ps fails/times out after child already exited.
+    exited = false
+    await killPosixTree(100, () => exited, {
+      selfPid: 50,
+      readPs: async () => {
+        exited = true
+        throw new Error('ps timed out')
+      },
+      kill,
+    })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('refuses to walk or kill a recycled rootPid whose ppid is not selfPid', async () => {
+    const kill = vi.fn()
+    await killPosixTree(100, () => false, {
+      selfPid: 50,
+      // PID 100 was recycled under an unrelated parent (999) with its own child (101).
+      readPs: async () => ['  50   1', ' 100 999', ' 101 100'].join('\n'),
+      kill,
+    })
+    expect(kill).not.toHaveBeenCalled()
+
+    // Also skips when rootPid is absent from ps altogether.
+    await killPosixTree(100, () => false, {
+      selfPid: 50,
+      readPs: async () => ['  50   1', ' 101 100'].join('\n'),
+      kill,
+    })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('falls back to killing only rootPid when ps fails and the child has not exited', async () => {
+    const killed: Array<[number, NodeJS.Signals]> = []
+    await killPosixTree(100, () => false, {
+      selfPid: 50,
+      readPs: async () => {
+        throw new Error('ENOENT')
+      },
+      kill: (pid, signal) => {
+        killed.push([pid, signal])
+      },
+    })
+    expect(killed).toEqual([[100, 'SIGKILL']])
+  })
+})
+
+describe('sh.kettu/reuse-child guest sessions', () => {
+  it('reuses an active session child without spawning a new process and closes cleanly', async () => {
+    const { dir, request } = await startRouter({ folderPerSession: true })
+    await request('initialize', { protocolVersion: 1 })
+
+    // With no active session child, reuse-child fails without spawning a process.
+    const empty = await request('session/new', {
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/reuse-child': true },
+    })
+    expect((empty._meta as unknown as { error?: { message: string } }).error?.message).toMatch(
+      /No active session process/i,
+    )
+
+    // Open a real session child, then open a reuse-child guest inside the same PID.
+    const host = await request('session/new', { cwd: dir, mcpServers: [] })
+    expect(host.sessionId).toBeTruthy()
+    const hostPid = host._meta.pid
+
+    const guest = await request('session/new', {
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/reuse-child': true },
+    })
+    expect(guest._meta.pid).toBe(hostPid)
+    // Internal router metadata is stripped before reaching the adapter.
+    expect(guest._meta.params._meta).toBeUndefined()
+
+    // Closing the guest forwards session/close without killing the host session process.
+    await request('session/close', { sessionId: guest.sessionId })
+    const followUp = await request('session/prompt', {
+      sessionId: host.sessionId,
+      prompt: [{ type: 'text', text: 'still alive' }],
+    })
+    expect(followUp._meta.pid).toBe(hostPid)
+  })
+})
