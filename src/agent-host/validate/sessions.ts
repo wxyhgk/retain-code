@@ -16,20 +16,17 @@ import type { RemoteStarterRef } from '@shared/host-dispatch'
 import { parseFromSession, type FromSession } from '@shared/thread'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
+import { checkWorktreeBranch } from '../worktrees/names'
 import { validateOptionalSessionProvider } from '../providers/agent-validate'
 import {
   ACP_ID_CHARS,
-  BOT_CONTEXT_CHARS,
   HASH,
   ID_CHARS,
-  KEPT_SESSIONS,
-  RAW_HANDLE_CHARS,
-  SEARCH_QUERY_CHARS,
-  SHOWN_SESSIONS,
   STAKED_SESSIONS,
   TEXT_CHARS,
   absolutePath,
   agentId,
+  baseRef,
   configValues,
   fields,
   flag,
@@ -41,12 +38,43 @@ import {
   optionalString,
   position,
   promptContent,
+  repositoryPaths,
   sessionId,
   shortcuts,
   string,
-  worktreeRequest,
   type Validators,
 } from './shared'
+
+// A remote Bot work session's delivery note: the role file and a few lines around it.
+const BOT_CONTEXT_CHARS = 24_000
+
+// Sessions with a draft, which the one-time removal keeps.
+const KEPT_SESSIONS = 10_000
+
+// The panes a split view shows at most, which a window reports as in front.
+const SHOWN_SESSIONS = 9
+
+// What a search of the conversations takes: a few words.
+const SEARCH_QUERY_CHARS = 200
+
+// A request's byte ranges; a request holds a few dozen lines at most.
+const RAW_HANDLE_CHARS = 16_384
+
+/** `sessions.create`'s new worktree: where it is cut from, branch name, and selected repositories. */
+function worktreeRequest(
+  value: unknown,
+  platform: Platform,
+): { base: string; branch?: string; repositories?: string[] } {
+  const o = fields(value)
+  const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
+  const repositories =
+    o.repositories === undefined ? undefined : repositoryPaths(o, 'repositories', platform, false)
+  return {
+    base: baseRef(o, 'base'),
+    ...(branch === undefined ? {} : { branch }),
+    ...(repositories === undefined ? {} : { repositories }),
+  }
+}
 
 export function sessionsValidators(platform: Platform) {
   const { session } = shortcuts(platform)

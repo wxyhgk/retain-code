@@ -1,25 +1,44 @@
 // Mini apps and their pages.
 
 import { APP_PAGE_LIMITS } from '@shared/app-pages'
-import { APP_LABEL_CHARS, APP_NAME_CHARS, APP_PERMISSIONS } from '@shared/mini-apps'
+import { APP_ID, APP_LABEL_CHARS, APP_NAME_CHARS, APP_PERMISSIONS } from '@shared/mini-apps'
 import type { Platform } from '@shared/platform'
 import { invalidParams } from '../errors'
 import {
+  BASE64,
   ID_CHARS,
   absolutePath,
   fields,
   flag,
-  miniAppId,
-  optionalBase64,
   optionalString,
-  shortcuts,
   string,
-  textRecord,
+  type Fields,
   type Validators,
 } from './shared'
 
+function miniAppId(o: Fields): string {
+  const id = string(o, 'id', ID_CHARS)
+  if (!APP_ID.test(id)) throw invalidParams('id is not the id of an app')
+  return id
+}
+
+/** Headers or protocols of a page's request: text alone, within what a server would take. */
+function textRecord(o: Fields, key: string): Record<string, string> {
+  const entries = Object.entries(fields(o[key]))
+  if (entries.length > 100 || entries.some(([, value]) => typeof value !== 'string')) {
+    throw invalidParams(`${key} must be at most 100 names with text`)
+  }
+  return Object.fromEntries(entries) as Record<string, string>
+}
+
+function optionalBase64(o: Fields, key: string, bytes: number): string | undefined {
+  const value = optionalString(o, key, Math.ceil(bytes / 3) * 4)
+  if (value !== undefined && !BASE64.test(value)) throw invalidParams(`${key} must be base64`)
+  return value
+}
+
 export function appsValidators(platform: Platform) {
-  const { app } = shortcuts(platform)
+  const app = (params: unknown): { id: string } => ({ id: miniAppId(fields(params)) })
   return {
     'apps.list': () => ({}),
     'apps.create': (params) => {

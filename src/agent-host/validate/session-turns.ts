@@ -1,10 +1,17 @@
 // A session's turns: prompts, the queue, retries, undo, rewind and side questions.
 
+import { type SideChatImageInput } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
 import { SESSION_DRAFT_CHARS } from '@shared/session-drafts'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import type { Platform } from '@shared/platform'
-import { PROMPT_BYTES } from '@shared/attachments'
+import {
+  IMAGE_BYTES,
+  MODEL_IMAGE_TYPES,
+  PROMPT_BYTES,
+  SIDE_IMAGE_LIMIT,
+  sentBytes,
+} from '@shared/attachments'
 import { QUEUED_COMMENTS_TEXT, isQueuedComments } from '@shared/thread'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
@@ -12,13 +19,9 @@ import { PROJECT_SCRIPT_ID_MAX, PROJECT_SCRIPT_ID_RE } from '@shared/project-scr
 import { validateOptionalSessionProvider } from '../providers/agent-validate'
 import {
   ACP_ID_CHARS,
+  BASE64,
+  HASH,
   ID_CHARS,
-  SHA256_HEX,
-  SIDE_QUESTION_CHARS,
-  SIDE_QUOTE_CHARS,
-  TURN_UNDO_DIGEST_LIMIT,
-  TURN_UNDO_PATH_CHARS,
-  TURN_UNDO_TOOL_LIMIT,
   agentId,
   configValues,
   fields,
@@ -31,13 +34,85 @@ import {
   promptContent,
   sessionId,
   shortcuts,
-  sideImages,
   string,
+  thumbnail,
   type Validators,
 } from './shared'
 
+const TURN_UNDO_TOOL_LIMIT = 500
+const TURN_UNDO_DIGEST_LIMIT = 1_000
+const TURN_UNDO_PATH_CHARS = 4_096
+const SHA256_HEX = /^[0-9a-f]{64}$/
+
+// A side question and the passage it quotes, which a hidden session gets with carried context.
+const SIDE_QUESTION_CHARS = 32_000
+const SIDE_QUOTE_CHARS = 16_000
+const SIDE_IMAGE_NAME_CHARS = 256
+const SIDE_IMAGE_MAX_BASE64 = sentBytes(IMAGE_BYTES)
+
+/** Validates optional image attachments on `sessions.sideAsk`. */
+function sideImages(value: unknown): { images?: SideChatImageInput[]; bytes: number } {
+  if (value === undefined) return { bytes: 0 }
+  if (!Array.isArray(value)) throw invalidParams('images must be an array')
+  if (value.length > SIDE_IMAGE_LIMIT) {
+    throw invalidParams(`images can hold at most ${SIDE_IMAGE_LIMIT} items`)
+  }
+  if (value.length === 0) return { bytes: 0 }
+  const out: SideChatImageInput[] = []
+  let totalBytes = 0
+  value.forEach((item: unknown, index) => {
+    const at = `images[${index}]`
+    const img = fields(item)
+    const mimeType = string(img, 'mimeType', ID_CHARS).toLowerCase()
+    if (!MODEL_IMAGE_TYPES.includes(mimeType)) {
+      throw invalidParams(`${at}: unsupported image type ${mimeType}`)
+    }
+    const name = optionalString(img, 'name', SIDE_IMAGE_NAME_CHARS)
+    const thumb = img.thumb === undefined ? undefined : thumbnail(img)
+    const hasData = img.data !== undefined
+    const hasBlob = img.blob !== undefined
+    if (hasData === hasBlob) {
+      throw invalidParams(`${at}: image must include either data or blob`)
+    }
+    if (hasData) {
+      const data = img.data
+      if (typeof data !== 'string' || data.length === 0 || !BASE64.test(data)) {
+        throw invalidParams(`${at}: image data must be base64`)
+      }
+      const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+      const decodedBytes = Math.floor((data.length * 3) / 4) - padding
+      if (data.length > SIDE_IMAGE_MAX_BASE64 || decodedBytes <= 0 || decodedBytes > IMAGE_BYTES) {
+        throw invalidParams(`${at}: image is larger than ${IMAGE_BYTES} bytes`)
+      }
+      totalBytes += data.length
+      out.push({
+        mimeType,
+        data,
+        ...(name !== undefined ? { name } : {}),
+        ...(thumb !== undefined ? { thumb } : {}),
+      })
+    } else {
+      const blob = string(img, 'blob', 64)
+      if (!HASH.test(blob)) {
+        throw invalidParams(`${at}: blob must be a sha256 hex digest`)
+      }
+      out.push({
+        blob,
+        mimeType,
+        ...(name !== undefined ? { name } : {}),
+        ...(thumb !== undefined ? { thumb } : {}),
+      })
+    }
+  })
+  return { images: out, bytes: totalBytes }
+}
+
 export function sessionTurnsValidators(platform: Platform) {
-  const { session, queueItem } = shortcuts(platform)
+  const { session } = shortcuts(platform)
+  const queueItem = (params: unknown): { sessionId: string; itemId: string } => {
+    const o = fields(params)
+    return { sessionId: sessionId(o), itemId: string(o, 'itemId', ID_CHARS) }
+  }
   return {
     'sessions.drafts': none,
     'sessions.setDraft': (params) => {

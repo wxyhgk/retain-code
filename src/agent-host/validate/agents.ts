@@ -1,8 +1,9 @@
 // Agents: sign-in, install and updates, API keys, model providers and their bindings.
 
-import { type AgentInstallMethod } from '@shared/agent-host'
+import { MAX_PINNED_MODELS, type AgentInstallMethod } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/report'
+import { type AgentId } from '@shared/thread'
 import { invalidParams } from '../errors'
 import {
   validateApiKeyValue,
@@ -25,25 +26,51 @@ import {
 } from '../providers/agent-validate'
 import {
   ID_CHARS,
-  INSTALL_METHODS,
   TEXT_CHARS,
   absolutePath,
   agentId,
   fields,
   flag,
   languageTag,
-  modelValues,
   none,
   optionalFlag,
   optionalString,
   sessionId,
   shortcuts,
   string,
+  type Fields,
   type Validators,
 } from './shared'
 
+const INSTALL_METHODS: ReadonlySet<unknown> = new Set<AgentInstallMethod['id']>([
+  'archive',
+  'brew',
+  'script',
+  'winget',
+  'npm',
+])
+
+// An agent's pinned models, each a value its model option takes, in their order.
+function modelValues(o: Fields, key: string): string[] {
+  const value = o[key]
+  if (!Array.isArray(value) || value.length > MAX_PINNED_MODELS) {
+    throw invalidParams(`${key} must be an array of at most ${MAX_PINNED_MODELS} models`)
+  }
+  const models = value.map((model: unknown, index) => {
+    const at = `${key}[${index}]`
+    return string({ [at]: model }, at, TEXT_CHARS)
+  })
+  if (new Set(models).size !== models.length) throw invalidParams(`${key} names a model twice`)
+  return models
+}
+
 export function agentsValidators(platform: Platform) {
-  const { agent, agentWithForce } = shortcuts(platform)
+  const { agent } = shortcuts(platform)
+  const agentWithForce = (params: unknown): { agentId: AgentId; force?: boolean } => {
+    const o = fields(params)
+    const force = optionalFlag(o, 'force')
+    return { agentId: agentId(o), ...(force !== undefined ? { force } : {}) }
+  }
   return {
     'agents.list': none,
     'agents.check': (params) => {

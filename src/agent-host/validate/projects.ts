@@ -13,6 +13,12 @@ import {
   folderNameErrorMessage,
   validateFolderName,
 } from '@shared/folder-name'
+import {
+  isProjectNewSessionWorkspace,
+  type ProjectWorktreeSettings,
+  type WorktreeInspection,
+  type WorktreeRepositoryInspection,
+} from '@shared/git'
 import type { Platform } from '@shared/platform'
 import {
   isValidProjectGroupId,
@@ -28,6 +34,9 @@ import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { validateProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { MAX_IGNORED_REPOSITORIES, normalizeRepositoryPath } from '../project-repositories'
 import { MAX_PROJECT_FOLDERS, PROJECT_NAME_MAX } from '../projects'
+import { MAX_WORKTREE_COPY_PATHS, MAX_WORKTREE_REPOSITORIES } from '../storage'
+import { checkIncludeEntry } from '../worktrees/copy'
+import { branchFromTemplate, checkWorktreeBranch } from '../worktrees/names'
 import {
   ID_CHARS,
   PATH_CHARS,
@@ -36,18 +45,124 @@ import {
   count,
   fields,
   flag,
-  inspection,
   none,
+  objectId,
   optionalString,
+  repositoryPaths,
   sessionId,
   shortcuts,
   string,
-  worktreeSettings,
   type Validators,
 } from './shared'
 
+const MAX_SETUP_COMMAND = 8192
+const MAX_TEMPLATE = 200
+
+/** The state the user was shown before removing a worktree. */
+function inspection(value: unknown, platform: Platform): WorktreeInspection {
+  const o = fields(value)
+  const head = o.head === null ? null : objectId(o, 'head')
+  let repositories: WorktreeRepositoryInspection[] | undefined
+  if (o.repositories !== undefined) {
+    if (!Array.isArray(o.repositories) || o.repositories.length > MAX_WORKTREE_REPOSITORIES) {
+      throw invalidParams(
+        `expected.repositories must be a list of at most ${MAX_WORKTREE_REPOSITORIES} items`,
+      )
+    }
+    repositories = o.repositories.map((item: unknown): WorktreeRepositoryInspection => {
+      const r = fields(item)
+      return {
+        repo: absolutePath(r, 'repo', platform),
+        path: absolutePath(r, 'path', platform),
+        exists: flag(r, 'exists'),
+        branchExists: flag(r, 'branchExists'),
+        head: r.head === null ? null : objectId(r, 'head'),
+        uncommitted: count(r, 'uncommitted'),
+        unpushed: count(r, 'unpushed'),
+        merged: flag(r, 'merged'),
+      }
+    })
+  }
+  return {
+    exists: flag(o, 'exists'),
+    branchExists: flag(o, 'branchExists'),
+    head,
+    uncommitted: count(o, 'uncommitted'),
+    unpushed: count(o, 'unpushed'),
+    merged: flag(o, 'merged'),
+    ...(repositories === undefined ? {} : { repositories }),
+  }
+}
+
+/** A project's worktree settings, each checked as the host will use it. */
+function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSettings {
+  const o = fields(value)
+  const template = o.branchTemplate
+  if (typeof template !== 'string' || template.length > MAX_TEMPLATE) {
+    throw invalidParams(t('validate.branchTemplate', { max: MAX_TEMPLATE }), { field: 'branch' })
+  }
+  // A template must give a usable name with and without an issue.
+  for (const issue of ['', '1']) {
+    checkWorktreeBranch(branchFromTemplate(template, { slug: 'slug', type: 'feat', issue }))
+  }
+  if (!Array.isArray(o.copy) || o.copy.length > MAX_WORKTREE_COPY_PATHS) {
+    throw invalidParams(t('validate.copyCount', { max: MAX_WORKTREE_COPY_PATHS }), {
+      field: 'copy',
+    })
+  }
+  const copy = o.copy.map((entry) => {
+    if (typeof entry !== 'string' || entry.length === 0 || entry.length > 1024) {
+      throw invalidParams(t('validate.copyPaths'), { field: 'copy' })
+    }
+    const checked = checkIncludeEntry(entry, platform)
+    if ('reason' in checked) {
+      throw invalidParams(
+        t('validate.copyEntry', { entry, reason: t(`worktree.includeProblem.${checked.problem}`) }),
+        { field: 'copy' },
+      )
+    }
+    return checked.path
+  })
+  const setup = o.setup
+  if (
+    setup !== null &&
+    (typeof setup !== 'string' ||
+      setup.trim() === '' ||
+      setup.length > MAX_SETUP_COMMAND ||
+      setup.includes('\0'))
+  ) {
+    throw invalidParams(t('validate.setupCommand', { max: MAX_SETUP_COMMAND }), { field: 'setup' })
+  }
+  let repositories: ProjectWorktreeSettings['repositories']
+  if (o.repositories !== undefined) {
+    if (o.repositories === 'all') {
+      repositories = 'all'
+    } else {
+      repositories = repositoryPaths(o, 'repositories', platform, true)
+    }
+  }
+  let defaultWorkspace: ProjectWorktreeSettings['defaultWorkspace']
+  if (o.defaultWorkspace !== undefined) {
+    if (!isProjectNewSessionWorkspace(o.defaultWorkspace)) {
+      throw invalidParams(t('validate.defaultWorkspace'), { field: 'defaultWorkspace' })
+    }
+    defaultWorkspace = o.defaultWorkspace
+  }
+  return {
+    branchTemplate: template,
+    copy: [...new Set(copy)],
+    setup,
+    waitForSetup: flag(o, 'waitForSetup'),
+    ...(repositories === undefined ? {} : { repositories }),
+    ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
+  }
+}
+
 export function projectsValidators(platform: Platform) {
-  const { folder, session } = shortcuts(platform)
+  const { session } = shortcuts(platform)
+  const folder = (params: unknown): { path: string } => ({
+    path: absolutePath(fields(params), 'path', platform),
+  })
   return {
     'projects.list': none,
     'projects.add': folder,

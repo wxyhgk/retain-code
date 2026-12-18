@@ -27,18 +27,46 @@ import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import {
   ID_CHARS,
-  ORIGIN_ANSWERS,
-  ORIGIN_DECISIONS,
   URL_CHARS,
-  callId,
   fields,
   flag,
-  isOrigin,
   optionalString,
   sessionId,
   string,
+  type Fields,
   type Validators,
 } from './shared'
+
+/** A browser call's or a site question's id, which the side that made it gave. */
+function callId(o: Fields, key: string): number {
+  const value = o[key]
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw invalidParams(`${key} must be a whole number from 1`)
+  }
+  return value
+}
+
+const ORIGIN_ANSWERS: ReadonlySet<unknown> = new Set<BrowserOriginAnswer>([
+  'session',
+  'project',
+  'deny',
+  'timeout',
+])
+const ORIGIN_DECISIONS: ReadonlySet<unknown> = new Set<BrowserOriginDecision>([
+  'session',
+  'project',
+  'deny',
+])
+
+/** An http(s) origin as a browser names it: scheme, host and port alone. */
+function isOrigin(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === value
+  } catch {
+    return false
+  }
+}
 
 export function devicesValidators() {
   return {

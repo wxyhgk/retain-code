@@ -1,16 +1,27 @@
 // The market: MCP servers, skills, connections, publishing and community listings.
 
+import type { McpImportChoice } from '@shared/mcp-discovery'
 import {
+  catalogSkillId,
   SKILL_NAME,
   skillRepositoryId,
   type ExternalSkillConflictStrategy,
+  type SkillSource,
 } from '@shared/marketplace'
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
+import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
+  LISTING_ABOUT_CHARS,
+  LISTING_DESCRIPTION_CHARS,
+  LISTING_ID,
+  LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
+  VERSION,
   isPublishableKind,
+  type ListingChange,
+  type ListingVisibility,
   type MarketDirectorySort,
   type MarketRuntimeTier,
 } from '@shared/market-publish'
@@ -19,36 +30,220 @@ import { isAgentId, type AgentId } from '@shared/thread'
 import { invalidParams } from '../errors'
 import { bundleToken } from '../marketplace/bundles'
 import {
-  BUNDLE_KEY,
-  BUNDLE_VALUES,
-  BUNDLE_VALUE_CHARS,
   ID_CHARS,
-  MARKET_QUERY_MAX,
-  MARKET_QUERY_MIN,
-  REPORT_CHARS,
+  URL_CHARS,
   absolutePath,
   agentId,
   fields,
   libraryServerId,
-  listingChange,
   listingId,
-  listingVersion,
-  marketRead,
-  marketServerId,
-  mcpCallQuery,
-  mcpChoices,
   none,
   optionalFlag,
   optionalString,
-  probeHeaders,
-  publisherHandle,
-  serverUrl,
   sessionId,
-  skillSource,
   string,
-  terminalTarget,
+  time,
+  type Fields,
   type Validators,
 } from './shared'
+
+// The Marketplace's search, which the registry matches against server names.
+const MARKET_QUERY_MIN = 3
+const MARKET_QUERY_MAX = 100
+
+// What a bundle's install form sends for its arguments: values by user_config key.
+const BUNDLE_VALUES = 64
+const BUNDLE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
+const BUNDLE_VALUE_CHARS = 16_384
+
+function terminalTarget(o: Fields): McpTerminalTarget {
+  const value = string(o, 'target', ID_CHARS)
+  if (!isTerminalTarget(value)) throw invalidParams('target is not an agent or an app')
+  return value
+}
+
+/** Params that hold at most a `refresh` flag, which skips a cache. */
+function marketRead(params: unknown): { refresh?: boolean; cached?: boolean } {
+  const o = params === undefined || params === null ? {} : fields(params)
+  const refresh = optionalFlag(o, 'refresh')
+  const cached = optionalFlag(o, 'cached')
+  return {
+    ...(refresh === undefined ? {} : { refresh }),
+    ...(cached === undefined ? {} : { cached }),
+  }
+}
+
+// What a report to the Kettu Marketplace says at most, as the service takes it.
+const REPORT_CHARS = 2_000
+
+/** A server Kettu keeps: a registry name, `manual:` and a UUID, or `kettu:` and a listing id. */
+function mcpChoices(params: unknown): { choices: McpImportChoice[] } {
+  const { choices } = fields(params)
+  if (!Array.isArray(choices) || choices.length === 0 || choices.length > 100) {
+    throw invalidParams('Choose between 1 and 100 MCP servers.')
+  }
+  return {
+    choices: choices.map((value: unknown) => {
+      const row = fields(value)
+      const id = string(row, 'id', ID_CHARS)
+      const name = string(row, 'name', 48)
+      const sourceId = row.sourceId === undefined ? undefined : string(row, 'sourceId', 64)
+      const another = optionalFlag(row, 'another')
+      const { agents } = row
+      if (agents !== 'all' && (!Array.isArray(agents) || agents.length > 250)) {
+        throw invalidParams('Pick all agents or a list of agents.')
+      }
+      return {
+        id,
+        name,
+        sourceId,
+        another,
+        agents:
+          agents === 'all' ? agents : agents.map((agent: unknown) => agentId({ agentId: agent })),
+      }
+    }),
+  }
+}
+
+/** Which of a server's calls to read: metadata only, so nothing here reaches a server. */
+function mcpCallQuery(params: unknown): import('@shared/mcp-insight').McpCallQuery {
+  const o = fields(params)
+  const query: import('@shared/mcp-insight').McpCallQuery = { serverId: libraryServerId(o) }
+  const failed = optionalFlag(o, 'failed')
+  if (failed !== undefined) query.failed = failed
+  if (o.since !== undefined) query.since = time(o, 'since')
+  if (o.before !== undefined) query.before = time(o, 'before')
+  const text = optionalString(o, 'query', 200)
+  if (text !== undefined) query.query = text
+  if (o.limit !== undefined) {
+    const limit = o.limit
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 500) {
+      throw invalidParams('limit must be a whole number from 1 to 500')
+    }
+    query.limit = limit
+  }
+  return query
+}
+
+function marketServerId(o: Fields): string {
+  const id = string(o, 'serverId', ID_CHARS)
+  if (
+    !/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(id) &&
+    !/^manual:[0-9a-f-]{36}$/.test(id) &&
+    !(id.startsWith('kettu:') && LISTING_ID.test(id.slice('kettu:'.length)))
+  ) {
+    throw invalidParams('serverId is not a server Kettu keeps')
+  }
+  return id
+}
+
+// A token as RFC 9110 defines a field name.
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+const PROBE_HEADERS = 64
+const HEADER_VALUE_CHARS = 4_096
+
+/** A URL being added by hand, as the settings would keep it. */
+function serverUrl(o: Fields): string {
+  const url = string(o, 'url', URL_CHARS)
+  const parsed = URL.parse(url)
+  if (
+    !parsed ||
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    !parsed.hostname ||
+    /\s/.test(url)
+  ) {
+    throw invalidParams('url must be an http or https URL')
+  }
+  return url
+}
+
+/** The headers typed for a server, each named once and on one line, as a request may send them. */
+function probeHeaders(raw: unknown): { name: string; value: string }[] {
+  if (!Array.isArray(raw) || raw.length > PROBE_HEADERS) {
+    throw invalidParams(`headers must list at most ${PROBE_HEADERS} headers`)
+  }
+  const seen = new Set<string>()
+  return raw.map((entry) => {
+    const o = fields(entry)
+    const name = string(o, 'name', 128)
+    if (!HEADER_NAME.test(name)) throw invalidParams('A header name is not a token')
+    if (seen.has(name.toLowerCase())) throw invalidParams(`The header ${name} is named twice`)
+    seen.add(name.toLowerCase())
+    const { value } = o
+    if (typeof value !== 'string' || value.length > HEADER_VALUE_CHARS || /[\0\r\n]/.test(value)) {
+      throw invalidParams(`The header ${name} must have a value of one line`)
+    }
+    return { name, value }
+  })
+}
+
+/** Where a skill to add comes from: the catalog, a github.com URL or a folder on the host. */
+function skillSource(value: unknown, platform: Platform): SkillSource {
+  const o = fields(value)
+  if (o.kind === 'catalog') {
+    const id = string(o, 'id', ID_CHARS)
+    if (!catalogSkillId(id)) throw invalidParams('id is not a skill of the catalog')
+    return { kind: 'catalog', id }
+  }
+  if (o.kind === 'github') {
+    const url = string(o, 'url', URL_CHARS).trim()
+    if (!url.startsWith('https://github.com/') || /\s/.test(url)) {
+      throw invalidParams('url must be a https://github.com/ address')
+    }
+    return { kind: 'github', url }
+  }
+  if (o.kind === 'local') return { kind: 'local', path: absolutePath(o, 'path', platform) }
+  if (o.kind === 'kettu') return { kind: 'kettu', id: listingId(o) }
+  throw invalidParams('source.kind must be catalog, github, local or kettu')
+}
+
+function listingVersion(o: Fields): string {
+  const version = string(o, 'version', 64)
+  if (!VERSION.test(version)) throw invalidParams('version is not a version such as 1.2.0')
+  return version
+}
+
+function publisherHandle(o: Fields, key: string): string | undefined {
+  const handle = optionalString(o, key, 32)
+  if (handle !== undefined && !HANDLE.test(handle)) {
+    throw invalidParams(`${key} must be lowercase letters, digits and hyphens`)
+  }
+  return handle
+}
+
+/** One line of a listing, such as its name: not empty, without a line break. */
+function listingLine(o: Fields, key: string, max: number): string | undefined {
+  const value = optionalString(o, key, max)
+  if (value !== undefined && (value.trim() === '' || /[\r\n]/.test(value))) {
+    throw invalidParams(`${key} must be one line of text`)
+  }
+  return value
+}
+
+const LISTING_VISIBILITIES: readonly unknown[] = ['public', 'private', 'unlisted']
+
+function listingChange(value: unknown): ListingChange {
+  const o = fields(value)
+  const name = listingLine(o, 'name', LISTING_NAME_CHARS)
+  const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
+  if (
+    o.about !== undefined &&
+    (typeof o.about !== 'string' || o.about.length > LISTING_ABOUT_CHARS)
+  ) {
+    throw invalidParams(`about must be a string of at most ${LISTING_ABOUT_CHARS} characters`)
+  }
+  if (o.visibility !== undefined && !LISTING_VISIBILITIES.includes(o.visibility)) {
+    throw invalidParams('visibility must be public, private or unlisted')
+  }
+  const change: ListingChange = {
+    ...(name !== undefined ? { name } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(o.about !== undefined ? { about: o.about as string } : {}),
+    ...(o.visibility !== undefined ? { visibility: o.visibility as ListingVisibility } : {}),
+  }
+  if (Object.keys(change).length === 0) throw invalidParams('change names nothing to change')
+  return change
+}
 
 export function marketValidators(platform: Platform) {
   return {

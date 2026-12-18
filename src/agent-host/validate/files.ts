@@ -6,31 +6,71 @@ import type { Platform } from '@shared/platform'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
+import { isAbsolutePath } from '../../node/paths'
 import {
-  HELD_ATTACHMENTS,
   ID_CHARS,
+  PATH_CHARS,
   TEXT_CHARS,
   absolutePath,
   bytes,
   count,
   fields,
-  hostFsPath,
-  hostFsPaths,
   none,
   optionalFlag,
   optionalString,
-  relativeFolder,
   relativePath,
-  relativePaths,
   sessionId,
   shortcuts,
   string,
   thumbnail,
+  type Fields,
   type Validators,
 } from './shared'
 
+// Attachments the drafts name, checked once at launch.
+const HELD_ATTACHMENTS = 100_000
+
+function hostFsPath(o: Fields, key: string, platform: Platform): string {
+  const value = string(o, key, PATH_CHARS).trim()
+  if (value.length === 0) throw invalidParams(`${key} must be a non-empty path`)
+  if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
+  if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) return value
+  if (!isAbsolutePath(value, platform))
+    throw invalidParams(`${key} must be an absolute path or ~/...`)
+  return value
+}
+
+function hostFsPaths(o: Fields, key: string, platform: Platform): string[] {
+  const value = o[key]
+  if (!Array.isArray(value) || value.length === 0 || value.length > FILE_OPERATION_PATHS) {
+    throw invalidParams(`${key} must be a list of 1 to ${FILE_OPERATION_PATHS} paths`)
+  }
+  return value.map((_, index) => hostFsPath(value as unknown as Fields, String(index), platform))
+}
+
+// The rows a file operation takes at once, as many as a selection in the tree may hold.
+const FILE_OPERATION_PATHS = 10_000
+
+function relativePaths(o: Fields, key: string, platform: Platform): string[] {
+  const value = o[key]
+  if (!Array.isArray(value) || value.length === 0 || value.length > FILE_OPERATION_PATHS) {
+    throw invalidParams(`${key} must be a list of 1 to ${FILE_OPERATION_PATHS} paths`)
+  }
+  return value.map((_, index) => relativePath(value as unknown as Fields, String(index), platform))
+}
+
+/** A folder of the project, relative to it; '' is the project's own. */
+function relativeFolder(o: Fields, key: string, platform: Platform): string {
+  return o[key] === '' ? '' : relativePath(o, key, platform)
+}
+
 export function filesValidators(platform: Platform) {
-  const { project, session, mediaFile } = shortcuts(platform)
+  const { project, session } = shortcuts(platform)
+  const mediaFile = (o: Fields): { projectPath: string; path: string } => {
+    const written = string(o, 'path', PATH_CHARS)
+    if (written.includes('\0')) throw invalidParams('path contains a NUL character')
+    return { projectPath: absolutePath(o, 'projectPath', platform), path: written }
+  }
   return {
     'media.open': (params) => {
       const o = fields(params)
