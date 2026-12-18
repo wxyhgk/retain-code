@@ -91,17 +91,17 @@ function matchesAgyServerRestartUpdate(update: SessionUpdate): boolean {
 
 export class AgyReplies {
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
-  readonly agySuggestions = new Map<string, AgySuggestionState>()
+  private readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
-  readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
+  private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
   /** agy sessions whose current prompt or steered segment is a `/compact` awaiting completion. */
-  readonly agyPendingCompact = new Set<string>()
+  private readonly agyPendingCompact = new Set<string>()
   /** Active per-turn transient 404 retry budget and backoff timer for each agy session. */
-  readonly agyNotFoundRetry = new Map<string, AgyNotFoundRetryState>()
+  private readonly agyNotFoundRetry = new Map<string, AgyNotFoundRetryState>()
   /** agy sessions resumed right after Kettu's own clean idle release, cleared after the first prompt. */
-  readonly agyCleanResumes = new Set<string>()
+  private readonly agyCleanResumes = new Set<string>()
   /** Suppressed restart session_message ids per session for the active clean-resume window. */
-  readonly agySuppressedMessages = new Map<string, Set<string>>()
+  private readonly agySuppressedMessages = new Map<string, Set<string>>()
 
   constructor(
     private readonly core: AcpCore,
@@ -232,7 +232,7 @@ export class AgyReplies {
     state.pendingMarker = null
     state.hadReplyText = false
     state.isCompact = false
-    if (mode !== 'end' || this.parts.subagents.subagentParents.has(sessionId)) return undefined
+    if (mode !== 'end' || this.parts.subagents.isSubagent(sessionId)) return undefined
     if (isCompact || !hadReplyText) return undefined
     if (result.status === 'hit') return { text: result.suggestion, status: 'hit' }
     if (result.status === 'malformed') return { text: null, status: 'malformed' }
@@ -307,9 +307,7 @@ export class AgyReplies {
     if (this.shouldSuppressAgyRestartUpdate(sessionId, update)) return
     if (!target.context().replaying && matchesAgyServerRestartUpdate(update)) {
       // agy stopped all subagents when its server restarted; converge tracked running children.
-      void this.parts.subagents.subagents?.reconcileRestarted(
-        this.parts.subagents.agyRootOf(sessionId),
-      )
+      void this.parts.subagents.reconcileRestarted(this.parts.subagents.agyRootOf(sessionId))
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       const replaying = target.context().replaying
@@ -429,5 +427,79 @@ export class AgyReplies {
       },
     })
     target.apply(out)
+  }
+
+  /** Notes a resume right after Kettu's own clean release, whose restart notice is spurious. */
+  markCleanResume(sessionId: string): void {
+    this.agyCleanResumes.add(sessionId)
+    this.agySuppressedMessages.delete(sessionId)
+  }
+
+  trackNotFoundRetry(sessionId: string, retry: AgyNotFoundRetryState): void {
+    this.agyNotFoundRetry.set(sessionId, retry)
+  }
+
+  notFoundRetryProgressed(sessionId: string): void {
+    this.agyNotFoundRetry.get(sessionId)?.noteProgress()
+  }
+
+  cancelNotFoundRetry(sessionId: string): void {
+    this.agyNotFoundRetry.get(sessionId)?.cancel()
+  }
+
+  /** Stops retrying the turn of session `sessionId`. */
+  endNotFoundRetry(sessionId: string): void {
+    this.agyNotFoundRetry.get(sessionId)?.close()
+    this.agyNotFoundRetry.delete(sessionId)
+  }
+
+  /** Notes that the turn of session `sessionId` compacts its context. */
+  notePendingCompact(sessionId: string): void {
+    this.agyPendingCompact.add(sessionId)
+  }
+
+  /** Whether the turn of session `sessionId` was to compact, which it no longer is. */
+  takePendingCompact(sessionId: string): boolean {
+    return this.agyPendingCompact.delete(sessionId)
+  }
+
+  /** The suggestion state of session `sessionId`, if it has one. */
+  peekAgySuggestion(sessionId: string): AgySuggestionState | undefined {
+    return this.agySuggestions.get(sessionId)
+  }
+
+  turnNoticeOf(sessionId: string): { id: string | null; message: string } | undefined {
+    return this.agyTurnNotice.get(sessionId)
+  }
+
+  dropTurnNotice(sessionId: string): void {
+    this.agyTurnNotice.delete(sessionId)
+  }
+
+  /** Forgets a session Kettu let go of. */
+  release(sessionId: string): void {
+    this.agySuggestions.delete(sessionId)
+    this.agyPendingCompact.delete(sessionId)
+    this.clearAgyCleanResume(sessionId)
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.agySuppressedMessages.delete(sessionId)
+    this.agySuggestions.delete(sessionId)
+    this.agyTurnNotice.delete(sessionId)
+    this.agyPendingCompact.delete(sessionId)
+    this.agyNotFoundRetry.get(sessionId)?.close()
+    this.agyNotFoundRetry.delete(sessionId)
+    this.clearAgyCleanResume(sessionId)
+  }
+
+  close(): void {
+    this.agySuggestions.clear()
+    this.agyPendingCompact.clear()
+    for (const retry of this.agyNotFoundRetry.values()) retry.close()
+    this.agyNotFoundRetry.clear()
+    this.agyCleanResumes.clear()
+    this.agySuppressedMessages.clear()
   }
 }

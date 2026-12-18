@@ -35,7 +35,7 @@ interface GrokAccess {
 
 export class GrokModes {
   /** Grok 会话的托管权限模式状态（按 sessionId 索引）。 */
-  readonly grokAccess = new Map<string, GrokAccess>()
+  private readonly grokAccess = new Map<string, GrokAccess>()
 
   constructor(
     private readonly core: AcpCore,
@@ -157,5 +157,19 @@ export class GrokModes {
       patch.changes.config = access.config
     }
     return out
+  }
+
+  /** The mode Kettu manages for Grok session `sessionId`, if it does. */
+  grokAccessOf(sessionId: string): GrokAccess | undefined {
+    return this.grokAccess.get(sessionId)
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.grokAccess.delete(sessionId)
+  }
+
+  close(): void {
+    this.grokAccess.clear()
   }
 }

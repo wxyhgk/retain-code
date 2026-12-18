@@ -85,16 +85,13 @@ export class AcpConnection implements AgentConnection {
     title: string | null,
   ) => Promise<RewoundSession>
 
-  private constructor(
-    private readonly transport: AcpTransport,
-    hooks: AcpHooks,
-  ) {
+  private constructor(transport: AcpTransport, hooks: AcpHooks) {
     const { core, parts } = createAcpParts({ transport, hooks })
     this.core = core
     this.parts = parts
     core.connection = parts.wire.connect()
     if (core.agy) {
-      this.offersFullAccess = () => parts.access.fullAccess
+      this.offersFullAccess = () => parts.access.offersFullAccess()
       this.readLiveLimits = (existingLimits) => parts.usage.readAgyLiveLimits(existingLimits)
       this.rewindSession = (sessionId, cwd, point) =>
         parts.sessions.rewindAgySession(sessionId, cwd, point)
@@ -273,40 +270,18 @@ export class AcpConnection implements AgentConnection {
   }
 
   close(): void {
-    this.parts.config.configQueues.clear()
-    this.parts.config.cancelAllPromptConfigWaiters()
-    this.parts.turns.cancelTraces.clear()
-    this.core.prompting.clear()
-    for (const commands of this.parts.commands.agyCommands.values()) commands.dispose()
-    this.parts.commands.agyCommands.clear()
-    this.parts.commands.sessionProcesses.clear()
-    this.parts.commands.agyBoundProbed.clear()
-    this.parts.usage.agyUsageGuest = null
-    this.parts.usage.agyPromptUsageCapture.clear()
-    this.parts.metrics.agyMetrics?.stop()
-    this.parts.metrics.acpMetrics?.stop()
-    this.parts.waits.agyWait?.stop()
-    this.parts.waits.ompWait?.stop()
-    this.parts.subagents.agySwarm?.stop()
-    this.parts.subagents.loadedSubagents.clear()
-    this.parts.subagents.healingSubagents.clear()
-    this.parts.subagents.healRetryAfter.clear()
-    this.parts.context.agyWindows.clear()
-    this.parts.replies.agySuggestions.clear()
-    this.parts.replies.agyPendingCompact.clear()
-    for (const retry of this.parts.replies.agyNotFoundRetry.values()) retry.close()
-    this.parts.replies.agyNotFoundRetry.clear()
-    this.parts.replies.agyCleanResumes.clear()
-    this.parts.replies.agySuppressedMessages.clear()
-    this.parts.agyModels.agySessionConfigs.clear()
-    this.parts.agyModels.agyPoisonedSessions.clear()
-    this.parts.grok.grokAccess.clear()
-    this.parts.omp.ompAccess.clear()
-    this.parts.config.cursorBooleanSelects.clear()
-    this.parts.config.legacyModelSessions.clear()
-    this.parts.config.sessionModelConfigs.clear()
-    this.parts.config.hermesConfigOption = null
-    this.core.connection.close()
-    this.transport.close()
+    this.parts.config.close()
+    this.parts.turns.close()
+    this.parts.commands.close()
+    this.parts.usage.close()
+    this.parts.metrics.close()
+    this.parts.waits.close()
+    this.parts.subagents.close()
+    this.parts.context.close()
+    this.parts.replies.close()
+    this.parts.agyModels.close()
+    this.parts.grok.close()
+    this.parts.omp.close()
+    this.core.close()
   }
 }

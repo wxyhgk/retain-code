@@ -19,11 +19,11 @@ import type { AcpParts } from './parts'
 
 export class AgyStores {
   /** The session router accepts per-session `--app-data-dir` routing, once `initialize` answered. */
-  agyAppDataDirRouting = false
+  private agyAppDataDirRouting = false
   /** Resolved `app_data_dir` for loaded/resumed agy sessions (e.g. `'antigravity'` for IDE). */
-  readonly agyAppDataDirs = new Map<string, string>()
+  private readonly agyAppDataDirs = new Map<string, string>()
   /** Non-default `app_data_dir` observed during multi-store `session/list`, bounded LRU fallback. */
-  readonly agyListedAppDataDirs = new Map<string, string>()
+  private readonly agyListedAppDataDirs = new Map<string, string>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -143,5 +143,34 @@ export class AgyStores {
     })
     this.rememberAgyListedAppDataDirs(merged.appDataDirs)
     return { sessions: merged.sessions, nextCursor: merged.nextCursor }
+  }
+
+  /** The app data folders of the agy sessions Kettu knows one of. */
+  knownAgyAppDataDirs(): string[] {
+    return [...this.agyAppDataDirs.values()]
+  }
+
+  /** The app data folder known for session `sessionId` itself. */
+  storedAgyAppDataDir(sessionId: string): string | undefined {
+    return this.agyAppDataDirs.get(sessionId)
+  }
+
+  rememberAgyAppDataDir(sessionId: string, dir: string): void {
+    this.agyAppDataDirs.set(sessionId, dir)
+  }
+
+  /** Keeps the folder of a session its listing will no longer show. */
+  rememberListedAgyAppDataDir(sessionId: string, dir: string): void {
+    this.agyListedAppDataDirs.set(sessionId, dir)
+  }
+
+  /** Notes whether agy takes a session's app data folder, once `initialize` answers. */
+  learnAppDataDirRouting(routes: boolean): void {
+    this.agyAppDataDirRouting = routes
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.agyAppDataDirs.delete(sessionId)
   }
 }

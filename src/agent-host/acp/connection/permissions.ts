@@ -49,9 +49,9 @@ import type { AcpParts } from './parts'
 
 export class AcpPermissions {
   /** agy 会话各权限模式下自动放行的 MCP 工具集合。 */
-  readonly autoAllowed = new Map<string, AgyAutoAllow>()
+  private readonly autoAllowed = new Map<string, AgyAutoAllow>()
   /** agy 根会话（及其子智能体共享）的「本会话总是允许」授权记忆。 */
-  readonly agySessionGrants = new Map<string, AgySessionGrants>()
+  private readonly agySessionGrants = new Map<string, AgySessionGrants>()
   /** agy 用户 settings.json 中 permissions.ask 规则缓存（按文件 mtime 自动刷新）。 */
   private readonly agyUserAskRules = new AgyUserAskRules()
 
@@ -87,14 +87,14 @@ export class AcpPermissions {
     if (!target) {
       // 隐藏收集会话（侧聊 fork/hidden、后台标题/摘要等）不在 targets 中，按只读策略静默裁决：
       // 安全只读工具放行，写/执行/危险/未知工具返回 reject_once 而非 cancelled，避免整轮中止。
-      const collector = this.parts.hidden.collectors.get(ctx.params.sessionId)
+      const collector = this.parts.hidden.collectorOf(ctx.params.sessionId)
       if (collector) {
         const asked = this.core.agy ? unwrapAgyMcpTool(ctx.params.toolCall) : ctx.params.toolCall
         const userAskRules = this.core.agy
           ? await this.agyUserAskRules.read(this.deps.hooks.home)
           : undefined
         const resolved = resolveHiddenPermission(asked, ctx.params.options, {
-          cwd: this.parts.hidden.hiddenCwds.get(ctx.params.sessionId) ?? null,
+          cwd: this.parts.hidden.hiddenCwdOf(ctx.params.sessionId) ?? null,
           agy: this.core.agy,
           platform: this.deps.hooks.platform,
           homeDir: this.deps.hooks.home,
@@ -130,8 +130,8 @@ export class AcpPermissions {
 
     if (this.core.agy) {
       const rootId = this.parts.subagents.agyRootOf(ctx.params.sessionId)
-      const access = this.parts.access.agyAccess.get(rootId)
-      const cwd = this.parts.sessions.agyOpened.get(rootId)?.cwd ?? null
+      const access = this.parts.access.agyAccessOf(rootId)
+      const cwd = this.parts.sessions.agyOpenedOf(rootId)?.cwd ?? null
       // 用户已切到完全访问（含回合运行中挂起或后台重启切换中）时，自动放行工具权限请求，
       // 避免本轮或子代理结束前仍反复弹窗（仍遵守下方 PLUG-7 插件预检）。
       const fullAccess =
@@ -162,7 +162,7 @@ export class AcpPermissions {
             platform: evalPlatform,
             shell: evalShell,
             agentHome: this.deps.hooks.home,
-            agyAppDataDir: this.parts.stores.agyAppDataDirs.get(rootId),
+            agyAppDataDir: this.parts.stores.storedAgyAppDataDir(rootId),
           })
       // Never let managed Auto or a session grant silently bypass a hard upstream escalation
       // (e.g. PreToolUse force_ask_hook, secure_mode, cross_project_isolation, effective_grant).
@@ -179,7 +179,7 @@ export class AcpPermissions {
           platform: evalPlatform,
           shell: evalShell,
           agentHome: this.deps.hooks.home,
-          agyAppDataDir: this.parts.stores.agyAppDataDirs.get(rootId),
+          agyAppDataDir: this.parts.stores.storedAgyAppDataDir(rootId),
         })
         agyDecision = {
           action: 'ask',
@@ -231,7 +231,7 @@ export class AcpPermissions {
     // Grok 完全访问模式兜底：主路径已通过 `_x.ai/yolo_mode_changed` 在服务端关闭确认弹窗；
     // 若旧版 Grok CLI 忽略扩展通知或出现切换竞态仍发来权限请求，遵守 PLUG-7 插件预检后自动放行。
     if (this.core.grok && allowOnceId !== null) {
-      const access = this.parts.grok.grokAccess.get(ctx.params.sessionId)
+      const access = this.parts.grok.grokAccessOf(ctx.params.sessionId)
       const grokFullAccess =
         access !== undefined &&
         !access.nativeMode &&
@@ -264,7 +264,7 @@ export class AcpPermissions {
     let ompDecision: OmpPolicyDecision | null = null
     let ompState: OmpAccess | undefined
     if (this.core.omp) {
-      ompState = this.parts.omp.ompAccess.get(ctx.params.sessionId)
+      ompState = this.parts.omp.ompAccessOf(ctx.params.sessionId)
       if (ompState && !ompState.nativeMode) {
         ompDecision = evaluateOmpPermission(ctx.params.toolCall, {
           mode: ompState.switchingTo ?? ompState.mode,
@@ -373,8 +373,7 @@ export class AcpPermissions {
       }
       return undefined
     })()
-    this.parts.waits.agyWait?.onCardStart(ctx.params.sessionId)
-    this.parts.waits.ompWait?.onCardStart(ctx.params.sessionId)
+    this.parts.waits.onCardStart(ctx.params.sessionId)
     let answer: PermissionAnswer
     try {
       const riskDecision =
@@ -401,8 +400,7 @@ export class AcpPermissions {
         ctx.signal,
       )
     } finally {
-      this.parts.waits.agyWait?.onCardEnd(ctx.params.sessionId)
-      this.parts.waits.ompWait?.onCardEnd(ctx.params.sessionId)
+      this.parts.waits.onCardEnd(ctx.params.sessionId)
     }
     const picked = optionAnswer(answer)
     if (picked === 'cancelled') return { outcome: { outcome: 'cancelled' } }
@@ -429,5 +427,17 @@ export class AcpPermissions {
       return { outcome: { outcome: 'selected', optionId: allowOnceId } }
     }
     return { outcome: { outcome: 'selected', optionId: picked.optionId } }
+  }
+
+  /** Lets sub-agent `childId` run without asking what session `rootId` does. */
+  inheritAllowed(childId: string, rootId: string): void {
+    const allowed = this.autoAllowed.get(rootId)
+    if (allowed) this.autoAllowed.set(childId, allowed)
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.autoAllowed.delete(sessionId)
+    this.agySessionGrants.delete(sessionId)
   }
 }

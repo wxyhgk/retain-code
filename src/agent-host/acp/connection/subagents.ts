@@ -1,9 +1,16 @@
 // agy's sub-agents and swarm: which session started each, which are loaded in their parent's
 // process, and the re-attachment of one whose updates arrive unloaded.
 
-import { methods } from '@agentclientprotocol/sdk/unstable'
-import { type AgySubagents, PARENT_SESSION_META } from '../agy-subagents'
-import type { AgySwarm } from '../agy-swarm'
+import { methods, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
+import { inferSwarmWorkerRole, type SwarmSnapshot } from '@shared/swarm'
+import {
+  agyStore,
+  agyStoreFile,
+  AgySubagents,
+  followsSubagents,
+  PARENT_SESSION_META,
+} from '../agy-subagents'
+import { AgySwarm } from '../agy-swarm'
 import { mcpServers } from './sessions'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
@@ -14,24 +21,34 @@ const SUBAGENT_HEAL_RETRY_MS = 2_000
 
 export class AcpSubagents {
   /** agy's sub-agents, once `initialize` named a version they were measured on. */
-  subagents: AgySubagents | null = null
+  private subagents: AgySubagents | null = null
   /** Antigravity Swarm 只读监听与无盘降级引擎。 */
-  agySwarm: AgySwarm | null = null
+  private agySwarm: AgySwarm | null = null
   /** 已通过 `loadSubagent` 挂入父 agy 进程的子代理会话 ID 集合。 */
-  readonly loadedSubagents = new Set<string>()
+  private readonly loadedSubagents = new Set<string>()
   /** Unloaded agy subagents currently undergoing self-heal re-attachment from live updates. */
-  readonly healingSubagents = new Set<string>()
+  private readonly healingSubagents = new Set<string>()
   /** Backoff timestamps avoiding tight retry loops when self-heal cannot re-attach a child. */
-  readonly healRetryAfter = new Map<string, number>()
+  private readonly healRetryAfter = new Map<string, number>()
   /** The session each of agy's sub-agents was loaded under. */
-  readonly subagentParents = new Map<string, string>()
+  private readonly subagentParents = new Map<string, string>()
   /** Sub-agents opened again whose replay Kettu already shows. */
-  readonly muted = new Set<string>()
+  private readonly muted = new Set<string>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
     private readonly core: AcpCore,
-    private readonly parts: Pick<AcpParts, 'permissions' | 'replies' | 'sessions' | 'updates'>,
+    private readonly parts: Pick<
+      AcpParts,
+      | 'access'
+      | 'commands'
+      | 'permissions'
+      | 'replies'
+      | 'sessions'
+      | 'stores'
+      | 'updates'
+      | 'waits'
+    >,
   ) {}
 
   /** 沿子智能体父链查找 agy 会话对应的根会话 ID。 */
@@ -82,7 +99,7 @@ export class AcpSubagents {
     if (
       this.core.isClosed ||
       this.healingSubagents.has(childId) ||
-      this.parts.updates.unregistered.has(childId)
+      this.parts.updates.isUnregistered(childId)
     ) {
       return
     }
@@ -119,7 +136,7 @@ export class AcpSubagents {
           await prepare(targetParentId)
         }
         await prepare(childId)
-        if (this.core.isClosed || this.parts.updates.unregistered.has(childId)) return
+        if (this.core.isClosed || this.parts.updates.isUnregistered(childId)) return
         if (!this.core.targets.has(childId)) {
           this.healRetryAfter.set(childId, Date.now() + SUBAGENT_HEAL_RETRY_MS)
           return
@@ -144,14 +161,13 @@ export class AcpSubagents {
    */
   async loadSubagent(childId: string, parentId: string, quiet: boolean): Promise<void> {
     let root = parentId
-    while (!this.parts.sessions.agyOpened.has(root) && this.subagentParents.has(root)) {
+    while (!this.parts.sessions.isAgyOpened(root) && this.subagentParents.has(root)) {
       root = this.subagentParents.get(root)!
     }
-    const opened = this.parts.sessions.agyOpened.get(root)
+    const opened = this.parts.sessions.agyOpenedOf(root)
     if (!opened) throw new Error(`${parentId} was not opened here`)
     this.subagentParents.set(childId, parentId)
-    const allowed = this.parts.permissions.autoAllowed.get(root)
-    if (allowed) this.parts.permissions.autoAllowed.set(childId, allowed)
+    this.parts.permissions.inheritAllowed(childId, root)
     // The replay comes before the answer, and what agy sends after it is new.
     if (quiet) this.muted.add(childId)
     try {
@@ -181,5 +197,204 @@ export class AcpSubagents {
     }
     await this.loadSubagent(childId, parentId, quiet)
     this.subagents?.markLoaded(childId, parentId)
+  }
+
+  /** Follows agy's sub-agents, on a version that reports them. */
+  startSubagents(version: string | null): void {
+    this.subagents?.stop()
+    this.subagents =
+      this.core.agy && followsSubagents(version)
+        ? new AgySubagents(
+            this.deps.hooks.agyStore ??
+              agyStore(agyStoreFile(this.deps.hooks.home), (parentId) => {
+                const dir = this.parts.stores.agyAppDataDirOf(parentId)
+                return dir ? agyStoreFile(this.deps.hooks.home, dir) : undefined
+              }),
+            {
+              target: (id) => this.core.targets.get(id),
+              prompting: (id) => this.core.prompting.has(id),
+              waitingBackground: (id) => this.parts.waits.agyWaiting(id),
+              hasStored: (childId, parentId) =>
+                this.core.targets.get(parentId)?.hasSubagent?.(childId) === true,
+              prepareLive: async (childId, parentId) => {
+                await this.core.targets.get(parentId)?.prepareSubagent?.(childId)
+              },
+              load: (childId, parentId, quiet) => this.loadSubagent(childId, parentId, quiet),
+              settled: (id) => {
+                this.parts.access.triggerSwitchPending(id)
+              },
+              childEnded: (parentId, childId) => {
+                this.parts.replies.finishAgySuggestion(
+                  childId,
+                  this.core.targets.get(childId),
+                  'replay',
+                )
+                const commands = this.parts.commands.agyCommandsOf(parentId)
+                const target = this.core.targets.get(parentId)
+                if (commands && target && commands.onSenderEvent(childId, Date.now())) {
+                  this.parts.commands.showCommands(target, commands)
+                  if (
+                    !this.core.prompting.has(parentId) &&
+                    !this.parts.commands.runsCommands(parentId)
+                  ) {
+                    this.parts.access.triggerSwitchPending(parentId)
+                  }
+                }
+              },
+              childStateChanged: (parentId) => {
+                void this.agySwarm?.refresh(this.agyRootOf(parentId))
+              },
+              swarmMemberFor: (childId, parentId, agentName) => {
+                const snap = this.agySwarm?.snapshotOf(this.agyRootOf(parentId))
+                if (!snap) return null
+                const matched =
+                  snap.members.find(
+                    (m) => m.role !== 'coordinator' && m.conversationId === childId,
+                  ) ??
+                  (agentName
+                    ? snap.members.find((m) => m.role !== 'coordinator' && m.name === agentName)
+                    : undefined)
+                if (!matched) return null
+                return {
+                  name: matched.name,
+                  role: inferSwarmWorkerRole(matched.name, matched.role),
+                  model: matched.model,
+                  workspaceMode: matched.workspaceMode,
+                  killed: matched.state === 'killed',
+                  state: matched.state,
+                }
+              },
+              log: (level, message) => this.deps.hooks.log(level, message),
+            },
+          )
+        : null
+    if (this.subagents) {
+      const subagents = this.subagents
+      void this.core.connection.closed.then(() => subagents.stop({ converge: true }))
+    }
+  }
+
+  /** Follows agy's swarms. */
+  startSwarm(): void {
+    this.agySwarm?.stop()
+    this.agySwarm = this.core.agy
+      ? new AgySwarm({
+          home: this.deps.hooks.home,
+          appDataDirOf: (id) => this.parts.stores.agyAppDataDirOf(id),
+          rootOf: (id) => this.agyRootOf(id),
+          sessionIdFor: (convId) => this.resolveKettuSessionId(convId),
+          memberRuntimeState: (convId, coordinatorId) => {
+            if (this.core.prompting.has(convId)) {
+              if (convId === coordinatorId && this.parts.waits.agyWaiting(convId)) {
+                return { running: false }
+              }
+              return { running: true, directPrompting: true }
+            }
+            if (convId === coordinatorId) return { running: false }
+            return this.subagents?.memberState(convId) ?? null
+          },
+          onSnapshot: (coordinatorId, snapshot) => {
+            this.core.targets.get(coordinatorId)?.apply({
+              patches: [{ op: 'session.update', changes: { swarm: snapshot } }],
+              effects: [],
+            })
+            this.subagents?.syncSwarmSnapshot(coordinatorId, snapshot)
+          },
+          log: (level, message) => this.deps.hooks.log(level, message),
+          debounceMs: this.deps.hooks.agySwarmDebounceMs,
+          pollMs: this.deps.hooks.agySwarmPollMs,
+        })
+      : null
+    if (this.agySwarm) {
+      const swarm = this.agySwarm
+      void this.core.connection.closed.then(() => swarm.stop())
+    }
+  }
+
+  /** The session that started agy sub-agent `sessionId`. */
+  agyParentOf(sessionId: string): string | undefined {
+    return this.subagentParents.get(sessionId)
+  }
+
+  /** Whether session `sessionId` is an agy sub-agent Kettu loaded. */
+  isSubagent(sessionId: string): boolean {
+    return this.subagentParents.has(sessionId)
+  }
+
+  /** Whether some sub-agent of session `sessionId` runs. */
+  hasRunning(sessionId: string): boolean {
+    return this.subagents?.running(sessionId) === true
+  }
+
+  /** Brings the sub-agents of a session whose process restarted in line with what agy says. */
+  reconcileRestarted(sessionId: string): Promise<void> | undefined {
+    return this.subagents?.reconcileRestarted(sessionId)
+  }
+
+  replaySubagents(sessionId: string): Promise<void> | undefined {
+    return this.subagents?.replay(sessionId)
+  }
+
+  refreshSwarm(sessionId: string): Promise<SwarmSnapshot | null> | undefined {
+    return this.agySwarm?.refresh(sessionId)
+  }
+
+  hasSwarmSnapshot(sessionId: string): boolean {
+    return Boolean(this.agySwarm?.snapshotOf(sessionId))
+  }
+
+  onPromptStart(sessionId: string): void {
+    this.agySwarm?.onPromptStart(sessionId)
+  }
+
+  onPromptEnd(sessionId: string): void {
+    this.subagents?.turnEnded(sessionId)
+    this.agySwarm?.onPromptEnd(sessionId)
+  }
+
+  noted(sessionId: string, update: SessionUpdate, replaying: boolean): void {
+    this.subagents?.noted(sessionId, update, replaying)
+    this.agySwarm?.noted(sessionId, update, replaying)
+  }
+
+  /** Whether the replay of sub-agent `sessionId` is kept from its thread. */
+  isMuted(sessionId: string): boolean {
+    return this.muted.has(sessionId)
+  }
+
+  /** Lets a session Kettu registered be re-attached at once. */
+  allowHeal(sessionId: string): void {
+    this.healRetryAfter.delete(sessionId)
+  }
+
+  /** Forgets the sub-agents of a session about to be loaded, whose replay shows them again. */
+  resetForLoad(sessionId: string): void {
+    this.subagents?.forget(sessionId)
+    this.agySwarm?.forget(sessionId)
+    this.clearLoadedSubagentsOf(sessionId)
+  }
+
+  /** Forgets a session Kettu let go of. */
+  release(sessionId: string): void {
+    this.healingSubagents.delete(sessionId)
+    this.healRetryAfter.delete(sessionId)
+    this.agySwarm?.forget(sessionId)
+    this.clearLoadedSubagentsOf(sessionId)
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.muted.delete(sessionId)
+    this.clearLoadedSubagentsOf(sessionId)
+    this.subagentParents.delete(sessionId)
+    this.subagents?.forget(sessionId)
+    this.agySwarm?.forget(sessionId)
+  }
+
+  close(): void {
+    this.agySwarm?.stop()
+    this.loadedSubagents.clear()
+    this.healingSubagents.clear()
+    this.healRetryAfter.clear()
   }
 }

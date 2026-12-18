@@ -48,9 +48,9 @@ interface AgyPlan {
 
 export class AcpPlans {
   /** agy's plan files, by session. */
-  readonly agyPlans = new Map<string, AgyPlans>()
+  private readonly agyPlans = new Map<string, AgyPlans>()
   /** The mode each agy session was in before it entered Plan mode, which a plan builds in. */
-  readonly agyBuildModes = new Map<string, string>()
+  private readonly agyBuildModes = new Map<string, string>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -62,7 +62,7 @@ export class AcpPlans {
   notePlanWrite(sessionId: string, update: SessionUpdate): void {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return
     if (this.core.omp) {
-      const access = this.parts.omp.ompAccess.get(sessionId)
+      const access = this.parts.omp.ompAccessOf(sessionId)
       if (access && (access.mode === OMP_PLAN_MODE || access.switchingTo === OMP_PLAN_MODE)) {
         const plan = extractOmpPlanWrite(update)
         if (plan !== null) access.lastPlanMarkdown = plan
@@ -86,7 +86,7 @@ export class AcpPlans {
     const target = this.core.targets.get(sessionId)
     if (!plans || !written || !target?.readAgentFile) return
     plans.last = written.file
-    const access = this.parts.access.agyAccess.get(sessionId)
+    const access = this.parts.access.agyAccessOf(sessionId)
     if (
       (access?.switching !== null &&
         access?.switching !== undefined &&
@@ -200,5 +200,26 @@ export class AcpPlans {
     } else if (picked.optionId === KEEP_PLANNING && picked.note) {
       target.send(picked.note)
     }
+  }
+
+  /** Starts following the plan files a turn of agy session `sessionId` writes. */
+  startPlanTurn(sessionId: string): void {
+    const plans = this.agyPlans.get(sessionId)
+    this.agyPlans.set(sessionId, {
+      calls: new Map(),
+      written: null,
+      last: plans?.last ?? null,
+    })
+  }
+
+  /** Remembers the mode an agy session leaves for planning, to go back to. */
+  rememberBuildMode(sessionId: string, mode: string): void {
+    this.agyBuildModes.set(sessionId, mode)
+  }
+
+  /** Forgets a session Kettu let go of. */
+  forget(sessionId: string): void {
+    this.agyPlans.delete(sessionId)
+    this.agyBuildModes.delete(sessionId)
   }
 }

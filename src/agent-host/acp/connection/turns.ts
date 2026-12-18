@@ -114,11 +114,11 @@ export class AcpTurns {
   /** The prompts of each agy turn running, for an agy that takes a message into one. */
   private readonly chains = new Map<string, PromptChain>()
   /** The tokens of the model calls of each prompt in flight, as its message chunks carried them. */
-  readonly chunkUsage = new Map<string, TokenTotals>()
+  private readonly chunkUsage = new Map<string, TokenTotals>()
   /** goose's model calls of each prompt in flight, from its own notifications, by message id. */
-  readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
+  private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
   /** 当前会话进行中的取消耗时追踪记录（按 sessionId 索引），供退出 prompt 时输出结构化日志。 */
-  readonly cancelTraces = new Map<string, AcpCancelTrace>()
+  private readonly cancelTraces = new Map<string, AcpCancelTrace>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -146,7 +146,7 @@ export class AcpTurns {
     const tokens = chunkTokens(update)
     if (!tokens) return
     this.chunkUsage.set(sessionId, addTokenTotals(this.chunkUsage.get(sessionId) ?? null, tokens))
-    this.parts.metrics.acpMetrics?.onStepTokens(sessionId, tokens)
+    this.parts.metrics.onStepTokens(sessionId, tokens)
   }
 
   /** Adds a model call of a goose turn in flight, each message once, never a replayed one's. */
@@ -164,19 +164,17 @@ export class AcpTurns {
     const tokens = mapTokenTotals(call.usage)
     if (tokens) {
       turn.tokens = addTokenTotals(turn.tokens, tokens)
-      this.parts.metrics.acpMetrics?.onStepTokens(sessionId, tokens)
+      this.parts.metrics.onStepTokens(sessionId, tokens)
     }
     this.gooseCalls.set(sessionId, turn)
   }
 
   async prompt(sessionId: string, prompt: readonly PromptBlock[]): Promise<PromptResult> {
     // Prompted, it would stay in the agent's history after its removal.
-    if (this.parts.hidden.unprompted.has(sessionId)) {
+    if (this.parts.hidden.isUnprompted(sessionId)) {
       throw new Error(`${this.deps.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
     }
-    if (this.core.agy && this.parts.hidden.agyHidden.has(sessionId)) {
-      this.parts.hidden.agyDirtyHidden.add(sessionId)
-    }
+    this.parts.hidden.markPrompted(sessionId)
     if (!(await this.parts.config.waitForPendingConfig(sessionId))) {
       this.logCancelTiming(sessionId, {
         stopReason: 'cancelled',
@@ -191,15 +189,10 @@ export class AcpTurns {
     const planning =
       this.core.agy && plansAgy(this.core.version) && this.core.targets.has(sessionId)
     if (planning) {
-      const plans = this.parts.plans.agyPlans.get(sessionId)
-      this.parts.plans.agyPlans.set(sessionId, {
-        calls: new Map(),
-        written: null,
-        last: plans?.last ?? null,
-      })
+      this.parts.plans.startPlanTurn(sessionId)
     }
     if (this.core.agy) {
-      this.parts.replies.agyTurnNotice.delete(sessionId)
+      this.parts.replies.dropTurnNotice(sessionId)
       const state = this.parts.replies.agySuggestionOf(sessionId)
       state.stripper.reset()
       state.messageId = null
@@ -207,29 +200,25 @@ export class AcpTurns {
       state.hadReplyText = false
       const isCompact = sentCompact(prompt)
       state.isCompact = isCompact
-      if (isCompact) this.parts.replies.agyPendingCompact.add(sessionId)
-      else this.parts.replies.agyPendingCompact.delete(sessionId)
-      if (this.parts.usage.agyAcpUsageSupported && isAgyUsagePrompt(prompt)) {
-        this.parts.usage.agyPromptUsageCapture.set(sessionId, [])
+      if (isCompact) this.parts.replies.notePendingCompact(sessionId)
+      else this.parts.replies.takePendingCompact(sessionId)
+      if (this.parts.usage.acpUsageSupported() && isAgyUsagePrompt(prompt)) {
+        this.parts.usage.startCapture(sessionId)
       } else {
-        this.parts.usage.agyPromptUsageCapture.delete(sessionId)
+        this.parts.usage.stopCapture(sessionId)
       }
     }
     const promptToken = Symbol('prompt')
     this.core.prompting.set(sessionId, promptToken)
-    this.parts.subagents.agySwarm?.onPromptStart(sessionId)
+    this.parts.subagents.onPromptStart(sessionId)
     const agyRetry = this.core.agy
       ? new AgyNotFoundRetryState(
           this.deps.hooks.agyNotFoundRetryDelaysMs,
           this.deps.hooks.agyNotFoundMaxRetriesPerTurn,
         )
       : null
-    if (agyRetry) this.parts.replies.agyNotFoundRetry.set(sessionId, agyRetry)
-    this.parts.waits.agyWait?.onPromptStart(
-      sessionId,
-      this.core.targets.get(sessionId)?.context().thread.session.usage?.used ?? null,
-    )
-    this.parts.waits.ompWait?.onPromptStart(sessionId)
+    if (agyRetry) this.parts.replies.trackNotFoundRetry(sessionId, agyRetry)
+    this.parts.waits.onPromptStart(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
     let answer: ChainAnswer | null = null
@@ -244,15 +233,15 @@ export class AcpTurns {
     let totalModels: ModelTokens[] = []
     let nextPrompt: readonly PromptBlock[] = prompt
     const resetForAgyRetry = (): void => {
-      this.parts.replies.agyTurnNotice.delete(sessionId)
+      this.parts.replies.dropTurnNotice(sessionId)
       const state = this.parts.replies.agySuggestionOf(sessionId)
       state.stripper.reset()
       state.messageId = null
       state.pendingMarker = null
     }
     try {
-      await this.parts.metrics.agyMetrics?.preparePrompt(sessionId)
-      this.parts.metrics.acpMetrics?.onPromptStart(sessionId)
+      await this.parts.metrics.preparePrompt(sessionId)
+      this.parts.metrics.onPromptStart(sessionId)
       for (;;) {
         let attempt: ChainAnswer
         try {
@@ -297,7 +286,7 @@ export class AcpTurns {
                 'warn',
                 `agy session ${sessionId}: transient 404 (${attemptError.message}), retrying in ${delay}ms`,
               )
-              this.parts.waits.agyWait?.onSteered(sessionId)
+              this.parts.waits.onAgySteered(sessionId)
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
                 if (agyRetry.cancelled) {
@@ -328,9 +317,9 @@ export class AcpTurns {
         const currentPrompt = this.core.prompting.get(sessionId) === promptToken
         const trailingNotice =
           this.core.agy && currentPrompt
-            ? (this.parts.replies.agyTurnNotice.get(sessionId) ?? null)
+            ? (this.parts.replies.turnNoticeOf(sessionId) ?? null)
             : null
-        if (currentPrompt) this.parts.replies.agyTurnNotice.delete(sessionId)
+        if (currentPrompt) this.parts.replies.dropTurnNotice(sessionId)
         if (resolvedStop === 'end_turn' && trailingNotice) {
           if (agyRetry && !this.core.isClosed && isAgyTransientNotFound(trailingNotice.message)) {
             const delay = agyRetry.nextDelayMs()
@@ -339,7 +328,7 @@ export class AcpTurns {
                 'warn',
                 `agy session ${sessionId}: transient 404 (${trailingNotice.message}), retrying in ${delay}ms`,
               )
-              this.parts.waits.agyWait?.onSteered(sessionId)
+              this.parts.waits.onAgySteered(sessionId)
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
                 if (agyRetry.cancelled) {
@@ -406,7 +395,7 @@ export class AcpTurns {
     } catch (error) {
       failed = true
       if (this.core.agy && isAgyPoisonedModelError(error)) {
-        this.parts.agyModels.agyPoisonedSessions.add(sessionId)
+        this.parts.agyModels.markAgyPoisoned(sessionId)
       }
       if (this.core.prompting.get(sessionId) === promptToken) {
         this.parts.replies.finishAgySuggestion(sessionId, this.core.targets.get(sessionId), 'abort')
@@ -414,25 +403,21 @@ export class AcpTurns {
       throw error
     } finally {
       if (this.core.prompting.get(sessionId) === promptToken) {
-        ranCompact = this.parts.replies.agyPendingCompact.delete(sessionId)
-        const usageChunks = this.parts.usage.agyPromptUsageCapture.get(sessionId)
-        this.parts.usage.agyPromptUsageCapture.delete(sessionId)
+        ranCompact = this.parts.replies.takePendingCompact(sessionId)
+        const usageChunks = this.parts.usage.takeCapture(sessionId)
         if (usageChunks && usageChunks.length > 0) capturedUsageText = usageChunks.join('')
-        this.parts.replies.agyTurnNotice.delete(sessionId)
-        this.parts.replies.agyNotFoundRetry.get(sessionId)?.close()
-        this.parts.replies.agyNotFoundRetry.delete(sessionId)
+        this.parts.replies.dropTurnNotice(sessionId)
+        this.parts.replies.endNotFoundRetry(sessionId)
         this.parts.replies.clearAgyCleanResume(sessionId)
         this.core.prompting.delete(sessionId)
-        this.parts.waits.agyWait?.onPromptEnd(sessionId)
-        this.parts.waits.ompWait?.onPromptEnd(sessionId)
+        this.parts.waits.onPromptEnd(sessionId)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.gooseCalls.get(sessionId)?.tokens ?? null
         this.gooseCalls.delete(sessionId)
         const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.parts.commands.carryCommands(sessionId, aborted)
-        this.parts.subagents.subagents?.turnEnded(sessionId)
-        this.parts.subagents.agySwarm?.onPromptEnd(sessionId)
+        this.parts.subagents.onPromptEnd(sessionId)
         // 同步占位后异步执行挂起的完全访问切换，避免重启进程阻塞 prompt() 退出与 cancel 收敛。
         pendingSwitch = this.parts.access.triggerSwitchPending(sessionId, { aborted })
         if (failed) {
@@ -453,8 +438,7 @@ export class AcpTurns {
       models,
       ...(markerSuggestion ? { markerSuggestion } : {}),
     }
-    this.parts.metrics.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
-    this.parts.metrics.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
+    this.parts.metrics.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.parts.plans.showPlan(sessionId)
     if (this.core.agy && result.stopReason === 'end_turn' && compactsAgy(this.core.version)) {
       if (ranCompact) this.parts.replies.showCompaction(sessionId)
@@ -519,21 +503,18 @@ export class AcpTurns {
         this.core.targets.get(sessionId),
         false,
       )
-      const before = this.parts.waits.agyWait?.generationOf(sessionId)
+      const before = this.parts.waits.agyGenerationOf(sessionId)
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
       if (outcome === 'injected') {
-        this.parts.replies.agyTurnNotice.delete(sessionId)
-        this.parts.replies.agyNotFoundRetry.get(sessionId)?.noteProgress()
-        this.parts.waits.agyWait?.onSteered(sessionId, before)
-        const state = this.parts.replies.agySuggestions.get(sessionId)
+        this.parts.replies.dropTurnNotice(sessionId)
+        this.parts.replies.notFoundRetryProgressed(sessionId)
+        this.parts.waits.onAgySteered(sessionId, before)
+        const state = this.parts.replies.peekAgySuggestion(sessionId)
         if (sentCompact(prompt)) {
-          this.parts.replies.agyPendingCompact.add(sessionId)
+          this.parts.replies.notePendingCompact(sessionId)
           if (state) state.isCompact = true
         } else {
-          if (
-            this.parts.replies.agyPendingCompact.delete(sessionId) &&
-            compactsAgy(this.core.version)
-          ) {
+          if (this.parts.replies.takePendingCompact(sessionId) && compactsAgy(this.core.version)) {
             this.parts.replies.showCompaction(sessionId)
           }
           if (state) state.isCompact = false
@@ -541,7 +522,7 @@ export class AcpTurns {
       }
       return outcome
     }
-    const before = this.parts.waits.ompWait?.generationOf(sessionId)
+    const before = this.parts.waits.ompGenerationOf(sessionId)
     const response = await this.core.call(() =>
       this.core.connection.agent.request<{ outcome?: unknown }>('_session/steering', {
         sessionId,
@@ -550,7 +531,7 @@ export class AcpTurns {
       }),
     )
     if (response?.outcome === 'injected') {
-      this.parts.waits.ompWait?.onSteered(sessionId, before)
+      this.parts.waits.onOmpSteered(sessionId, before)
       return response.outcome
     }
     if (response?.outcome === 'promptRequired') {
@@ -596,7 +577,7 @@ export class AcpTurns {
   }
 
   async cancel(sessionId: string): Promise<void> {
-    const collector = this.parts.hidden.collectors.get(sessionId)
+    const collector = this.parts.hidden.collectorOf(sessionId)
     if (collector) collector.cancelled = true
     const trace: AcpCancelTrace = {
       startedAt: performance.now(),
@@ -605,8 +586,8 @@ export class AcpTurns {
     }
     this.cancelTraces.set(sessionId, trace)
     if (this.core.agy) {
-      this.parts.replies.agyPendingCompact.delete(sessionId)
-      this.parts.replies.agyNotFoundRetry.get(sessionId)?.cancel()
+      this.parts.replies.takePendingCompact(sessionId)
+      this.parts.replies.cancelNotFoundRetry(sessionId)
       this.parts.replies.finishAgySuggestion(sessionId, this.core.targets.get(sessionId), 'abort')
     }
     // 若当前没有已发出的 prompt，仅存在入口等待配置/重启的 prompt，直接取消等待而不误向重启中的进程发 cancel。
@@ -623,5 +604,21 @@ export class AcpTurns {
       this.core.connection.agent.notify(methods.agent.session.cancel, { sessionId }),
     )
     trace.notifiedAt = performance.now()
+  }
+
+  /** Forgets the cancel a session Kettu let go of was timing. */
+  dropCancelTrace(sessionId: string): void {
+    this.cancelTraces.delete(sessionId)
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.cancelTraces.delete(sessionId)
+    this.chunkUsage.delete(sessionId)
+    this.gooseCalls.delete(sessionId)
+  }
+
+  close(): void {
+    this.cancelTraces.clear()
   }
 }

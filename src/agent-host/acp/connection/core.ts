@@ -82,7 +82,7 @@ export class AcpCore {
   naming: McpNaming | null = null
 
   constructor(
-    private readonly deps: Pick<AcpDeps, 'hooks'>,
+    private readonly deps: Pick<AcpDeps, 'hooks' | 'transport'>,
     private readonly parts: Pick<AcpParts, 'commands' | 'stores'>,
   ) {}
 
@@ -180,14 +180,14 @@ export class AcpCore {
         getEnv(this.deps.hooks.env, AGY_FILE_TOKEN_ENV, platform) === '1')
     const pids: number[] = []
     if (this.deps.hooks.process?.pid) pids.push(this.deps.hooks.process.pid)
-    for (const proc of this.parts.commands.sessionProcesses.values()) pids.push(proc.pid)
+    for (const pid of this.parts.commands.processPids()) pids.push(pid)
     const transient = await detectAgyRecentAcpTransientNetworkError({
       home,
       platform,
       sinceMs,
       fileTokenRequired,
       pids,
-      appDataDirs: [...this.parts.stores.agyAppDataDirs.values()],
+      appDataDirs: this.parts.stores.knownAgyAppDataDirs(),
     })
     if (transient === null) return mapped
     this.deps.hooks.log(
@@ -267,5 +267,12 @@ export class AcpCore {
   /** Sends a vendor-specific ACP extension request on this connection. */
   async request<T>(method: string, params?: unknown): Promise<T> {
     return this.call(() => this.connection.agent.request(method, params ?? {})) as Promise<T>
+  }
+
+  /** Closes the connection and the agent's transport. */
+  close(): void {
+    this.prompting.clear()
+    this.connection.close()
+    this.deps.transport.close()
   }
 }

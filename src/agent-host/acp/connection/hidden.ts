@@ -23,17 +23,17 @@ export interface HiddenCollector {
 
 export class AcpHidden {
   /** Sessions Kettu runs a report in, which no thread shows. */
-  readonly collectors = new Map<string, HiddenCollector>()
+  private readonly collectors = new Map<string, HiddenCollector>()
   /** 隐藏会话（侧聊/摘要等）打开或 fork 时的工作目录，用于只读权限敏感路径判定。 */
-  readonly hiddenCwds = new Map<string, string>()
+  private readonly hiddenCwds = new Map<string, string>()
   /** Hidden sessions an agent keeps once prompted: open to read, never to prompt. */
-  readonly unprompted = new Set<string>()
+  private readonly unprompted = new Set<string>()
   /** How its hidden sessions go, once `initialize` has answered. */
-  removal: Removal | null = null
+  private removal: Removal | null = null
   /** agy 打开的隐藏会话集合，用于识别发过 prompt 后需要静默清理的会话。 */
-  readonly agyHidden = new Set<string>()
+  private readonly agyHidden = new Set<string>()
   /** 已落盘（发过 prompt 或由隐藏 fork 创建）、关闭后必须执行清理的 agy 隐藏会话集合。 */
-  readonly agyDirtyHidden = new Set<string>()
+  private readonly agyDirtyHidden = new Set<string>()
   /** agy 隐藏会话的外部静默清理器（基于 `agy conversations clean --yes`）。 */
   private readonly agyCleaner: AgySessionCleaner | null = null
 
@@ -71,7 +71,7 @@ export class AcpHidden {
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
     const messages: { id: string | null; text: string }[] = []
-    this.parts.updates.pending.delete(sessionId)
+    this.parts.updates.dropEarly(sessionId)
     const collector: HiddenCollector = {
       onUpdate: (update) => {
         if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') return
@@ -170,5 +170,62 @@ export class AcpHidden {
         delay,
       ).unref()
     }
+  }
+
+  collectorOf(sessionId: string): HiddenCollector | undefined {
+    return this.collectors.get(sessionId)
+  }
+
+  addCollector(sessionId: string, collector: HiddenCollector): void {
+    this.collectors.set(sessionId, collector)
+  }
+
+  removeCollector(sessionId: string): void {
+    this.collectors.delete(sessionId)
+  }
+
+  /** The folder hidden session `sessionId` was opened in. */
+  hiddenCwdOf(sessionId: string): string | undefined {
+    return this.hiddenCwds.get(sessionId)
+  }
+
+  /** Notes a hidden session just opened in `cwd`. */
+  openedHidden(sessionId: string, cwd: string): void {
+    this.hiddenCwds.set(sessionId, cwd)
+    if (!this.hiddenSessions) this.unprompted.add(sessionId)
+    if (this.core.agy) this.agyHidden.add(sessionId)
+  }
+
+  rememberCwd(sessionId: string, cwd: string): void {
+    this.hiddenCwds.set(sessionId, cwd)
+  }
+
+  /** Notes a hidden agy session a fork wrote, which must be cleaned once closed. */
+  forkedAgyHidden(sessionId: string): void {
+    this.agyHidden.add(sessionId)
+    this.agyDirtyHidden.add(sessionId)
+  }
+
+  isUnprompted(sessionId: string): boolean {
+    return this.unprompted.has(sessionId)
+  }
+
+  /** Notes a prompt, after which a hidden agy session must be cleaned once closed. */
+  markPrompted(sessionId: string): void {
+    if (this.core.agy && this.agyHidden.has(sessionId)) {
+      this.agyDirtyHidden.add(sessionId)
+    }
+  }
+
+  learnRemoval(removal: Removal | null): void {
+    this.removal = removal
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.hiddenCwds.delete(sessionId)
+    this.unprompted.delete(sessionId)
+    this.agyHidden.delete(sessionId)
+    this.agyDirtyHidden.delete(sessionId)
   }
 }

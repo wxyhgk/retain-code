@@ -38,15 +38,15 @@ import type { AcpParts } from './parts'
 
 export class AcpConfig {
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
-  readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
+  private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   /** Sessions whose model selector came from legacy ACP `models` (`SessionModelState`) or Hermes config fallback. */
-  readonly legacyModelSessions = new Set<string>()
+  private readonly legacyModelSessions = new Set<string>()
   /** Latest known config snapshot for Hermes and legacy-model sessions, used after `session/set_model`. */
-  readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
+  private readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
   /** Latest Hermes `config.yaml` model option read for this connection. */
-  hermesConfigOption: ConfigOption | null = null
+  private hermesConfigOption: ConfigOption | null = null
   /** Per-session serialization tail for config mutations and agy access restarts. */
-  readonly configQueues = new Map<string, Promise<void>>()
+  private readonly configQueues = new Map<string, Promise<void>>()
   /** 正在入口等待挂起配置或 agy 重启完成的 prompt 取消唤醒回调集合（按 sessionId 索引）。 */
   private readonly promptConfigWaiters = new Map<string, Set<() => void>>()
 
@@ -83,7 +83,7 @@ export class AcpConfig {
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
-    const ompAccess = this.parts.omp.ompAccess.get(sessionId)
+    const ompAccess = this.parts.omp.ompAccessOf(sessionId)
     if (ompAccess && !ompAccess.nativeMode && isOmpMode(modeId)) {
       await this.setConfigOption(sessionId, OMP_MODE_OPTION, modeId)
       return
@@ -112,7 +112,7 @@ export class AcpConfig {
     value: string | boolean,
   ): Promise<ConfigOption[]> {
     return this.serializeConfig(sessionId, async () => {
-      const grokAccess = this.parts.grok.grokAccess.get(sessionId)
+      const grokAccess = this.parts.grok.grokAccessOf(sessionId)
       if (grokAccess && !grokAccess.nativeMode) {
         if (optionId === GROK_MODE_OPTION && typeof value === 'string' && isGrokMode(value)) {
           return this.parts.grok.switchGrokMode(sessionId, grokAccess, value)
@@ -121,7 +121,7 @@ export class AcpConfig {
         grokAccess.config = withGrokMode(config, grokAccess.mode)
         return grokAccess.config
       }
-      const ompAccess = this.parts.omp.ompAccess.get(sessionId)
+      const ompAccess = this.parts.omp.ompAccessOf(sessionId)
       if (ompAccess && !ompAccess.nativeMode) {
         if (optionId === OMP_MODE_OPTION && typeof value === 'string' && isOmpMode(value)) {
           return this.parts.omp.switchOmpMode(sessionId, ompAccess, value)
@@ -130,7 +130,7 @@ export class AcpConfig {
         ompAccess.config = withOmpMode(config, ompAccess.mode, ompAccess.supportsPlan)
         return ompAccess.config
       }
-      const access = this.parts.access.agyAccess.get(sessionId)
+      const access = this.parts.access.agyAccessOf(sessionId)
       if (access) {
         await access.restarting
       }
@@ -138,12 +138,12 @@ export class AcpConfig {
         const mode =
           this.parts.access.agyMode(sessionId) ??
           currentMode(this.core.targets.get(sessionId)?.context().thread.session.config ?? [])
-        if (mode !== null && mode !== PLAN_MODE) this.parts.plans.agyBuildModes.set(sessionId, mode)
+        if (mode !== null && mode !== PLAN_MODE) this.parts.plans.rememberBuildMode(sessionId, mode)
       }
       if (access && optionId === MODE_OPTION && typeof value === 'string') {
         // Entering/leaving full access or cancelling a pending full-access switch goes via switchAccess.
         if (
-          (this.parts.access.fullAccess && value === FULL_ACCESS) ||
+          (this.parts.access.offersFullAccess() && value === FULL_ACCESS) ||
           access.full ||
           access.pending !== null
         ) {
@@ -252,7 +252,7 @@ export class AcpConfig {
         isAgyModelOptionId(optionId, this.parts.agyModels.agyKnownConfig(sessionId)) &&
         isAgyPoisonedModelError(error)
       ) {
-        this.parts.agyModels.agyPoisonedSessions.add(sessionId)
+        this.parts.agyModels.markAgyPoisoned(sessionId)
       }
       throw error
     }
@@ -264,13 +264,13 @@ export class AcpConfig {
     }
     if (this.core.agy) {
       const merged = mergePreservedConfig(
-        this.parts.agyModels.agySessionConfigs.get(sessionId) ?? [],
+        this.parts.agyModels.cachedAgyConfig(sessionId) ?? [],
         mapped,
       )
-      this.parts.agyModels.agySessionConfigs.set(sessionId, merged)
+      this.parts.agyModels.rememberAgyConfig(sessionId, merged)
       const modelOption = agyModelOptionOf(merged)
       if (modelOption && isValidAgyModelId(modelOption.value)) {
-        this.parts.agyModels.agyPoisonedSessions.delete(sessionId)
+        this.parts.agyModels.clearAgyPoisoned(sessionId)
       }
     }
     return mapped
@@ -411,7 +411,7 @@ export class AcpConfig {
           if (outcome === 'cancelled' || cancelled) return false
           continue
         }
-        const restarting = this.parts.access.agyAccess.get(sessionId)?.restarting
+        const restarting = this.parts.access.agyAccessOf(sessionId)?.restarting
         if (restarting) {
           const outcome = await Promise.race([
             restarting.then(() => 'done' as const),
@@ -445,5 +445,41 @@ export class AcpConfig {
       for (const wake of waiters) wake()
     }
     this.promptConfigWaiters.clear()
+  }
+
+  /** Whether session `sessionId` reports its model only by the legacy `models`. */
+  isLegacyModelSession(sessionId: string): boolean {
+    return this.legacyModelSessions.has(sessionId)
+  }
+
+  /** Notes that session `sessionId` reported a model option of its own. */
+  noteNativeModel(sessionId: string): void {
+    this.legacyModelSessions.delete(sessionId)
+  }
+
+  /** The model option Hermes reported last. */
+  hermesOption(): ConfigOption | null {
+    return this.hermesConfigOption
+  }
+
+  rememberModelConfig(sessionId: string, config: ConfigOption[]): void {
+    this.sessionModelConfigs.set(sessionId, config)
+  }
+
+  /** Forgets a closed or deleted session, and wakes its prompts waiting on a config change. */
+  forget(sessionId: string): void {
+    this.legacyModelSessions.delete(sessionId)
+    this.sessionModelConfigs.delete(sessionId)
+    this.configQueues.delete(sessionId)
+    this.cancelPromptConfigWaiters(sessionId)
+  }
+
+  close(): void {
+    this.configQueues.clear()
+    this.cancelAllPromptConfigWaiters()
+    this.cursorBooleanSelects.clear()
+    this.legacyModelSessions.clear()
+    this.sessionModelConfigs.clear()
+    this.hermesConfigOption = null
   }
 }

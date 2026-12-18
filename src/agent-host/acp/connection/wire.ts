@@ -138,12 +138,11 @@ export class AcpWire {
       write: (message) => {
         hooks.traffic('out', message)
         if (
-          this.parts.auth.signIn &&
+          this.parts.auth.signingIn() &&
           'method' in message &&
           message.method === methods.agent.authenticate
         ) {
-          if ('id' in message)
-            this.parts.auth.signInRequests.set(String(message.id), this.parts.auth.signIn)
+          if ('id' in message) this.parts.auth.noteSignInRequest(String(message.id))
         }
         return writer.write(message)
       },
@@ -217,7 +216,7 @@ export class AcpWire {
       asked &&
       typeof sessionId === 'string'
     ) {
-      this.parts.waits.agyWait?.onCardStart(sessionId)
+      this.parts.waits.onAgyCardStart(sessionId)
       try {
         const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
           askInCard(ctx.params, asked, signal, (message) =>
@@ -226,7 +225,7 @@ export class AcpWire {
         )
         if (answer) return answer
       } finally {
-        this.parts.waits.agyWait?.onCardEnd(sessionId)
+        this.parts.waits.onAgyCardEnd(sessionId)
       }
       if (ctx.params.mode === 'form') {
         const info = describeAgyForm(ctx.params)
@@ -256,7 +255,7 @@ export class AcpWire {
     }
     // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.
     const page = requestUrlElicitation(ctx.params)
-    const signIn = page ? this.parts.auth.signInRequests.get(page.requestId) : undefined
+    const signIn = page ? this.parts.auth.signInFor(page.requestId) : undefined
     if (!page || !signIn) {
       hooks.ignored(
         typeof sessionId === 'string' ? sessionId : null,

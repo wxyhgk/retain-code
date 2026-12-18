@@ -1,5 +1,5 @@
-// The `initialize` handshake: what the agent can do, and the helpers that follow its sub-agents and
-// background work once its version is known.
+// The `initialize` handshake: what the agent can do. Its answer starts the helpers that follow agy's
+// sub-agents and the agents' background work.
 
 import {
   type AuthMethod,
@@ -7,29 +7,22 @@ import {
   methods,
   PROTOCOL_VERSION,
 } from '@agentclientprotocol/sdk/unstable'
-import { inferSwarmWorkerRole } from '@shared/swarm'
 import { type AgentId, harnessOf } from '@shared/thread'
 import { compareVersions, versionAtLeast } from '../../../node/versions'
 import type { AgentInit, AuthMethodInfo } from '../../connection'
 import { t } from '../../i18n'
-import { findToolEntryId, type MapperEffect } from '../../session-updates'
 import { ANTIGRAVITY_ACP_USAGE_VERSION } from '../../vendor-usage/antigravity'
 import { offersFullAccess } from '../agy-access'
-import { AgyBackgroundWait, agyTailReader } from '../agy-background-wait'
-import { compactsAgy } from '../agy-compact'
 import { acpDeclaresForkAtMessage } from '../agy-fork'
 import { takesSystemPromptAppend } from '../agy-prompt'
 import { AGY_ELICITATION } from '../agy-questions'
 import { steersAgy } from '../agy-steering'
 import { AGY_APP_DATA_DIR_FLAG, offersSessionArg } from '../agy-store'
-import { agyStore, agyStoreFile, AgySubagents, followsSubagents } from '../agy-subagents'
-import { AgySwarm } from '../agy-swarm'
 import { CURSOR_PARAMETERIZED_MODEL_PICKER_META } from '../cursor-config'
 import { forksAtMessage } from '../fork-point'
 import { geminiOAuthAuthError, inspectGeminiSavedAuth } from '../gemini-auth'
 import { hiddenRemoval } from '../hidden-sessions'
 import { mcpNaming } from '../kettu-calls'
-import { OmpBackgroundWait } from '../omp-background-wait'
 import { OMP_ELICITATION } from '../omp-elicitation'
 import { ownTitles } from '../own-titles'
 import { DELEGATED_SIGN_IN } from '../sign-in'
@@ -181,15 +174,7 @@ export class AcpInitialize {
     private readonly core: AcpCore,
     private readonly parts: Pick<
       AcpParts,
-      | 'access'
-      | 'commands'
-      | 'hidden'
-      | 'replies'
-      | 'sessions'
-      | 'stores'
-      | 'subagents'
-      | 'usage'
-      | 'waits'
+      'access' | 'hidden' | 'sessions' | 'stores' | 'subagents' | 'usage' | 'waits'
     >,
   ) {}
 
@@ -270,235 +255,26 @@ export class AcpInitialize {
       raw: init.agentCapabilities ?? null,
     }
     this.core.version = result.version
-    this.parts.usage.agyAcpUsageSupported =
-      this.core.agy && versionAtLeast(result.version, ANTIGRAVITY_ACP_USAGE_VERSION)
-    this.parts.sessions.canCloseSession = result.capabilities.closeSession
-    this.parts.access.fullAccess = this.core.agy && offersFullAccess(result.version, init._meta)
-    this.parts.stores.agyAppDataDirRouting =
-      this.core.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
-    this.parts.sessions.appendsSystemPrompt =
-      this.core.agy && takesSystemPromptAppend(result.version, caps)
-    this.parts.sessions.supportsAdditionalDirectories =
-      result.capabilities.additionalDirectories === true
-    this.core.naming = mcpNaming(init.agentInfo)
-    this.parts.hidden.removal = hiddenRemoval(
-      this.deps.hooks.agentId,
-      result.capabilities,
-      result.version,
+    this.parts.usage.learnAcpUsage(
+      this.core.agy && versionAtLeast(result.version, ANTIGRAVITY_ACP_USAGE_VERSION),
     )
-    this.parts.subagents.subagents?.stop()
-    this.parts.subagents.subagents =
-      this.core.agy && followsSubagents(result.version)
-        ? new AgySubagents(
-            this.deps.hooks.agyStore ??
-              agyStore(agyStoreFile(this.deps.hooks.home), (parentId) => {
-                const dir = this.parts.stores.agyAppDataDirOf(parentId)
-                return dir ? agyStoreFile(this.deps.hooks.home, dir) : undefined
-              }),
-            {
-              target: (id) => this.core.targets.get(id),
-              prompting: (id) => this.core.prompting.has(id),
-              waitingBackground: (id) => this.parts.waits.agyWait?.isWaiting(id) === true,
-              hasStored: (childId, parentId) =>
-                this.core.targets.get(parentId)?.hasSubagent?.(childId) === true,
-              prepareLive: async (childId, parentId) => {
-                await this.core.targets.get(parentId)?.prepareSubagent?.(childId)
-              },
-              load: (childId, parentId, quiet) =>
-                this.parts.subagents.loadSubagent(childId, parentId, quiet),
-              settled: (id) => {
-                this.parts.access.triggerSwitchPending(id)
-              },
-              childEnded: (parentId, childId) => {
-                this.parts.replies.finishAgySuggestion(
-                  childId,
-                  this.core.targets.get(childId),
-                  'replay',
-                )
-                const commands = this.parts.commands.agyCommands.get(parentId)
-                const target = this.core.targets.get(parentId)
-                if (commands && target && commands.onSenderEvent(childId, Date.now())) {
-                  this.parts.commands.showCommands(target, commands)
-                  if (
-                    !this.core.prompting.has(parentId) &&
-                    !this.parts.commands.runsCommands(parentId)
-                  ) {
-                    this.parts.access.triggerSwitchPending(parentId)
-                  }
-                }
-              },
-              childStateChanged: (parentId) => {
-                void this.parts.subagents.agySwarm?.refresh(
-                  this.parts.subagents.agyRootOf(parentId),
-                )
-              },
-              swarmMemberFor: (childId, parentId, agentName) => {
-                const snap = this.parts.subagents.agySwarm?.snapshotOf(
-                  this.parts.subagents.agyRootOf(parentId),
-                )
-                if (!snap) return null
-                const matched =
-                  snap.members.find(
-                    (m) => m.role !== 'coordinator' && m.conversationId === childId,
-                  ) ??
-                  (agentName
-                    ? snap.members.find((m) => m.role !== 'coordinator' && m.name === agentName)
-                    : undefined)
-                if (!matched) return null
-                return {
-                  name: matched.name,
-                  role: inferSwarmWorkerRole(matched.name, matched.role),
-                  model: matched.model,
-                  workspaceMode: matched.workspaceMode,
-                  killed: matched.state === 'killed',
-                  state: matched.state,
-                }
-              },
-              log: (level, message) => this.deps.hooks.log(level, message),
-            },
-          )
-        : null
-    if (this.parts.subagents.subagents) {
-      const subagents = this.parts.subagents.subagents
-      void this.core.connection.closed.then(() => subagents.stop({ converge: true }))
-    }
-    this.parts.subagents.agySwarm?.stop()
-    this.parts.subagents.agySwarm = this.core.agy
-      ? new AgySwarm({
-          home: this.deps.hooks.home,
-          appDataDirOf: (id) => this.parts.stores.agyAppDataDirOf(id),
-          rootOf: (id) => this.parts.subagents.agyRootOf(id),
-          sessionIdFor: (convId) => this.parts.subagents.resolveKettuSessionId(convId),
-          memberRuntimeState: (convId, coordinatorId) => {
-            if (this.core.prompting.has(convId)) {
-              if (convId === coordinatorId && this.parts.waits.agyWait?.isWaiting(convId)) {
-                return { running: false }
-              }
-              return { running: true, directPrompting: true }
-            }
-            if (convId === coordinatorId) return { running: false }
-            return this.parts.subagents.subagents?.memberState(convId) ?? null
-          },
-          onSnapshot: (coordinatorId, snapshot) => {
-            this.core.targets.get(coordinatorId)?.apply({
-              patches: [{ op: 'session.update', changes: { swarm: snapshot } }],
-              effects: [],
-            })
-            this.parts.subagents.subagents?.syncSwarmSnapshot(coordinatorId, snapshot)
-          },
-          log: (level, message) => this.deps.hooks.log(level, message),
-          debounceMs: this.deps.hooks.agySwarmDebounceMs,
-          pollMs: this.deps.hooks.agySwarmPollMs,
-        })
-      : null
-    if (this.parts.subagents.agySwarm) {
-      const swarm = this.parts.subagents.agySwarm
-      void this.core.connection.closed.then(() => swarm.stop())
-    }
-    this.parts.waits.agyWait?.stop()
-    this.parts.waits.agyWait =
-      this.core.agy && steersAgy(result.version)
-        ? new AgyBackgroundWait({
-            tailReader:
-              this.deps.hooks.agyTailReader !== undefined
-                ? this.deps.hooks.agyTailReader
-                : agyTailReader(this.deps.hooks.home, (id) =>
-                    this.parts.stores.agyAppDataDirOf(id),
-                  ),
-            hasActiveBackground: (sessionId) =>
-              this.parts.commands.agyCommands.get(sessionId)?.hasActiveBackground === true ||
-              this.parts.subagents.subagents?.running(sessionId) === true,
-            settleMs: this.deps.hooks.agyWaitSettleMs,
-            fallbackMs: this.deps.hooks.agyWaitFallbackMs,
-            retryDelaysMs: this.deps.hooks.agyWaitRetryDelaysMs,
-            onWaitingChange: (sessionId, waiting, reason) => {
-              const target = this.core.targets.get(sessionId)
-              if (!target) return
-              if (waiting) {
-                this.parts.replies.flushAgySuggestionBoundary(sessionId, target, true)
-                if (
-                  this.parts.replies.agyPendingCompact.delete(sessionId) &&
-                  compactsAgy(this.core.version)
-                ) {
-                  this.parts.replies.showCompaction(sessionId)
-                }
-              }
-              const commands = this.parts.commands.agyCommands.get(sessionId)
-              if (commands) {
-                const now = Date.now()
-                const changed = waiting
-                  ? commands.setWaiting(true, now)
-                  : reason === 'activity'
-                    ? commands.onWakeup(now) || commands.setWaiting(false, now)
-                    : commands.setWaiting(false, now)
-                if (waiting) this.parts.commands.bindBackgroundCommands(sessionId, commands)
-                if (changed) this.parts.commands.showCommands(target, commands)
-              }
-              target.apply({
-                patches: [],
-                effects: [{ kind: 'waitingBackground', waiting }],
-              })
-              const rootId = this.parts.subagents.agyRootOf(sessionId)
-              if (this.parts.subagents.agySwarm?.snapshotOf(rootId)) {
-                void this.parts.subagents.agySwarm.refresh(rootId)
-              }
-            },
-          })
-        : null
-    if (this.parts.waits.agyWait) {
-      const wait = this.parts.waits.agyWait
-      void this.core.connection.closed.then(() => wait.stop())
-    }
-    this.parts.waits.ompWait?.stop()
-    this.parts.waits.ompWait = this.core.omp
-      ? new OmpBackgroundWait({
-          settleMs: this.deps.hooks.ompWaitSettleMs,
-          onTasksChange: (sessionId, tasks, running) => {
-            const target = this.core.targets.get(sessionId)
-            if (!target) return
-            const ctx = target.context()
-            const resolved = tasks.map((task) => {
-              if (!task.entryId) return task
-              const entryId = findToolEntryId(ctx, task.id)
-              return entryId && entryId !== task.entryId ? { ...task, entryId } : task
-            })
-            target.apply({
-              patches: [],
-              effects: [
-                { kind: 'tasks', tasks: resolved },
-                { kind: 'backgroundRunning', running, listed: false },
-              ],
-            })
-          },
-          onWaitingChange: (sessionId, waiting) => {
-            const target = this.core.targets.get(sessionId)
-            if (!target) return
-            const effects: MapperEffect[] = []
-            if (waiting) {
-              const ctx = target.context()
-              const tasks = (this.parts.waits.ompWait?.tasksOf(sessionId) ?? []).map((task) => {
-                if (!task.entryId) return task
-                const entryId = findToolEntryId(ctx, task.id)
-                return entryId && entryId !== task.entryId ? { ...task, entryId } : task
-              })
-              effects.push(
-                { kind: 'tasks', tasks },
-                {
-                  kind: 'backgroundRunning',
-                  running: this.parts.waits.ompWait?.runningOf(sessionId) === true,
-                  listed: false,
-                },
-              )
-            }
-            effects.push({ kind: 'waitingBackground', waiting })
-            target.apply({ patches: [], effects })
-          },
-        })
-      : null
-    if (this.parts.waits.ompWait) {
-      const wait = this.parts.waits.ompWait
-      void this.core.connection.closed.then(() => wait.stop())
-    }
+    this.parts.sessions.learnCapabilities({
+      canCloseSession: result.capabilities.closeSession,
+      appendsSystemPrompt: this.core.agy && takesSystemPromptAppend(result.version, caps),
+      supportsAdditionalDirectories: result.capabilities.additionalDirectories === true,
+    })
+    this.parts.access.learnFullAccess(this.core.agy && offersFullAccess(result.version, init._meta))
+    this.parts.stores.learnAppDataDirRouting(
+      this.core.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG),
+    )
+    this.core.naming = mcpNaming(init.agentInfo)
+    this.parts.hidden.learnRemoval(
+      hiddenRemoval(this.deps.hooks.agentId, result.capabilities, result.version),
+    )
+    this.parts.subagents.startSubagents(result.version)
+    this.parts.subagents.startSwarm()
+    this.parts.waits.startAgy(result.version)
+    this.parts.waits.startOmp()
     return result
   }
 }

@@ -57,7 +57,7 @@ export interface OmpAccess {
 
 export class OmpModes {
   /** Per-session Kettu-managed permission state for OMP sessions. */
-  readonly ompAccess = new Map<string, OmpAccess>()
+  private readonly ompAccess = new Map<string, OmpAccess>()
   /** Monotonic counter for synthetic tool call IDs on OMP form elicitations. */
   private ompElicitationSeq = 0
 
@@ -350,7 +350,7 @@ export class OmpModes {
     if (planPrompt) {
       const access = this.ompAccess.get(sessionId)
       const preferredMode: OmpBuildMode = access?.beforePlan ?? OMP_AUTO_MODE
-      this.parts.waits.ompWait?.onCardStart(sessionId)
+      this.parts.waits.onOmpCardStart(sessionId)
       try {
         const outcome = await promptOmpPlanApproval(planPrompt, {
           toolCallId: `omp-plan-${++this.ompElicitationSeq}`,
@@ -383,10 +383,10 @@ export class OmpModes {
         }
         return outcome.response
       } finally {
-        this.parts.waits.ompWait?.onCardEnd(sessionId)
+        this.parts.waits.onOmpCardEnd(sessionId)
       }
     }
-    this.parts.waits.ompWait?.onCardStart(sessionId)
+    this.parts.waits.onOmpCardStart(sessionId)
     try {
       return await askOmpInCard(params, {
         toolCallId: `omp-elicit-${++this.ompElicitationSeq}`,
@@ -394,7 +394,21 @@ export class OmpModes {
         signal,
       })
     } finally {
-      this.parts.waits.ompWait?.onCardEnd(sessionId)
+      this.parts.waits.onOmpCardEnd(sessionId)
     }
+  }
+
+  /** The mode Kettu manages for OMP session `sessionId`, if it does. */
+  ompAccessOf(sessionId: string): OmpAccess | undefined {
+    return this.ompAccess.get(sessionId)
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.ompAccess.delete(sessionId)
+  }
+
+  close(): void {
+    this.ompAccess.clear()
   }
 }

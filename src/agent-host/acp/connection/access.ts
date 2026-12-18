@@ -54,9 +54,9 @@ export function withModeValue(config: readonly ConfigOption[], mode: string): Co
 
 export class AgyAccessModes {
   /** agy 会话的托管模式与完全访问状态（按 sessionId 索引）。 */
-  readonly agyAccess = new Map<string, AgyAccess>()
+  private readonly agyAccess = new Map<string, AgyAccess>()
   /** agy offers full access, once `initialize` has answered. */
-  fullAccess = false
+  private fullAccess = false
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -92,7 +92,7 @@ export class AgyAccessModes {
         currentMode(this.core.targets.get(id)?.context().thread.session.config ?? []) ??
         currentMode(access?.config ?? [])
       if (mode !== null) return mode
-      id = this.parts.subagents.subagentParents.get(id)
+      id = this.parts.subagents.agyParentOf(id)
     }
     return null
   }
@@ -154,18 +154,18 @@ export class AgyAccessModes {
       switching: null,
       restarting: null,
     })
-    this.parts.agyModels.agySessionConfigs.set(sessionId, shown)
+    this.parts.agyModels.rememberAgyConfig(sessionId, shown)
     this.parts.context.syncAgyWindowModel(sessionId, shown, false)
     return shown
   }
 
   /** 将 agy 或 Grok 上报的配置更新合并上托管权限模式，避免被底层默认值或局部更新覆盖。 */
   withAccess(sessionId: string, out: MapperOutput, update?: SessionUpdate): MapperOutput {
-    const grokAccess = this.parts.grok.grokAccess.get(sessionId)
+    const grokAccess = this.parts.grok.grokAccessOf(sessionId)
     if (grokAccess && !grokAccess.nativeMode) {
       return this.parts.grok.withGrokAccess(sessionId, grokAccess, out, update)
     }
-    const ompAccess = this.parts.omp.ompAccess.get(sessionId)
+    const ompAccess = this.parts.omp.ompAccessOf(sessionId)
     if (ompAccess && !ompAccess.nativeMode) {
       return this.parts.omp.withOmpAccess(ompAccess, out, update)
     }
@@ -186,7 +186,7 @@ export class AgyAccessModes {
       access.rawMode = currentMode(patch.changes.config) ?? access.rawMode
       access.config = this.formatAgyConfig(patch.changes.config, access, pending)
       patch.changes.config = access.config
-      this.parts.agyModels.agySessionConfigs.set(sessionId, access.config)
+      this.parts.agyModels.rememberAgyConfig(sessionId, access.config)
       this.parts.context.syncAgyWindowModel(sessionId, patch.changes.config, true)
     }
     return out
@@ -264,7 +264,7 @@ export class AgyAccessModes {
       const access = this.agyAccess.get(sessionId)
       const mode = access?.pending
       if (!access || !mode) return
-      if (this.core.isClosed || this.parts.updates.unregistered.has(sessionId)) {
+      if (this.core.isClosed || this.parts.updates.isUnregistered(sessionId)) {
         access.pending = null
         return
       }
@@ -296,7 +296,7 @@ export class AgyAccessModes {
       if (
         full === access.full ||
         this.core.isClosed ||
-        this.parts.updates.unregistered.has(sessionId)
+        this.parts.updates.isUnregistered(sessionId)
       )
         return
       try {
@@ -373,7 +373,7 @@ export class AgyAccessModes {
       })
       .catch(async (error: unknown) => {
         if (
-          this.parts.updates.unregistered.has(sessionId) ||
+          this.parts.updates.isUnregistered(sessionId) ||
           this.agyAccess.get(sessionId) !== access ||
           this.core.isClosed
         ) {
@@ -441,8 +441,7 @@ export class AgyAccessModes {
       full ? { [SESSION_FLAG_META]: true } : undefined,
     )
     const beforeRawMode = access.rawMode
-    this.parts.replies.agyCleanResumes.add(sessionId)
-    this.parts.replies.agySuppressedMessages.delete(sessionId)
+    this.parts.replies.markCleanResume(sessionId)
     let response
     try {
       response = await this.core.connection.agent.request(methods.agent.session.resume, {
@@ -458,10 +457,7 @@ export class AgyAccessModes {
     }
     // If Kettu detached or closed this session while session/resume was in flight, tear down the
     // newly spawned child instead of leaving an orphaned process behind.
-    if (
-      this.parts.updates.unregistered.has(sessionId) ||
-      this.agyAccess.get(sessionId) !== access
-    ) {
+    if (this.parts.updates.isUnregistered(sessionId) || this.agyAccess.get(sessionId) !== access) {
       this.parts.replies.clearAgyCleanResume(sessionId)
       if (!this.core.isClosed) {
         void this.core.connection.agent
@@ -474,7 +470,7 @@ export class AgyAccessModes {
     access.full = full
     access.managedAuto = managedAuto
     this.parts.subagents.clearLoadedSubagentsOf(sessionId)
-    await this.parts.subagents.subagents?.reconcileRestarted(sessionId)
+    await this.parts.subagents.reconcileRestarted(sessionId)
     this.parts.auth.readPlan(response._meta)
     this.parts.commands.recordSessionProcess(sessionId, response._meta)
     this.parts.permissions.allowWithoutAsking(sessionId, access.options)
@@ -527,8 +523,34 @@ export class AgyAccessModes {
     }
     access.rawMode = currentMode(config) ?? wanted
     access.config = this.formatAgyConfig(config, access)
-    this.parts.agyModels.agySessionConfigs.set(sessionId, access.config)
+    this.parts.agyModels.rememberAgyConfig(sessionId, access.config)
     this.parts.context.syncAgyWindowModel(sessionId, access.config, true)
     return access.config
+  }
+
+  /** The access Kettu manages for agy session `sessionId`, if it does. */
+  agyAccessOf(sessionId: string): AgyAccess | undefined {
+    return this.agyAccess.get(sessionId)
+  }
+
+  /** Whether agy offers full access, as its `initialize` answered. */
+  offersFullAccess(): boolean {
+    return this.fullAccess
+  }
+
+  /** Notes whether agy offers full access, once `initialize` answers. */
+  learnFullAccess(offered: boolean): void {
+    this.fullAccess = offered
+  }
+
+  /** Drops the switch a session Kettu let go of still waited for. */
+  dropPending(sessionId: string): void {
+    const access = this.agyAccess.get(sessionId)
+    if (access) access.pending = null
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.agyAccess.delete(sessionId)
   }
 }

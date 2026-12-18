@@ -51,11 +51,11 @@ export function readSessionProcessMeta(meta: unknown): ProcessId | null {
 
 export class AcpCommands {
   /** agy's commands, by session: the turn's, and those that outlived theirs. */
-  readonly agyCommands = new Map<string, AgyCommands>()
+  private readonly agyCommands = new Map<string, AgyCommands>()
   /** 各会话专属底层子进程身份（由 session-router 注入），用于精准限定进程树停止边界。 */
-  readonly sessionProcesses = new Map<string, ProcessId>()
+  private readonly sessionProcesses = new Map<string, ProcessId>()
   /** 已执行过一次性 OS 进程绑定探测的 agy 后台命令 toolCallId（按 sessionId 分组防重复）。 */
-  readonly agyBoundProbed = new Map<string, Set<string>>()
+  private readonly agyBoundProbed = new Map<string, Set<string>>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -217,7 +217,7 @@ export class AcpCommands {
     return (
       commands?.running === true ||
       (commands?.scheduledCount ?? 0) > 0 ||
-      this.parts.subagents.subagents?.running(sessionId) === true
+      this.parts.subagents.hasRunning(sessionId)
     )
   }
 
@@ -385,5 +385,35 @@ export class AcpCommands {
   ): Promise<{ output: string; truncated: boolean }> {
     const slice = await this.taskLog(sessionId, taskId, { maxBytes: AGY_TASK_OUTPUT_BYTES })
     return { output: slice.output, truncated: slice.hasEarlier }
+  }
+
+  /** The commands agy session `sessionId` runs. */
+  agyCommandsOf(sessionId: string): AgyCommands | undefined {
+    return this.agyCommands.get(sessionId)
+  }
+
+  /** The process ids of the sessions the agent reported one for. */
+  processPids(): number[] {
+    return [...this.sessionProcesses.values()].map((proc) => proc.pid)
+  }
+
+  /** Whether some session still runs in process `pid`. */
+  hasProcess(pid: number): boolean {
+    return [...this.sessionProcesses.values()].some((proc) => proc.pid === pid)
+  }
+
+  /** Forgets a session Kettu let go of. */
+  forget(sessionId: string): void {
+    this.agyCommands.get(sessionId)?.dispose()
+    this.agyCommands.delete(sessionId)
+    this.sessionProcesses.delete(sessionId)
+    this.agyBoundProbed.delete(sessionId)
+  }
+
+  close(): void {
+    for (const commands of this.agyCommands.values()) commands.dispose()
+    this.agyCommands.clear()
+    this.sessionProcesses.clear()
+    this.agyBoundProbed.clear()
   }
 }

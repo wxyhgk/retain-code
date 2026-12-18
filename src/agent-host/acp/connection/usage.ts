@@ -18,13 +18,13 @@ const AGY_ACP_USAGE_TIMEOUT_MS = 15_000
 
 export class AgyLiveUsage {
   /** Whether `agy acp` supports the non-model `/usage` command (1.5.31+ or advertised in commands). */
-  agyAcpUsageSupported = false
+  private agyAcpUsageSupported = false
   /** Reusable hidden guest session for in-process `agy acp` `/usage` quota reads. */
-  agyUsageGuest: { sessionId: string; pid: number | null } | null = null
+  private agyUsageGuest: { sessionId: string; pid: number | null } | null = null
   /** In-flight deduplication promise for `readAgyLiveLimits`. */
   private agyUsageRead: Promise<PlanLimit[] | null> | null = null
   /** Captures agent reply text when the user sends `/usage` in an active agy session. */
-  readonly agyPromptUsageCapture = new Map<string, string[]>()
+  private readonly agyPromptUsageCapture = new Map<string, string[]>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -45,9 +45,7 @@ export class AgyLiveUsage {
       const ensureGuest = async (): Promise<string | null> => {
         if (this.agyUsageGuest) {
           const { pid, sessionId } = this.agyUsageGuest
-          const alive =
-            pid === null ||
-            [...this.parts.commands.sessionProcesses.values()].some((proc) => proc.pid === pid)
+          const alive = pid === null || this.parts.commands.hasProcess(pid)
           if (alive) return sessionId
           this.agyUsageGuest = null
         }
@@ -64,7 +62,7 @@ export class AgyLiveUsage {
           }
           const proc = readSessionProcessMeta(created._meta)
           this.agyUsageGuest = { sessionId: created.sessionId, pid: proc?.pid ?? null }
-          this.parts.updates.pending.delete(created.sessionId)
+          this.parts.updates.dropEarly(created.sessionId)
           return created.sessionId
         } catch {
           return null
@@ -73,8 +71,8 @@ export class AgyLiveUsage {
 
       const queryGuest = async (guestId: string): Promise<string> => {
         const chunks: string[] = []
-        this.parts.updates.unregistered.delete(guestId)
-        this.parts.updates.pending.delete(guestId)
+        this.parts.updates.reopen(guestId)
+        this.parts.updates.dropEarly(guestId)
         const collector: HiddenCollector = {
           onUpdate: (update) => {
             if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') {
@@ -86,7 +84,7 @@ export class AgyLiveUsage {
           deniedTools: new Set(),
           cancelled: false,
         }
-        this.parts.hidden.collectors.set(guestId, collector)
+        this.parts.hidden.addCollector(guestId, collector)
         let timer: ReturnType<typeof setTimeout> | null = null
         try {
           await Promise.race([
@@ -102,8 +100,8 @@ export class AgyLiveUsage {
           return chunks.join('')
         } finally {
           if (timer) clearTimeout(timer)
-          this.parts.hidden.collectors.delete(guestId)
-          this.parts.updates.pending.delete(guestId)
+          this.parts.hidden.removeCollector(guestId)
+          this.parts.updates.dropEarly(guestId)
         }
       }
 
@@ -133,5 +131,50 @@ export class AgyLiveUsage {
     })
     this.agyUsageRead = run
     return run
+  }
+
+  /** Notes whether agy answers `/usage` over ACP. */
+  learnAcpUsage(supported: boolean): void {
+    this.agyAcpUsageSupported = supported
+  }
+
+  acpUsageSupported(): boolean {
+    return this.agyAcpUsageSupported
+  }
+
+  /** Starts keeping the reply of a `/usage` turn of session `sessionId`. */
+  startCapture(sessionId: string): void {
+    this.agyPromptUsageCapture.set(sessionId, [])
+  }
+
+  stopCapture(sessionId: string): void {
+    this.agyPromptUsageCapture.delete(sessionId)
+  }
+
+  /** Keeps `text` if session `sessionId` runs a `/usage` turn. */
+  capture(sessionId: string, text: string): void {
+    const captured = this.agyPromptUsageCapture.get(sessionId)
+    if (captured) captured.push(text)
+  }
+
+  /** The reply kept of a `/usage` turn, which is no longer kept. */
+  takeCapture(sessionId: string): string[] | undefined {
+    const chunks = this.agyPromptUsageCapture.get(sessionId)
+    this.agyPromptUsageCapture.delete(sessionId)
+    return chunks
+  }
+
+  /** Forgets a session Kettu let go of, and the guest session if its process went with it. */
+  forget(sessionId: string): void {
+    if (this.agyUsageGuest && this.agyUsageGuest.pid !== null) {
+      const stillAlive = this.parts.commands.hasProcess(this.agyUsageGuest.pid)
+      if (!stillAlive) this.agyUsageGuest = null
+    }
+    this.agyPromptUsageCapture.delete(sessionId)
+  }
+
+  close(): void {
+    this.agyUsageGuest = null
+    this.agyPromptUsageCapture.clear()
   }
 }

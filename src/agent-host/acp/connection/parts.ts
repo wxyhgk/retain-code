@@ -76,7 +76,7 @@ export function createAcpParts(deps: AcpDeps): { core: AcpCore; parts: AcpParts 
     turns: new AcpTurns(deps, core, parts),
     updates: new AcpUpdates(deps, core, parts),
     usage: new AgyLiveUsage(deps, core, parts),
-    waits: new AcpWaits(),
+    waits: new AcpWaits(deps, core, parts),
     wire: new AcpWire(deps, core, parts),
   }
   Object.assign(parts, built)

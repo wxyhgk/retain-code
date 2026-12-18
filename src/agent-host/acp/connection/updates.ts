@@ -29,8 +29,8 @@ const CHILD_SESSIONS = 1_000
 const CLOSED_SESSIONS = 256
 
 export class AcpUpdates {
-  readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
-  readonly unregistered = new Set<string>()
+  private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
+  private readonly unregistered = new Set<string>()
   /** OpenCode's subagent sessions, to the session each runs under. */
   private readonly children = new Map<string, string>()
 
@@ -62,20 +62,20 @@ export class AcpUpdates {
         (this.core.cursor ||
           this.core.agy ||
           this.core.hermes ||
-          this.parts.config.legacyModelSessions.has(sessionId)) &&
+          this.parts.config.isLegacyModelSession(sessionId)) &&
         update.sessionUpdate === 'config_option_update'
       ) {
         const mapped = this.parts.config.config(update.configOptions, null)
         if (mapped.some((option) => option.category === 'model')) {
-          this.parts.config.legacyModelSessions.delete(sessionId)
+          this.parts.config.noteNativeModel(sessionId)
         }
         const mergedBase = mergeConfig(ctx.thread.session.config, mapped)
         const next = this.core.hermes
-          ? mergeHermesModelConfig(mergedBase, this.parts.config.hermesConfigOption)
+          ? mergeHermesModelConfig(mergedBase, this.parts.config.hermesOption())
           : mergedBase
-        if (this.core.agy) this.parts.agyModels.agySessionConfigs.set(sessionId, next)
-        if (this.core.hermes || this.parts.config.legacyModelSessions.has(sessionId)) {
-          this.parts.config.sessionModelConfigs.set(sessionId, next)
+        if (this.core.agy) this.parts.agyModels.rememberAgyConfig(sessionId, next)
+        if (this.core.hermes || this.parts.config.isLegacyModelSession(sessionId)) {
+          this.parts.config.rememberModelConfig(sessionId, next)
         }
         return {
           patches: [
@@ -90,17 +90,15 @@ export class AcpUpdates {
         }
       }
       if (this.core.agy && update.sessionUpdate === 'available_commands_update') {
-        this.parts.sessions.agyRawCommands.set(sessionId, update.availableCommands)
+        this.parts.sessions.noteAgyCommands(sessionId, update.availableCommands)
         if (update.availableCommands.some((cmd) => cmd.name.trim().toLowerCase() === 'usage')) {
-          this.parts.usage.agyAcpUsageSupported = true
+          this.parts.usage.learnAcpUsage(true)
         }
-        const cwd = this.parts.sessions.agyOpened.get(
-          this.parts.subagents.agyRootOf(sessionId),
-        )?.cwd
+        const cwd = this.parts.sessions.agyOpenedOf(this.parts.subagents.agyRootOf(sessionId))?.cwd
         return mapSessionUpdate(
           update,
           ctx,
-          cwd ? this.parts.sessions.agySkillNames.get(cwd) : undefined,
+          cwd ? this.parts.sessions.agySkillNamesOf(cwd) : undefined,
         )
       }
       let mappedUpdate = update
@@ -128,7 +126,7 @@ export class AcpUpdates {
           ctx.thread.session.usage?.size ?? 0,
         )
         if (breakdown) {
-          this.parts.context.codebuddyContext.set(sessionId, breakdown)
+          this.parts.context.noteCodebuddyContext(sessionId, breakdown)
           if (!ctx.replaying) mapped.effects.push({ kind: 'contextRefresh' })
         }
       }
@@ -158,7 +156,7 @@ export class AcpUpdates {
   }
 
   deliver(sessionId: string, update: SessionUpdate): void {
-    if (this.parts.subagents.muted.has(sessionId)) return
+    if (this.parts.subagents.isMuted(sessionId)) return
     this.learnChild(sessionId, update)
     const target = this.core.targets.get(sessionId)
     this.parts.turns.countChunk(sessionId, update, target)
@@ -171,8 +169,7 @@ export class AcpUpdates {
         update.sessionUpdate === 'agent_message_chunk' &&
         update.content.type === 'text'
       ) {
-        const captured = this.parts.usage.agyPromptUsageCapture.get(sessionId)
-        if (captured) captured.push(update.content.text)
+        this.parts.usage.capture(sessionId, update.content.text)
       }
       const isAgyWarning =
         this.core.agy &&
@@ -181,33 +178,18 @@ export class AcpUpdates {
           parseAgyInlineWarning(update.content.text) !== null) ||
           (update.sessionUpdate === 'notice' && update.severity === 'error'))
       if (isAgyWarning) {
-        if (!replaying) this.parts.waits.agyWait?.onWarning(sessionId)
+        if (!replaying) this.parts.waits.onAgyWarning(sessionId)
       } else {
-        this.parts.waits.agyWait?.onUpdate(sessionId, update, replaying)
+        this.parts.waits.onAgyUpdate(sessionId, update, replaying)
       }
-      this.parts.waits.ompWait?.onUpdate(sessionId, update, replaying)
+      this.parts.waits.onOmpUpdate(sessionId, update, replaying)
       this.parts.replies.applyUpdate(sessionId, update, target)
       this.parts.commands.noteCommand(sessionId, update, target)
-      this.parts.subagents.subagents?.noted(sessionId, update, replaying)
-      this.parts.subagents.agySwarm?.noted(sessionId, update, replaying)
-      this.parts.metrics.agyMetrics?.onUpdate(sessionId, update, replaying)
-      if (!replaying && this.parts.metrics.acpMetrics) {
-        if (
-          update.sessionUpdate === 'agent_message_chunk' ||
-          update.sessionUpdate === 'agent_thought_chunk'
-        ) {
-          this.parts.metrics.acpMetrics.onOutput(sessionId)
-        } else if (
-          update.sessionUpdate === 'tool_call' ||
-          update.sessionUpdate === 'tool_call_update'
-        ) {
-          const done = update.status === 'completed' || update.status === 'failed'
-          this.parts.metrics.acpMetrics.onToolState(sessionId, update.toolCallId, done)
-        }
-      }
+      this.parts.subagents.noted(sessionId, update, replaying)
+      this.parts.metrics.onUpdate(sessionId, update, replaying)
       return
     }
-    const collector = this.parts.hidden.collectors.get(sessionId)
+    const collector = this.parts.hidden.collectorOf(sessionId)
     if (collector) {
       collector.onUpdate(update)
       return
@@ -265,16 +247,15 @@ export class AcpUpdates {
   register(sessionId: string, target: SessionTarget): void {
     this.core.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
-    this.parts.subagents.healRetryAfter.delete(sessionId)
+    this.parts.subagents.allowHeal(sessionId)
     const early = this.pending.get(sessionId)
     if (!early) return
     this.pending.delete(sessionId)
     const replaying = target.context().replaying
     for (const update of early.updates) {
       this.parts.replies.applyUpdate(sessionId, update, target)
-      this.parts.subagents.subagents?.noted(sessionId, update, replaying)
-      this.parts.subagents.agySwarm?.noted(sessionId, update, replaying)
-      this.parts.metrics.agyMetrics?.onUpdate(sessionId, update, replaying)
+      this.parts.subagents.noted(sessionId, update, replaying)
+      this.parts.metrics.onAgyUpdate(sessionId, update, replaying)
     }
   }
 
@@ -283,37 +264,18 @@ export class AcpUpdates {
     this.core.targets.delete(sessionId)
     if (options?.unload) return
     this.pending.delete(sessionId)
-    this.parts.subagents.healingSubagents.delete(sessionId)
-    this.parts.subagents.healRetryAfter.delete(sessionId)
     this.core.prompting.delete(sessionId)
     this.parts.config.cancelPromptConfigWaiters(sessionId)
-    this.parts.turns.cancelTraces.delete(sessionId)
-    const access = this.parts.access.agyAccess.get(sessionId)
-    if (access) access.pending = null
-    this.parts.plans.agyPlans.delete(sessionId)
-    this.parts.plans.agyBuildModes.delete(sessionId)
-    this.parts.commands.agyCommands.get(sessionId)?.dispose()
-    this.parts.commands.agyCommands.delete(sessionId)
-    this.parts.commands.sessionProcesses.delete(sessionId)
-    if (this.parts.usage.agyUsageGuest && this.parts.usage.agyUsageGuest.pid !== null) {
-      const stillAlive = [...this.parts.commands.sessionProcesses.values()].some(
-        (proc) => proc.pid === this.parts.usage.agyUsageGuest?.pid,
-      )
-      if (!stillAlive) this.parts.usage.agyUsageGuest = null
-    }
-    this.parts.usage.agyPromptUsageCapture.delete(sessionId)
-    this.parts.commands.agyBoundProbed.delete(sessionId)
-    this.parts.metrics.agyMetrics?.forget(sessionId)
-    this.parts.metrics.acpMetrics?.forget(sessionId)
-    this.parts.waits.agyWait?.forget(sessionId)
-    this.parts.waits.ompWait?.forget(sessionId)
-    this.parts.subagents.agySwarm?.forget(sessionId)
-    this.parts.subagents.clearLoadedSubagentsOf(sessionId)
-    this.parts.context.agyWindows.delete(sessionId)
-    this.parts.context.codebuddyContext.delete(sessionId)
-    this.parts.replies.agySuggestions.delete(sessionId)
-    this.parts.replies.agyPendingCompact.delete(sessionId)
-    this.parts.replies.clearAgyCleanResume(sessionId)
+    this.parts.turns.dropCancelTrace(sessionId)
+    this.parts.access.dropPending(sessionId)
+    this.parts.plans.forget(sessionId)
+    this.parts.commands.forget(sessionId)
+    this.parts.usage.forget(sessionId)
+    this.parts.metrics.forget(sessionId)
+    this.parts.waits.forget(sessionId)
+    this.parts.subagents.release(sessionId)
+    this.parts.context.forget(sessionId)
+    this.parts.replies.release(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -323,5 +285,15 @@ export class AcpUpdates {
   /** Updates for a session Kettu closed wait for its next register again, like early ones. */
   reopen(sessionId: string): void {
     this.unregistered.delete(sessionId)
+  }
+
+  /** Whether Kettu let go of session `sessionId`. */
+  isUnregistered(sessionId: string): boolean {
+    return this.unregistered.has(sessionId)
+  }
+
+  /** Drops the updates that arrived for session `sessionId` before it was registered. */
+  dropEarly(sessionId: string): void {
+    this.pending.delete(sessionId)
   }
 }

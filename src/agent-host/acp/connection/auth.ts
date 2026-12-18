@@ -17,9 +17,9 @@ import type { AcpCore } from './core'
 
 export class AcpAuth {
   /** The sign-in in progress, which the next `authenticate` written out runs for. */
-  signIn: SignInClient | null = null
+  private signIn: SignInClient | null = null
   /** The sign-in each `authenticate` in flight runs for, by its JSON-RPC id as a string. */
-  readonly signInRequests = new Map<string, SignInClient>()
+  private readonly signInRequests = new Map<string, SignInClient>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -98,5 +98,20 @@ export class AcpAuth {
 
   async logout(): Promise<void> {
     await this.core.call(() => this.core.connection.agent.request(methods.agent.logout, {}))
+  }
+
+  /** Whether a sign-in runs on some client. */
+  signingIn(): boolean {
+    return this.signIn !== null
+  }
+
+  /** Ties request `id` to the sign-in running as it is sent. */
+  noteSignInRequest(id: string): void {
+    if (this.signIn) this.signInRequests.set(id, this.signIn)
+  }
+
+  /** The sign-in that sent request `id`. */
+  signInFor(id: string): SignInClient | undefined {
+    return this.signInRequests.get(id)
   }
 }

@@ -20,9 +20,9 @@ import type { AcpParts } from './parts'
 
 export class AgyModels {
   /** 按会话缓存 Antigravity 最新已知配置（含隐藏会话），供模型前置校验与回退使用。 */
-  readonly agySessionConfigs = new Map<string, ConfigOption[]>()
+  private readonly agySessionConfigs = new Map<string, ConfigOption[]>()
   /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
-  readonly agyPoisonedSessions = new Set<string>()
+  private readonly agyPoisonedSessions = new Set<string>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -38,7 +38,7 @@ export class AgyModels {
   agyKnownConfig(sessionId: string): ConfigOption[] {
     const cached = this.agySessionConfigs.get(sessionId) ?? []
     const target = this.core.targets.get(sessionId)?.context().thread.session.config ?? []
-    const access = this.parts.access.agyAccess.get(sessionId)?.config ?? []
+    const access = this.parts.access.agyAccessOf(sessionId)?.config ?? []
     return mergePreservedConfig(mergePreservedConfig(cached, target), access)
   }
 
@@ -143,5 +143,34 @@ export class AgyModels {
       'agent_error',
       t('antigravity.model.notSpecified', { agent: this.deps.hooks.name ?? 'Google Antigravity' }),
     )
+  }
+
+  /** The config Kettu last saw for agy session `sessionId`. */
+  cachedAgyConfig(sessionId: string): ConfigOption[] | undefined {
+    return this.agySessionConfigs.get(sessionId)
+  }
+
+  rememberAgyConfig(sessionId: string, config: ConfigOption[]): void {
+    this.agySessionConfigs.set(sessionId, config)
+  }
+
+  /** Notes that agy refused the session's model, so the next prompt picks a valid one first. */
+  markAgyPoisoned(sessionId: string): void {
+    this.agyPoisonedSessions.add(sessionId)
+  }
+
+  clearAgyPoisoned(sessionId: string): void {
+    this.agyPoisonedSessions.delete(sessionId)
+  }
+
+  /** Forgets a closed or deleted session. */
+  forget(sessionId: string): void {
+    this.agySessionConfigs.delete(sessionId)
+    this.agyPoisonedSessions.delete(sessionId)
+  }
+
+  close(): void {
+    this.agySessionConfigs.clear()
+    this.agyPoisonedSessions.clear()
   }
 }

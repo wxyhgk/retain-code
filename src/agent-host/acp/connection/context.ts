@@ -14,7 +14,7 @@ import type { AcpParts } from './parts'
 
 export class AcpContext {
   /** Per-session stabilized window state for agy (avoids ACP 1M vs disk 512K ping-pong). */
-  readonly agyWindows = new Map<
+  private readonly agyWindows = new Map<
     string,
     {
       model: string | null
@@ -27,7 +27,7 @@ export class AcpContext {
     }
   >()
   /** CodeBuddy 2.188+ 通过 `usage_update._meta['codebuddy.ai/usageByCategory']` 推送的最新上下文明细缓存。 */
-  readonly codebuddyContext = new Map<string, ContextBreakdown>()
+  private readonly codebuddyContext = new Map<string, ContextBreakdown>()
   /** Reads the skills and MCP tools an agy session can load; only on agy connections. */
   private readonly estimator: AgyContextEstimator | null = null
 
@@ -155,12 +155,26 @@ export class AcpContext {
 
   /** The size of the skills and MCP tool definitions an agy session can load. */
   readContextEstimates(sessionId: string, cwd: string): Promise<ContextEstimates> {
-    const opened = this.parts.sessions.agyOpened.get(sessionId)
+    const opened = this.parts.sessions.agyOpenedOf(sessionId)
     return this.estimator!.read(cwd, opened?.options.mcpServers ?? [])
   }
 
   /** CodeBuddy's latest context breakdown, from its usage updates. */
   async readCodebuddyContext(sessionId: string): Promise<ContextBreakdown | null> {
     return this.codebuddyContext.get(sessionId) ?? null
+  }
+
+  noteCodebuddyContext(sessionId: string, breakdown: ContextBreakdown): void {
+    this.codebuddyContext.set(sessionId, breakdown)
+  }
+
+  /** Forgets a session Kettu let go of. */
+  forget(sessionId: string): void {
+    this.agyWindows.delete(sessionId)
+    this.codebuddyContext.delete(sessionId)
+  }
+
+  close(): void {
+    this.agyWindows.clear()
   }
 }

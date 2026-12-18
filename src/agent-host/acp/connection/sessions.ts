@@ -62,17 +62,17 @@ export function mcpServers(servers: readonly McpServer[] | undefined): AcpMcpSer
 }
 
 export class AcpSessions {
-  canCloseSession = false
+  private canCloseSession = false
   /** agy takes a system prompt addition for a new session, once `initialize` has answered. */
-  appendsSystemPrompt = false
+  private appendsSystemPrompt = false
   /** Agent advertises `sessionCapabilities.additionalDirectories`, once `initialize` has answered. */
-  supportsAdditionalDirectories = false
+  private supportsAdditionalDirectories = false
   /** Where each agy session was opened and with which servers, which its sub-agents load with. */
-  readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
+  private readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
   /** Skill names discovered on disk for each agy working directory, to tag skills as stackable. */
-  readonly agySkillNames = new Map<string, ReadonlySet<string>>()
+  private readonly agySkillNames = new Map<string, ReadonlySet<string>>()
   /** Latest raw commands received per agy session, re-mapped once disk skill scan finishes. */
-  readonly agyRawCommands = new Map<string, readonly AvailableCommand[]>()
+  private readonly agyRawCommands = new Map<string, readonly AvailableCommand[]>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -136,7 +136,8 @@ export class AcpSessions {
         }),
       )
     }
-    let full = this.parts.access.fullAccess && options.fullAccess === true && !options.hidden
+    let full =
+      this.parts.access.offersFullAccess() && options.fullAccess === true && !options.hidden
     let response: Awaited<ReturnType<typeof open>>
     try {
       response = await open(full)
@@ -151,12 +152,10 @@ export class AcpSessions {
     this.parts.commands.recordSessionProcess(response.sessionId, response._meta)
     this.parts.permissions.allowWithoutAsking(response.sessionId, options)
     if (options.hidden) {
-      this.parts.hidden.hiddenCwds.set(response.sessionId, cwd)
-      if (!this.parts.hidden.hiddenSessions) this.parts.hidden.unprompted.add(response.sessionId)
-      if (this.core.agy) this.parts.hidden.agyHidden.add(response.sessionId)
+      this.parts.hidden.openedHidden(response.sessionId, cwd)
     } else {
       this.openedAgy(response.sessionId, cwd, options)
-      this.parts.metrics.agyMetrics?.onNewSession(response.sessionId)
+      this.parts.metrics.onNewSession(response.sessionId)
     }
     const hasNativeModelOption = (response.configOptions ?? []).some(
       (option) => option.category === 'model',
@@ -210,12 +209,9 @@ export class AcpSessions {
       grokMeta,
     )
     // The replay shows its sub-agents again, below.
-    this.parts.subagents.subagents?.forget(sessionId)
-    this.parts.subagents.agySwarm?.forget(sessionId)
-    this.parts.subagents.clearLoadedSubagentsOf(sessionId)
+    this.parts.subagents.resetForLoad(sessionId)
     if (this.core.agy && options.afterCleanIdleRelease === true) {
-      this.parts.replies.agyCleanResumes.add(sessionId)
-      this.parts.replies.agySuppressedMessages.delete(sessionId)
+      this.parts.replies.markCleanResume(sessionId)
     }
     const sendLoad = () =>
       this.core.call(() =>
@@ -254,11 +250,11 @@ export class AcpSessions {
     this.parts.commands.recordSessionProcess(sessionId, response._meta)
     this.parts.permissions.allowWithoutAsking(sessionId, options)
     this.openedAgy(sessionId, cwd, options)
-    this.parts.metrics.agyMetrics?.onExistingSession(sessionId)
-    await this.parts.subagents.agySwarm?.refresh(sessionId)
-    await this.parts.subagents.subagents?.replay(sessionId)
-    if (this.parts.subagents.agySwarm?.snapshotOf(sessionId)) {
-      await this.parts.subagents.agySwarm.refresh(sessionId)
+    this.parts.metrics.onExistingSession(sessionId)
+    await this.parts.subagents.refreshSwarm(sessionId)
+    await this.parts.subagents.replaySubagents(sessionId)
+    if (this.parts.subagents.hasSwarmSnapshot(sessionId)) {
+      await this.parts.subagents.refreshSwarm(sessionId)
     }
     const hasNativeModelOption = (response.configOptions ?? []).some(
       (option) => option.category === 'model',
@@ -353,10 +349,10 @@ export class AcpSessions {
         }),
       )
     }
-    let full = this.parts.access.fullAccess && options.fullAccess === true && !options.hidden
+    let full =
+      this.parts.access.offersFullAccess() && options.fullAccess === true && !options.hidden
     if (this.core.agy && options.afterCleanIdleRelease === true) {
-      this.parts.replies.agyCleanResumes.add(sessionId)
-      this.parts.replies.agySuppressedMessages.delete(sessionId)
+      this.parts.replies.markCleanResume(sessionId)
     }
     let response: Awaited<ReturnType<typeof open>>
     let modelFallback: SessionSetup['modelFallback']
@@ -411,12 +407,12 @@ export class AcpSessions {
     this.parts.commands.recordSessionProcess(sessionId, response._meta)
     this.parts.permissions.allowWithoutAsking(sessionId, options)
     this.openedAgy(sessionId, cwd, options)
-    this.parts.metrics.agyMetrics?.onExistingSession(sessionId)
+    this.parts.metrics.onExistingSession(sessionId)
     // Its process started again, without the sub-agents it ran.
     this.parts.subagents.clearLoadedSubagentsOf(sessionId)
-    await this.parts.subagents.subagents?.reconcileRestarted(sessionId)
-    void this.parts.subagents.agySwarm?.refresh(sessionId)
-    const previousAccess = this.core.agy ? this.parts.access.agyAccess.get(sessionId) : undefined
+    await this.parts.subagents.reconcileRestarted(sessionId)
+    void this.parts.subagents.refreshSwarm(sessionId)
+    const previousAccess = this.core.agy ? this.parts.access.agyAccessOf(sessionId) : undefined
     const hasNativeModelOption = (response.configOptions ?? []).some(
       (option) => option.category === 'model',
     )
@@ -524,7 +520,7 @@ export class AcpSessions {
       ? await this.parts.stores.agySessionArgsMeta(sessionId, true)
       : undefined
     const agyStoreDir = this.core.agy
-      ? (this.parts.stores.agyAppDataDirs.get(sessionId) ?? null)
+      ? (this.parts.stores.storedAgyAppDataDir(sessionId) ?? null)
       : null
     if (this.core.agy && options.hidden) {
       if (!this.parts.hidden.hiddenSessions) {
@@ -556,7 +552,8 @@ export class AcpSessions {
         }),
       )
     }
-    let full = this.parts.access.fullAccess && options.fullAccess === true && !options.hidden
+    let full =
+      this.parts.access.offersFullAccess() && options.fullAccess === true && !options.hidden
     let response: Awaited<ReturnType<typeof open>>
     try {
       response = await open(full)
@@ -583,16 +580,15 @@ export class AcpSessions {
     this.parts.auth.readPlan(response._meta)
     this.parts.commands.recordSessionProcess(response.sessionId, response._meta)
     this.parts.permissions.allowWithoutAsking(response.sessionId, options)
-    if (options.hidden) this.parts.hidden.hiddenCwds.set(response.sessionId, cwd)
+    if (options.hidden) this.parts.hidden.rememberCwd(response.sessionId, cwd)
     if (this.core.agy) {
       if (options.hidden) {
-        this.parts.hidden.agyHidden.add(response.sessionId)
-        this.parts.hidden.agyDirtyHidden.add(response.sessionId)
+        this.parts.hidden.forkedAgyHidden(response.sessionId)
       } else {
         if (agyStoreDir !== null)
-          this.parts.stores.agyAppDataDirs.set(response.sessionId, agyStoreDir)
+          this.parts.stores.rememberAgyAppDataDir(response.sessionId, agyStoreDir)
         this.openedAgy(response.sessionId, cwd, options)
-        this.parts.metrics.agyMetrics?.onExistingSession(response.sessionId)
+        this.parts.metrics.onExistingSession(response.sessionId)
       }
     }
     const sourceModel = this.core.agy
@@ -612,8 +608,8 @@ export class AcpSessions {
     if (this.core.agy && !options.hidden && currentMode(baseConfig) === null) {
       // 若上游 `session/fork` 省略了 mode 选项，沿用源会话的 mode 结构（默认回落到 default），
       // 确保分支会话仍能组装完整的托管审批模式菜单。
-      const sourceMode = this.parts.access.agyAccess
-        .get(sessionId)
+      const sourceMode = this.parts.access
+        .agyAccessOf(sessionId)
         ?.config.find((option) => option.id === MODE_OPTION && option.type === 'select')
       if (sourceMode) {
         baseConfig = [...baseConfig, { ...sourceMode, value: HELD_MODE, pending: undefined }]
@@ -663,14 +659,14 @@ export class AcpSessions {
       }
       throw error
     }
-    const forkedAppDataDir = this.parts.stores.agyAppDataDirs.get(forked.sessionId)
+    const forkedAppDataDir = this.parts.stores.storedAgyAppDataDir(forked.sessionId)
     if (this.canCloseSession) {
       await this.closeSession(forked.sessionId, { waitExit: true }).catch(() => {})
     } else {
       this.forgetSession(forked.sessionId)
     }
     if (forkedAppDataDir !== undefined) {
-      this.parts.stores.agyListedAppDataDirs.set(forked.sessionId, forkedAppDataDir)
+      this.parts.stores.rememberListedAgyAppDataDir(forked.sessionId, forkedAppDataDir)
     }
     return { sessionId: forked.sessionId }
   }
@@ -699,59 +695,56 @@ export class AcpSessions {
   }
 
   private forgetSession(sessionId: string): void {
-    this.parts.updates.pending.delete(sessionId)
-    this.parts.hidden.hiddenCwds.delete(sessionId)
+    this.parts.updates.dropEarly(sessionId)
+    this.parts.hidden.forget(sessionId)
     this.core.prompting.delete(sessionId)
-    this.parts.hidden.unprompted.delete(sessionId)
-    this.parts.subagents.muted.delete(sessionId)
-    this.parts.permissions.autoAllowed.delete(sessionId)
-    this.parts.access.agyAccess.delete(sessionId)
-    this.parts.agyModels.agySessionConfigs.delete(sessionId)
-    this.parts.agyModels.agyPoisonedSessions.delete(sessionId)
-    this.parts.grok.grokAccess.delete(sessionId)
-    this.parts.omp.ompAccess.delete(sessionId)
-    this.parts.config.legacyModelSessions.delete(sessionId)
-    this.parts.config.sessionModelConfigs.delete(sessionId)
-    this.parts.plans.agyPlans.delete(sessionId)
-    this.parts.plans.agyBuildModes.delete(sessionId)
-    this.parts.context.agyWindows.delete(sessionId)
-    this.parts.context.codebuddyContext.delete(sessionId)
-    this.parts.config.configQueues.delete(sessionId)
-    this.parts.config.cancelPromptConfigWaiters(sessionId)
-    this.parts.turns.cancelTraces.delete(sessionId)
-    this.parts.stores.agyAppDataDirs.delete(sessionId)
-    this.parts.hidden.agyHidden.delete(sessionId)
-    this.parts.hidden.agyDirtyHidden.delete(sessionId)
-    this.parts.permissions.agySessionGrants.delete(sessionId)
-    this.parts.commands.agyCommands.get(sessionId)?.dispose()
-    this.parts.commands.agyCommands.delete(sessionId)
-    this.parts.commands.sessionProcesses.delete(sessionId)
-    if (this.parts.usage.agyUsageGuest && this.parts.usage.agyUsageGuest.pid !== null) {
-      const stillAlive = [...this.parts.commands.sessionProcesses.values()].some(
-        (proc) => proc.pid === this.parts.usage.agyUsageGuest?.pid,
-      )
-      if (!stillAlive) this.parts.usage.agyUsageGuest = null
-    }
-    this.parts.usage.agyPromptUsageCapture.delete(sessionId)
-    this.parts.commands.agyBoundProbed.delete(sessionId)
+    this.parts.permissions.forget(sessionId)
+    this.parts.access.forget(sessionId)
+    this.parts.agyModels.forget(sessionId)
+    this.parts.grok.forget(sessionId)
+    this.parts.omp.forget(sessionId)
+    this.parts.plans.forget(sessionId)
+    this.parts.context.forget(sessionId)
+    this.parts.config.forget(sessionId)
+    this.parts.stores.forget(sessionId)
+    this.parts.commands.forget(sessionId)
+    this.parts.usage.forget(sessionId)
     this.agyOpened.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
-    this.parts.replies.agySuppressedMessages.delete(sessionId)
-    this.parts.subagents.clearLoadedSubagentsOf(sessionId)
-    this.parts.subagents.subagentParents.delete(sessionId)
-    this.parts.subagents.subagents?.forget(sessionId)
-    this.parts.subagents.agySwarm?.forget(sessionId)
-    this.parts.metrics.agyMetrics?.forget(sessionId)
-    this.parts.metrics.acpMetrics?.forget(sessionId)
-    this.parts.waits.agyWait?.forget(sessionId)
-    this.parts.waits.ompWait?.forget(sessionId)
-    this.parts.replies.agySuggestions.delete(sessionId)
-    this.parts.replies.agyTurnNotice.delete(sessionId)
-    this.parts.replies.agyPendingCompact.delete(sessionId)
-    this.parts.replies.agyNotFoundRetry.get(sessionId)?.close()
-    this.parts.replies.agyNotFoundRetry.delete(sessionId)
-    this.parts.replies.clearAgyCleanResume(sessionId)
-    this.parts.turns.chunkUsage.delete(sessionId)
-    this.parts.turns.gooseCalls.delete(sessionId)
+    this.parts.subagents.forget(sessionId)
+    this.parts.metrics.forget(sessionId)
+    this.parts.waits.forget(sessionId)
+    this.parts.replies.forget(sessionId)
+    this.parts.turns.forget(sessionId)
+  }
+
+  /** Where agy session `sessionId` was opened, and how. */
+  agyOpenedOf(sessionId: string): { cwd: string; options: SessionOptions } | undefined {
+    return this.agyOpened.get(sessionId)
+  }
+
+  isAgyOpened(sessionId: string): boolean {
+    return this.agyOpened.has(sessionId)
+  }
+
+  /** Keeps the commands agy reported for session `sessionId`, as it reported them. */
+  noteAgyCommands(sessionId: string, commands: readonly AvailableCommand[]): void {
+    this.agyRawCommands.set(sessionId, commands)
+  }
+
+  /** The skills agy offers in `cwd`, once read. */
+  agySkillNamesOf(cwd: string): ReadonlySet<string> | undefined {
+    return this.agySkillNames.get(cwd)
+  }
+
+  /** Notes what opening a session can ask for, once `initialize` answers. */
+  learnCapabilities(capabilities: {
+    canCloseSession: boolean
+    appendsSystemPrompt: boolean
+    supportsAdditionalDirectories: boolean
+  }): void {
+    this.canCloseSession = capabilities.canCloseSession
+    this.appendsSystemPrompt = capabilities.appendsSystemPrompt
+    this.supportsAdditionalDirectories = capabilities.supportsAdditionalDirectories
   }
 }
