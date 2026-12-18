@@ -6,6 +6,7 @@ import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import type { PendingRequest } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
 import { AgentHost } from '../agent-host/host'
+import { stubHost } from '../agent-host/testing/host-internals'
 import { IslandBridge, type HelperProcess } from './island/bridge'
 import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { ISLAND_PROTOCOL } from './island/protocol'
@@ -1095,7 +1096,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
         .reportActivity,
     }
 
-    AgentHost.prototype.setLiveActivityEnabled.call(hostStub as unknown as AgentHost, false)
+    AgentHost.prototype.setLiveActivityEnabled.call(stubHost(hostStub), false)
     expect(hostStub.liveActivityEnabled).toBe(false)
     expect(hostStub.activityTimer).toBeNull()
     expect(hostStub.lastActivityJson).toBe('')
@@ -1103,7 +1104,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
 
     // Session finishes while remote access is off; re-enabling reports fresh empty activity immediately.
     runningCount = 0
-    AgentHost.prototype.setLiveActivityEnabled.call(hostStub as unknown as AgentHost, true)
+    AgentHost.prototype.setLiveActivityEnabled.call(stubHost(hostStub), true)
     expect(hostStub.liveActivityEnabled).toBe(true)
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({

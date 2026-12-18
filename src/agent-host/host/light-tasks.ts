@@ -1,0 +1,496 @@
+// The small tasks Kettu asks an agent on its own account, in a hidden session: commit messages,
+// pull request drafts, workflows, problem reports, thought translations and pages' questions.
+
+import type { HostParams, HostResult } from '@shared/agent-host'
+import { harnessOf, type HarnessId } from '@shared/agents'
+import { redactLogText } from '@shared/log/process-log'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import type { AgentId } from '@shared/thread'
+import { createHash } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
+import path from 'node:path'
+import { CapabilityError } from '../artifacts/runtime/dispatcher'
+import type { SampleAgent, SampleQuestion } from '../artifacts/runtime/sample-capability'
+import { writeCommitMessage } from '../commit-message'
+import { HostError, notFound } from '../errors'
+import { t } from '../i18n'
+import {
+  COMMIT_MESSAGE_ERROR_KEYS,
+  formatHiddenLightTargetError,
+  formatLightFallbackFrom,
+  HiddenLightExecutionError,
+  HiddenLightTargetError,
+  inspectLightAgent,
+  PULL_REQUEST_DRAFT_ERROR_KEYS,
+  REPORT_DRAFT_ERROR_KEYS,
+  runHiddenLightTask,
+  supportsHiddenCandidate,
+  THOUGHT_TRANSLATION_ERROR_KEYS,
+  type LightAgentCandidateInfo,
+  type LightTarget,
+} from '../light-model'
+import { logText } from '../localized-error'
+import type { SessionProviderLaunchSpec } from '../providers/adapters'
+import { writePullRequestDraft } from '../pull-request-draft'
+import { reportDraftPrompt, writeReportDraft } from '../report-draft'
+import { runThoughtTranslationWithFallback } from '../thought-translation'
+import { writePlannedWorkflow } from '../workflow/planner'
+import type { HostCore } from './core'
+import type { HostOptions } from './options'
+import type { HostParts } from './parts'
+
+/** The harnesses whose connection answers a page's question in a session with no tools at all. */
+const QUESTION_HARNESSES: ReadonlySet<HarnessId> = new Set(['claude-code'])
+
+export class HostLightTasks {
+  private readonly inFlightThoughtTranslations = new Map<
+    string,
+    Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }>
+  >()
+
+  constructor(
+    private readonly options: HostOptions,
+    private readonly core: HostCore,
+    private readonly parts: Pick<HostParts, 'git' | 'providers'>,
+  ) {}
+
+  /**
+   * The agent that answers the questions of a page of `project`, null for No project: the agent
+   * new sessions start with, else the one its latest session used, when that agent can answer
+   * without tools.
+   */
+  async sampleAgent(project: string | null): Promise<SampleAgent | null> {
+    const agentId = this.preferredAgent(project)
+    if (agentId === null || !QUESTION_HARNESSES.has(harnessOf(agentId))) return null
+    return { id: agentId, name: this.core.agents.name(agentId) }
+  }
+
+  /**
+   * The agent Kettu asks on its own account about `project`, null for No project: the agent new
+   * sessions start with, else the one its latest session used; null when it is gone or off.
+   */
+  private preferredAgent(project: string | null): AgentId | null {
+    let agentId = this.core.settings.defaultAgent
+    if (agentId === null) {
+      const sessions =
+        project === null ? this.core.sessions.list() : this.core.sessions.list(project)
+      agentId = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.agentId ?? null
+    }
+    if (agentId === null || !this.core.agents.has(agentId) || this.core.agents.isDisabled(agentId))
+      return null
+    return agentId
+  }
+
+  /** Inspects an agent's usability, version, and hidden-session capability for lightweight tasks. */
+  private inspectLightAgent(agentId: AgentId): LightAgentCandidateInfo | null {
+    return inspectLightAgent(this.core.agents, agentId)
+  }
+
+  /** Ordered fallback candidates for a project: extra hints, latest session agent, then host agents. */
+  private lightCandidates(project: string | null, extra?: readonly (AgentId | null)[]): AgentId[] {
+    const ordered: AgentId[] = []
+    if (extra) {
+      for (const id of extra) {
+        if (id !== null) ordered.push(id)
+      }
+    }
+    const sessions = project === null ? this.core.sessions.list() : this.core.sessions.list(project)
+    const latest = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.agentId ?? null
+    if (latest !== null) ordered.push(latest)
+    ordered.push(...this.core.agents.ids())
+    return ordered
+  }
+
+  /** Runs a host lightweight task with any Kettu model provider configured for `target.agentId`. */
+  private runLightWithProvider<T>(
+    target: LightTarget,
+    preferredAgentId: AgentId | null,
+    preferredProvider: { providerId: string; model?: string | null } | null,
+    execute: (providerLaunch: SessionProviderLaunchSpec | undefined) => Promise<T>,
+  ): Promise<T> {
+    const status = this.core.agents.status(target.agentId)
+    const missingOfficialSignIn = status.signIn === 'required' || status.account?.kind === 'none'
+    return this.parts.providers.agentProviders.runLightTaskWithProvider(
+      {
+        agentId: target.agentId,
+        model: target.model,
+        preferredProvider: target.agentId === preferredAgentId ? preferredProvider : null,
+        missingOfficialSignIn,
+      },
+      execute,
+    )
+  }
+
+  /**
+   * Generates a Git commit message for the given paths, automatically falling back across
+   * hidden-capable lightweight agents when a pinned target is unavailable or fails to start.
+   */
+  async commitMessage(projectPath: string, paths: string[]): Promise<string> {
+    const context = await this.parts.git.gitProjectCall(projectPath, (g, p) =>
+      g.commitContext(p, paths),
+    )
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    try {
+      const { value } = await runHiddenLightTask({
+        setting: this.core.settings.lightModel,
+        preferredAgentId: this.preferredAgent(projectPath),
+        candidates: this.lightCandidates(projectPath),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        ensureReady: (agentId) => this.core.agents.ensureReady(agentId),
+        agentName: (agentId) => this.core.agents.name(agentId),
+        log: (line) => this.core.diagnostics.log('warn', line),
+        run: async (runtime, target) => {
+          await mkdir(dir, { recursive: true })
+          return this.runLightWithProvider(target, null, null, (providerLaunch) =>
+            writeCommitMessage(runtime, {
+              dir,
+              context,
+              model: target.model,
+              log: (line) => this.core.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
+        },
+      })
+      return value
+    } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, COMMIT_MESSAGE_ERROR_KEYS, (id) =>
+            this.core.agents.name(id),
+          ),
+        )
+      }
+      const agentId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = agentId ? this.core.agents.name(agentId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.core.diagnostics.log(
+        'warn',
+        `${agent}: could not write a commit message: ${logText(cause)}`,
+      )
+      throw new HostError('agent_error', t('git.commitMessageFailed', { agent, reason }))
+    }
+  }
+
+  /** Generates or refines a `format: 2` workflow YAML in place using a hidden lightweight session. */
+  async planWorkflow(params: HostParams<'workflows.plan'>): Promise<HostResult<'workflows.plan'>> {
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    const preferredAgentId =
+      params.agentId ??
+      (params.projectPath
+        ? this.preferredAgent(params.projectPath)
+        : this.core.settings.defaultAgent)
+    const candidates = this.lightCandidates(
+      params.projectPath ?? null,
+      preferredAgentId ? [preferredAgentId] : undefined,
+    )
+    try {
+      const { value } = await runHiddenLightTask({
+        setting: this.core.settings.lightModel,
+        preferredAgentId,
+        candidates,
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        ensureReady: (agentId) => this.core.agents.ensureReady(agentId),
+        agentName: (agentId) => this.core.agents.name(agentId),
+        log: (line) => this.core.diagnostics.log('warn', line),
+        run: async (runtime, chosen) => {
+          await mkdir(dir, { recursive: true })
+          return this.runLightWithProvider(chosen, null, null, (providerLaunch) =>
+            writePlannedWorkflow(runtime, {
+              dir,
+              model: chosen.model,
+              prompt: params.prompt,
+              ...(params.currentYaml ? { currentYaml: params.currentYaml } : {}),
+              ...(params.history ? { history: params.history } : {}),
+              ...(params.prefs ? { prefs: params.prefs } : {}),
+              ...(params.language ? { language: params.language } : {}),
+              log: (line) => this.core.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
+        },
+      })
+      return value
+    } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, REPORT_DRAFT_ERROR_KEYS, (id) =>
+            this.core.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.core.agents.name(failedId) : 'Agent'
+      const reason = logText(cause)
+      this.core.diagnostics.log('warn', `${agent}: could not plan workflow: ${reason}`)
+      throw new HostError('agent_error', `${agent}: ${reason}`)
+    }
+  }
+
+  /**
+   * Drafts a Pull Request title and body for the current branch, automatically falling back across
+   * hidden-capable lightweight agents when a pinned target is unavailable or fails to start.
+   */
+  async pullRequestDraft(
+    projectPath: string,
+    base: string,
+  ): Promise<{ title: string; body: string; agent?: string; fallbackFrom?: string }> {
+    const context = await this.parts.git.gitProjectCall(projectPath, (g, p) =>
+      g.pullRequestContext(p, base),
+    )
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    try {
+      const { target, value, fallback } = await runHiddenLightTask({
+        setting: this.core.settings.lightModel,
+        preferredAgentId: this.preferredAgent(projectPath),
+        candidates: this.lightCandidates(projectPath),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        ensureReady: (agentId) => this.core.agents.ensureReady(agentId),
+        agentName: (agentId) => this.core.agents.name(agentId),
+        log: (line) => this.core.diagnostics.log('warn', line),
+        run: async (runtime, chosen) => {
+          await mkdir(dir, { recursive: true })
+          return this.runLightWithProvider(chosen, null, null, (providerLaunch) =>
+            writePullRequestDraft(runtime, {
+              dir,
+              context,
+              model: chosen.model,
+              log: (line) => this.core.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
+        },
+      })
+      const agentName = (id: AgentId): string => this.core.agents.name(id)
+      return fallback
+        ? {
+            ...value,
+            agent: agentName(target.agentId),
+            fallbackFrom: formatLightFallbackFrom(fallback, target.agentId, agentName),
+          }
+        : value
+    } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, PULL_REQUEST_DRAFT_ERROR_KEYS, (id) =>
+            this.core.agents.name(id),
+          ),
+        )
+      }
+      const agentId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = agentId ? this.core.agents.name(agentId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.core.diagnostics.log(
+        'warn',
+        `${agent}: could not write a pull request: ${logText(cause)}`,
+      )
+      throw new HostError('agent_error', t('git.draftFailed', { agent, reason }))
+    }
+  }
+
+  /**
+   * Drafts a problem report description, preferring the report's related agent and automatically
+   * falling back when a pinned or preferred lightweight target is unavailable or fails to start.
+   */
+  async draftReport(
+    params: HostParams<'agents.draftReport'>,
+  ): Promise<{ draft: string | null; agent: string | null; fallbackFrom?: string }> {
+    const session =
+      params.sessionId !== null && this.core.sessions.has(params.sessionId)
+        ? this.core.sessions.summary(params.sessionId)
+        : null
+    const about = session?.agentId ?? params.agentId
+    const known = about !== null && this.core.agents.has(about)
+    const prompt = reportDraftPrompt(
+      {
+        origin: params.origin,
+        language: params.language,
+        agent: known ? this.core.agents.name(about) : null,
+        error: params.error,
+        log: this.core.diagnostics.logEntries(),
+        events: known ? this.core.diagnostics.agentEvents(about) : [],
+        now: Date.now(),
+      },
+      redactLogText,
+    )
+    if (prompt === null) return { draft: null, agent: null }
+    const reportProject = session && !session.scratch ? session.projectPath : null
+    const preferred = this.preferredAgent(reportProject)
+    const agentId = known && !this.core.agents.isDisabled(about) ? about : preferred
+    // Keep the session's model only when the final target matches the session's own agent.
+    const model = session && session.agentId === agentId ? session.model : null
+    const preferredProvider =
+      session && session.agentId === agentId ? (session.provider ?? null) : null
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    try {
+      const {
+        target,
+        value: draft,
+        fallback,
+      } = await runHiddenLightTask({
+        setting: this.core.settings.lightModel,
+        preferredAgentId: agentId,
+        preferredModel: model,
+        candidates: this.lightCandidates(reportProject, [preferred]),
+        inspect: (id) => this.inspectLightAgent(id),
+        ensureReady: (id) => this.core.agents.ensureReady(id),
+        agentName: (id) => this.core.agents.name(id),
+        log: (line) => this.core.diagnostics.log('info', line),
+        run: async (runtime, chosen) => {
+          await mkdir(dir, { recursive: true })
+          return this.runLightWithProvider(chosen, agentId, preferredProvider, (providerLaunch) =>
+            writeReportDraft(runtime, {
+              dir,
+              prompt,
+              model: chosen.model,
+              log: (line) => this.core.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
+        },
+      })
+      const agentName = (id: AgentId): string => this.core.agents.name(id)
+      return {
+        draft,
+        agent: agentName(target.agentId),
+        ...(fallback
+          ? { fallbackFrom: formatLightFallbackFrom(fallback, target.agentId, agentName) }
+          : {}),
+      }
+    } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, REPORT_DRAFT_ERROR_KEYS, (id) =>
+            this.core.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.core.agents.name(failedId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      // Log at info level so a report-draft failure is not sampled as a new fault in later reports.
+      this.core.diagnostics.log(
+        'info',
+        `${agent}: could not draft a problem report: ${logText(cause)}`,
+      )
+      throw new HostError('agent_error', t('report.draftFailed', { agent, reason }))
+    }
+  }
+
+  /**
+   * Translates a displayed thinking summary for a session using the dedicated thinking translation
+   * model (or falling back to the lightweight task model) without modifying the stored thread
+   * entry. Concurrent identical requests share one run.
+   */
+  translateThought(
+    params: HostParams<'sessions.translateThought'>,
+  ): Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }> {
+    if (!this.core.sessions.has(params.sessionId)) {
+      return Promise.reject(notFound(t('session.notFound')))
+    }
+    const digest = createHash('sha256').update(params.text).digest('hex')
+    const key = `${params.sessionId}\0${params.entryId}\0${params.language}\0${digest}`
+    const existing = this.inFlightThoughtTranslations.get(key)
+    if (existing) return existing
+
+    const run = this.runThoughtTranslation(params).finally(() => {
+      if (this.inFlightThoughtTranslations.get(key) === run) {
+        this.inFlightThoughtTranslations.delete(key)
+      }
+    })
+    this.inFlightThoughtTranslations.set(key, run)
+    return run
+  }
+
+  private async runThoughtTranslation(
+    params: HostParams<'sessions.translateThought'>,
+  ): Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }> {
+    const session = this.core.sessions.summary(params.sessionId)
+    const project = session.scratch ? null : session.projectPath
+    const preferred = this.preferredAgent(project)
+    const lightAgents = this.core.sessions.lightAgents()
+    const override =
+      this.core.settings.thinkingTranslationModel ??
+      DEFAULT_SETTINGS.general.thinkingTranslationModel
+    const overrideInfo =
+      override.mode === 'pinned' ? this.inspectLightAgent(override.agentId) : null
+    const overrideAvailable =
+      overrideInfo !== null && overrideInfo.usable && supportsHiddenCandidate(overrideInfo)
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    let activeAgentId: AgentId | null = null
+    try {
+      const result = await runThoughtTranslationWithFallback({
+        lightModel: this.core.settings.lightModel,
+        thinkingTranslationModel: override,
+        thinkingTranslationAgentAvailable: overrideAvailable,
+        sessionAgentId: session.agentId,
+        sessionAgentAvailable: this.inspectLightAgent(session.agentId)?.usable ?? false,
+        sessionModel: session.model,
+        preferredAgentId: preferred,
+        fallbackLightAgentId: lightAgents[0]?.agentId ?? null,
+        fallbackCandidates: this.lightCandidates(project, [
+          preferred,
+          ...lightAgents.map((candidate) => candidate.agentId),
+        ]),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        dir,
+        text: params.text,
+        language: params.language,
+        ensureReady: async (agentId) => {
+          activeAgentId = agentId
+          await mkdir(dir, { recursive: true })
+          return this.core.agents.ensureReady(agentId)
+        },
+        runWithProvider: (target, execute) =>
+          this.runLightWithProvider(target, session.agentId, session.provider ?? null, execute),
+        agentName: (agentId) => this.core.agents.name(agentId),
+        log: (line) => this.core.diagnostics.log('warn', line),
+      })
+      return {
+        translation: result.translation,
+        agent: result.agent,
+        model: result.model,
+        ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
+      }
+    } catch (error) {
+      if (error instanceof HostError) throw error
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
+            this.core.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.core.agents.name(failedId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.core.diagnostics.log(
+        'warn',
+        `${agent}: could not translate a thinking summary: ${logText(cause)}`,
+      )
+      throw new HostError('agent_error', t('thought.translateFailed', { agent, reason }))
+    }
+  }
+
+  /** A page's question to the agent, in a hidden session with no tools in the reports' folder. */
+  async answerQuestion(agent: SampleAgent, question: SampleQuestion): Promise<string> {
+    const runtime = await this.core.agents.ensureReady(agent.id as AgentId)
+    const { connection } = runtime
+    if (!connection.answerQuestion) {
+      throw new CapabilityError('unsupported', `${agent.name} cannot answer without tools.`)
+    }
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    await mkdir(dir, { recursive: true })
+    return connection.answerQuestion(dir, question.prompt, question.onText, question.signal)
+  }
+}
