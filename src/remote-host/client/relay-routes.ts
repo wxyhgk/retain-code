@@ -34,7 +34,7 @@ import type { DiscoveredRelay } from './shared'
 const PAIRING_FAST_REGIONS = 3
 
 export class ClientRelayRoutes {
-  relayPreference: RelayPreference
+  private relayPreference: RelayPreference
 
   constructor(
     private readonly options: Pick<
@@ -240,7 +240,7 @@ export class ClientRelayRoutes {
       return owns.find((entry) => entry.url === pref.origin)?.url ?? null
     }
     if (!client.token()) return null
-    const live = this.parts.ownRelays.ownRelays.get(hostId)
+    const live = this.parts.ownRelays.liveState(hostId)
     const activeGroups = live?.groups ?? relay.groups
     const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
     const hasCloud =
@@ -499,7 +499,7 @@ export class ClientRelayRoutes {
     if (!relay || !client) return null
     const owns = this.parts.ownRelays.ownRelaysFor(relay, hostId, client.main)
     const token = client.token()
-    const live = hostId ? this.parts.ownRelays.ownRelays.get(hostId) : undefined
+    const live = hostId ? this.parts.ownRelays.liveState(hostId) : undefined
     const activeGroups = live?.groups ?? relay.groups
     const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
     const hasOfficial =
@@ -547,7 +547,7 @@ export class ClientRelayRoutes {
         const coldActive = this.coldStartActiveRegions(hostId, groupPermitted)
         const activeByUrl = new Map(coldActive.map((region) => [region.url, region]))
         if (hostId) {
-          const healed = this.parts.accountHosts.healedRelays.get(hostId)
+          const healed = this.parts.accountHosts.healedRelaysOf(hostId)
           if (healed && healed.length > 0) {
             for (const endpoint of this.discoveryRelayEndpoints(healed, token)) {
               if (!groupPermitted(endpoint.url)) continue
@@ -648,7 +648,7 @@ export class ClientRelayRoutes {
     const client = this.options.relay
     if (!relay || !client) return []
     const token = client.token()
-    const live = this.parts.ownRelays.ownRelays.get(hostId)
+    const live = this.parts.ownRelays.liveState(hostId)
     const activeGroups = live?.groups ?? relay.groups
     const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
     const hasOfficial =
@@ -690,7 +690,7 @@ export class ClientRelayRoutes {
       if (ranked.length === 0) {
         const coldActive = this.coldStartActiveRegions(hostId, groupPermitted)
         const activeByUrl = new Map(coldActive.map((region) => [region.url, region]))
-        const healed = this.parts.accountHosts.healedRelays.get(hostId)
+        const healed = this.parts.accountHosts.healedRelaysOf(hostId)
         if (healed && healed.length > 0) {
           for (const endpoint of this.discoveryRelayEndpoints(healed, token)) {
             if (!groupPermitted(endpoint.url)) continue
@@ -883,7 +883,7 @@ export class ClientRelayRoutes {
     const allowMainRelay = relayPolicy === 'any'
     const owns = this.parts.ownRelays.ownRelaysFor(relay, hostId, client.main)
     const token = client.token()
-    const live = this.parts.ownRelays.ownRelays.get(hostId)
+    const live = this.parts.ownRelays.liveState(hostId)
     const activeGroups = live?.groups ?? relay.groups
     const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
     const hasOfficial =

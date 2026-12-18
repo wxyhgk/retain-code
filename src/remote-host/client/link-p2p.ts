@@ -7,6 +7,7 @@ import {
   P2P_FEATURE,
   P2pBackoff,
   type P2pFailureReason,
+  type P2pMessage,
   P2pPunchError,
   PeerOffer,
 } from '@shared/remote/p2p'
@@ -15,11 +16,11 @@ import type { HostLink } from './host-link'
 
 export class LinkP2p {
   /** Active P2P offers awaiting answers/candidates on this Control Lane session, keyed by offer id. */
-  readonly p2pOffers = new Map<string, PeerOffer>()
+  private readonly p2pOffers = new Map<string, PeerOffer>()
   /** Reusable established RTCPeerConnection for dual-channel (`kettu` / `kettu-data`) sharing. */
   private activePeer: PeerOffer | null = null
   /** Exponential backoff after failed P2P punches (reset on network wake or explicit retry). */
-  readonly p2pBackoff: P2pBackoff
+  private readonly p2pBackoff: P2pBackoff
 
   constructor(private readonly link: HostLink) {
     this.p2pBackoff = new P2pBackoff(undefined, undefined, link.client.options.now ?? Date.now)
@@ -119,6 +120,16 @@ export class LinkP2p {
       signal.removeEventListener('abort', onAbort)
       this.p2pOffers.delete(offer.id)
     }
+  }
+
+  /** Hands the host's answer or candidate to the offer it is for, if that is still waiting. */
+  signal(signal: P2pMessage): void {
+    this.p2pOffers.get(signal.id)?.signal(signal)
+  }
+
+  /** The network may have changed: the next punch is tried at once. */
+  resetBackoff(): void {
+    this.p2pBackoff.reset()
   }
 
   closeP2pOffers(): void {

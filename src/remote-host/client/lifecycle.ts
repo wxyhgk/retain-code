@@ -9,9 +9,6 @@ import type { ClientParts } from './parts'
 /** How often the network interfaces are read for a change, which compares the paths again. */
 const NETWORK_CHECK_MS = 5_000
 
-/** How often a computer with the account's pairing key looks for hosts it is not on yet. */
-const ACCOUNT_PAIR_MS = 30_000
-
 /** The addresses of this computer's interfaces, which change with the network it is on. */
 function networkPrint(): string {
   try {
@@ -33,10 +30,7 @@ export class ClientLifecycle {
   private network = ''
 
   constructor(
-    private readonly options: Pick<
-      HostClientOptions,
-      'accountPairMs' | 'hosts' | 'log' | 'networkCheckMs' | 'relay'
-    >,
+    private readonly options: Pick<HostClientOptions, 'hosts' | 'log' | 'networkCheckMs' | 'relay'>,
     private readonly core: ClientCore,
     private readonly parts: Pick<
       ClientParts,
@@ -47,16 +41,7 @@ export class ClientLifecycle {
   /** Starts a connection to each known host, and watches the network for a change. */
   start(): void {
     for (const host of this.options.hosts.list()) this.parts.hosts.linkFor(host.id).start()
-    const pairEvery =
-      this.options.accountPairMs === undefined ? ACCOUNT_PAIR_MS : this.options.accountPairMs
-    if (pairEvery !== null && !this.parts.account.accountPairTimer) {
-      this.parts.account.accountPairTimer = setInterval(
-        () => void this.parts.account.pairAccount(),
-        pairEvery,
-      )
-      this.parts.account.accountPairTimer.unref?.()
-      void this.parts.account.pairAccount()
-    }
+    this.parts.account.startPairing()
     const ownRelays = this.parts.ownRelays.knownOwnRelays()
     if (ownRelays.length > 0) {
       void this.options.relay?.regions?.measureOwnRelays?.(ownRelays)
@@ -93,14 +78,13 @@ export class ClientLifecycle {
 
   async stop(): Promise<void> {
     this.core.stopped = true
-    this.parts.accountHosts.pendingAutoHeal = false
+    this.parts.accountHosts.stop()
     if (this.networkTimer) clearInterval(this.networkTimer)
     this.networkTimer = null
-    if (this.parts.account.accountPairTimer) clearInterval(this.parts.account.accountPairTimer)
-    this.parts.account.accountPairTimer = null
-    this.parts.dataLanes.dataLanes.closeAll()
-    for (const pairing of [...this.parts.pairings.pairings.values()]) pairing.close()
-    for (const aborting of this.parts.hosts.managing.values()) aborting.abort()
+    this.parts.account.stop()
+    this.parts.dataLanes.stop()
+    this.parts.pairings.stop()
+    this.parts.hosts.stop()
     for (const link of this.core.links.values()) link.close()
     this.core.links.clear()
     await this.options.hosts.flush()

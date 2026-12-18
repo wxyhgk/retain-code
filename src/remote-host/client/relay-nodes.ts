@@ -73,7 +73,7 @@ export class ClientRelayView {
       inUse: activeUrls.has(relay.url),
     }))
     return {
-      preference: serializeRelayPreference(this.parts.routes.relayPreference),
+      preference: serializeRelayPreference(this.parts.routes.getRelayPreference()),
       official: sortOfficialRelayNodes(official),
       own,
     }

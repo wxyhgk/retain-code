@@ -236,7 +236,7 @@ export class HostLink {
    * one that is are compared again, its connection pinged so one that went is noticed soon.
    */
   wake(): void {
-    this.p2p.p2pBackoff.reset()
+    this.p2p.resetBackoff()
     const session = this.session
     if (this.closed || !session?.open) return this.retry()
     session.pingNow()
@@ -1276,7 +1276,7 @@ export class HostLink {
     if (typeof value !== 'object' || value === null) return
     if (isP2pMessage(value)) {
       const signal = parseP2p(value)
-      if (signal) this.p2p.p2pOffers.get(signal.id)?.signal(signal)
+      if (signal) this.p2p.signal(signal)
       return
     }
     const { type, allowed } = value as { type?: unknown; allowed?: unknown }

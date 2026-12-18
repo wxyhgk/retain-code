@@ -30,9 +30,9 @@ export type AccountHosts =
 
 export class ClientAccountHosts {
   /** Discovered official relays cached for auto-healed offline hosts until they welcome again. */
-  readonly healedRelays = new Map<string, DiscoveredRelay[]>()
+  private readonly healedRelays = new Map<string, DiscoveredRelay[]>()
   private autoHealing: Promise<void> | null = null
-  pendingAutoHeal = false
+  private pendingAutoHeal = false
   private lastAutoHealAt = -Infinity
 
   constructor(
@@ -43,6 +43,16 @@ export class ClientAccountHosts {
     private readonly core: ClientCore,
     private readonly parts: Pick<ClientParts, 'account' | 'ownRelays'>,
   ) {}
+
+  /** The client stops: a heal asked for while one runs is not run after it. */
+  stop(): void {
+    this.pendingAutoHeal = false
+  }
+
+  /** The relays discovery found for an offline host whose route it healed, if any. */
+  healedRelaysOf(hostId: string): DiscoveredRelay[] | undefined {
+    return this.healedRelays.get(hostId)
+  }
 
   /** Clears cached discovery-healed relay endpoints once a host welcomes again. */
   clearHealedRelays(hostId: string): void {
@@ -315,7 +325,7 @@ export class ClientAccountHosts {
         continue
       }
       const prev = known.relay
-      const live = this.parts.ownRelays.ownRelays.get(known.id)
+      const live = this.parts.ownRelays.liveState(known.id)
       const existingCloudUrls = (prev?.urls ?? []).filter((url) => trustedRelay(url, main))
       const existingOwns = prev ? hostOwnRelays(prev, main) : []
       const mergedOwns: OwnRelayEndpoint[] = existingOwns.map((entry) => ({ ...entry }))
@@ -360,7 +370,7 @@ export class ClientAccountHosts {
             }
       const relayChanged = JSON.stringify(prev ?? null) !== JSON.stringify(nextRelay)
       if (relayChanged) {
-        this.parts.ownRelays.ownRelays.delete(known.id)
+        this.parts.ownRelays.forget(known.id)
         this.options.hosts.update(known.id, { relay: nextRelay })
         updatedAny = true
         this.options.log(

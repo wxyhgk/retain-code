@@ -30,7 +30,7 @@ import { failure, SshManaging } from './ssh-managing'
 
 export class ClientHosts {
   /** The hosts an action of their page runs on, which stopping the client aborts. */
-  readonly managing = new Map<string, AbortController>()
+  private readonly managing = new Map<string, AbortController>()
   /** Desired patch pace (ms) requested from connected remote hosts; 0 for foreground streaming. */
   private paceMs = 0
 
@@ -97,6 +97,11 @@ export class ClientHosts {
     } finally {
       if (this.managing.get(id) === aborting) this.managing.delete(id)
     }
+  }
+
+  /** The client stops: the actions of SSH hosts' pages are aborted. */
+  stop(): void {
+    for (const aborting of this.managing.values()) aborting.abort()
   }
 
   /** Tries a host not connected at once; settles once the try did. */
@@ -179,10 +184,10 @@ export class ClientHosts {
 
   /** Forgets a host here: its connection ends, and the host is told nothing. */
   async remove(id: string): Promise<boolean> {
-    this.parts.dataLanes.dataLanes.closeHost(id)
+    this.parts.dataLanes.closeDataLane(id)
     this.core.links.get(id)?.close()
     this.core.links.delete(id)
-    this.parts.accountHosts.healedRelays.delete(id)
+    this.parts.accountHosts.clearHealedRelays(id)
     const removed = await this.options.hosts.remove(id)
     if (removed) this.options.changed()
     return removed
@@ -191,9 +196,9 @@ export class ClientHosts {
   /** The relay's token is gone: no host stays reached through the relay. */
   leaveRelay(): void {
     for (const host of this.options.hosts.list()) {
-      const lane = this.parts.dataLanes.dataLanes.getActiveLane(host.id)
+      const lane = this.parts.dataLanes.dataLane(host.id)
       if (lane && 'relay' in lane.via && !lane.via.own) {
-        this.parts.dataLanes.dataLanes.closeHost(host.id)
+        this.parts.dataLanes.closeDataLane(host.id)
       }
     }
     for (const link of this.core.links.values()) link.leaveRelay()

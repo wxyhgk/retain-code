@@ -57,9 +57,12 @@ function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
   return { status, accountId, clientId }
 }
 
+/** How often a computer with the account's pairing key looks for hosts it is not on yet. */
+const ACCOUNT_PAIR_MS = 30_000
+
 export class ClientAccount {
   private accountPairing = false
-  accountPairTimer: ReturnType<typeof setInterval> | null = null
+  private accountPairTimer: ReturnType<typeof setInterval> | null = null
   /** Hosts that turned this computer's proof down, by relay id: not tried again in this run. */
   private readonly unproven = new Set<string>()
 
@@ -68,6 +71,7 @@ export class ClientAccount {
       HostClientOptions,
       | 'account'
       | 'accountKey'
+      | 'accountPairMs'
       | 'browser'
       | 'changed'
       | 'client'
@@ -87,12 +91,32 @@ export class ClientAccount {
     return this.options.account?.() ?? null
   }
 
+  /**
+   * Looks through the account's hosts now and then every `accountPairMs`, unless that is null or
+   * it already does.
+   */
+  startPairing(): void {
+    const pairEvery =
+      this.options.accountPairMs === undefined ? ACCOUNT_PAIR_MS : this.options.accountPairMs
+    if (pairEvery !== null && !this.accountPairTimer) {
+      this.accountPairTimer = setInterval(() => void this.pairAccount(), pairEvery)
+      this.accountPairTimer.unref?.()
+      void this.pairAccount()
+    }
+  }
+
+  /** The client stops: the account's hosts are looked through no more. */
+  stop(): void {
+    if (this.accountPairTimer) clearInterval(this.accountPairTimer)
+    this.accountPairTimer = null
+  }
+
   /** This computer signed in to another account, or out: each host is kept or folded for it. */
   accountChanged(): void {
     if (this.core.stopped) return
     const currentAccount = this.account()
     for (const host of this.options.hosts.list()) {
-      if (foldedHost(host, currentAccount)) this.parts.dataLanes.dataLanes.closeHost(host.id)
+      if (foldedHost(host, currentAccount)) this.parts.dataLanes.closeDataLane(host.id)
     }
     for (const link of this.core.links.values()) link.accountChanged()
     this.unproven.clear()

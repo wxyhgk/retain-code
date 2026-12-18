@@ -33,7 +33,7 @@ export interface LiveHostRelayState {
 
 export class ClientOwnRelays {
   /** Latest host-reported own relays, groups, and routing policy per paired host. */
-  readonly ownRelays = new Map<string, LiveHostRelayState>()
+  private readonly ownRelays = new Map<string, LiveHostRelayState>()
 
   constructor(
     private readonly options: Pick<HostClientOptions, 'changed' | 'hosts' | 'relay'>,
@@ -74,6 +74,16 @@ export class ClientOwnRelays {
     if (beforeShape !== nextShape) {
       this.options.changed()
     }
+  }
+
+  /** What `relay.own` last said for a host, if anything. */
+  liveState(hostId: string): LiveHostRelayState | undefined {
+    return this.ownRelays.get(hostId)
+  }
+
+  /** Drops what `relay.own` said for a host, as when its stored relay was healed. */
+  forget(hostId: string): void {
+    this.ownRelays.delete(hostId)
   }
 
   /** Legacy single-own-relay helper kept for callers and tests. */

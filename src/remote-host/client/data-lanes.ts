@@ -189,7 +189,7 @@ export function disallowsMainOfficialRelay(target: LaneTarget): boolean {
 
 export class ClientDataLanes {
   /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
-  readonly dataLanes: ClientDataLanePool
+  private readonly dataLanes: ClientDataLanePool
 
   constructor(
     private readonly options: Pick<
@@ -263,6 +263,11 @@ export class ClientDataLanes {
   /** 返回当前存活的客户端数据面连接总数（可按主机 ID 过滤）。 */
   dataLaneCount(hostId?: string): number {
     return this.dataLanes.laneCount(hostId)
+  }
+
+  /** The client stops: every data lane closes. */
+  stop(): void {
+    this.dataLanes.closeAll()
   }
 
   /** 主动关闭指定主机的所有客户端数据面连接。 */

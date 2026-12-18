@@ -23,7 +23,7 @@ import { SshAdding } from './ssh-adding'
 const REVERSE_TIMEOUT_MS = 20_000
 
 export class ClientPairings {
-  readonly pairings = new Map<number, Pairing | SshAdding | DiscoveryPairing>()
+  private readonly pairings = new Map<number, Pairing | SshAdding | DiscoveryPairing>()
   private nextUnattended = -1
 
   constructor(
@@ -66,6 +66,11 @@ export class ClientPairings {
     const adding = new SshAdding(this.core.client, pairId)
     this.pairings.set(pairId, adding)
     void adding.run(address, model)
+  }
+
+  /** The client stops: every pairing under way closes. */
+  stop(): void {
+    for (const pairing of [...this.pairings.values()]) pairing.close()
   }
 
   closePairing(pairId: number): void {
