@@ -1,0 +1,472 @@
+// The market: MCP servers, skills, connections, publishing and community listings.
+
+import {
+  SKILL_NAME,
+  skillRepositoryId,
+  type ExternalSkillConflictStrategy,
+} from '@shared/marketplace'
+import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
+import {
+  DIRECTORY_CURSOR,
+  HANDLE,
+  LISTING_NOTES_CHARS,
+  isPublishableKind,
+  type MarketDirectorySort,
+  type MarketRuntimeTier,
+} from '@shared/market-publish'
+import type { Platform } from '@shared/platform'
+import { isAgentId, type AgentId } from '@shared/thread'
+import { invalidParams } from '../errors'
+import { bundleToken } from '../marketplace/bundles'
+import {
+  BUNDLE_KEY,
+  BUNDLE_VALUES,
+  BUNDLE_VALUE_CHARS,
+  ID_CHARS,
+  MARKET_QUERY_MAX,
+  MARKET_QUERY_MIN,
+  REPORT_CHARS,
+  absolutePath,
+  agentId,
+  fields,
+  libraryServerId,
+  listingChange,
+  listingId,
+  listingVersion,
+  marketRead,
+  marketServerId,
+  mcpCallQuery,
+  mcpChoices,
+  none,
+  optionalFlag,
+  optionalString,
+  probeHeaders,
+  publisherHandle,
+  serverUrl,
+  sessionId,
+  skillSource,
+  string,
+  terminalTarget,
+  type Validators,
+} from './shared'
+
+export function marketValidators(platform: Platform) {
+  return {
+    'mcp.status': none,
+    'mcp.retry': none,
+    'mcp.rotateExternalToken': none,
+    'market.catalog': marketRead,
+    'market.search': (params) => {
+      const query = fields(params).query
+      const trimmed = typeof query === 'string' ? query.trim() : ''
+      if (
+        trimmed.length < MARKET_QUERY_MIN ||
+        trimmed.length > MARKET_QUERY_MAX ||
+        /\p{Cc}/u.test(trimmed)
+      ) {
+        throw invalidParams(
+          `query must be ${MARKET_QUERY_MIN} to ${MARKET_QUERY_MAX} characters on one line`,
+        )
+      }
+      return { query: trimmed }
+    },
+    'market.keys': none,
+    'market.discoverMcp': none,
+    'market.mcpTerminal': none,
+    'market.mcpTerminalPlan': (params) => ({ target: terminalTarget(fields(params)) }),
+    'market.mcpTerminalOn': (params) => {
+      const o = fields(params)
+      const planId = string(o, 'planId', 64)
+      if (!/^[0-9a-f]{64}$/.test(planId)) throw invalidParams('planId is not a plan')
+      return { target: terminalTarget(o), planId }
+    },
+    'market.mcpTerminalOffPlan': (params) => ({ target: terminalTarget(fields(params)) }),
+    'market.mcpTerminalOff': (params) => ({ target: terminalTarget(fields(params)) }),
+    'market.mcpTerminalDrift': (params) => ({ target: terminalTarget(fields(params)) }),
+    'market.mcpTerminalResolve': (params) => {
+      const o = fields(params)
+      const choices = fields(o.choices)
+      const out: Record<string, 'file' | 'kettu'> = {}
+      const names = Object.keys(choices)
+      if (names.length > 1000) throw invalidParams('choices names too many entries')
+      for (const name of names) {
+        const choice = choices[name]
+        if (name.length > 256 || (choice !== 'file' && choice !== 'kettu')) {
+          throw invalidParams('choices must map entry names to "file" or "kettu"')
+        }
+        out[name] = choice
+      }
+      return { target: terminalTarget(o), choices: out }
+    },
+    'market.mcpTerminalBackups': (params) => ({ target: terminalTarget(fields(params)) }),
+    'market.mcpTerminalRestore': (params) => {
+      const o = fields(params)
+      const backupId = string(o, 'backupId', 64)
+      if (!/^[0-9a-f-]{36}$/.test(backupId)) throw invalidParams('backupId is not a backup')
+      return { target: terminalTarget(o), backupId }
+    },
+    'market.dismissMcpNotice': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.importMcp': mcpChoices,
+    'market.previewMcp': (params) => ({ text: string(fields(params), 'text', 131072) }),
+    'market.addMcp': mcpChoices,
+    'market.checkMcp': (params) => ({ serverId: marketServerId(fields(params)) }),
+    'market.mcpChecks': none,
+    'market.connect': (params) => {
+      const o = fields(params)
+      const openOnHost = optionalFlag(o, 'openOnHost')
+      return {
+        serverId: marketServerId(o),
+        ...(openOnHost === undefined ? {} : { openOnHost }),
+      }
+    },
+    'market.openConnect': (params) => {
+      const loginId = string(fields(params), 'loginId', ID_CHARS)
+      if (!/^[0-9a-f-]{36}$/.test(loginId)) throw invalidParams('loginId is not a login of Connect')
+      return { loginId }
+    },
+    'market.detectSignIn': (params) => {
+      const o = fields(params)
+      return { url: serverUrl(o), headers: probeHeaders(o.headers) }
+    },
+    'market.cancelConnect': (params) => {
+      const loginId = string(fields(params), 'loginId', ID_CHARS)
+      if (!/^[0-9a-f-]{36}$/.test(loginId)) throw invalidParams('loginId is not a login of Connect')
+      return { loginId }
+    },
+    'market.disconnect': (params) => ({ serverId: marketServerId(fields(params)) }),
+    'market.connections': none,
+    'market.mcpInsight': (params) => {
+      if (params === undefined || params === null) return {}
+      const o = fields(params)
+      return o.serverId === undefined ? {} : { serverId: libraryServerId(o) }
+    },
+    'market.mcpInstances': (params) => ({ serverId: libraryServerId(fields(params)) }),
+    'market.mcpCalls': mcpCallQuery,
+    'market.mcpLogs': (params) => ({ serverId: libraryServerId(fields(params)) }),
+    'market.mcpToolChanges': none,
+    'market.mcpToolDiff': (params) => ({ serverId: libraryServerId(fields(params)) }),
+    'market.acceptMcpTools': (params) => {
+      const o = fields(params)
+      const names = o.names
+      if (!Array.isArray(names) || names.length > MAX_TOOLS_OFF) {
+        throw invalidParams(`names must be a list of at most ${MAX_TOOLS_OFF} tool names`)
+      }
+      for (const name of names) {
+        if (typeof name !== 'string' || name.length === 0 || name.length > 128) {
+          throw invalidParams('names must hold tool names of 1 to 128 characters')
+        }
+      }
+      return { serverId: libraryServerId(o), names: [...new Set(names as string[])] }
+    },
+    'market.mcpStop': (params) => {
+      const o = fields(params)
+      const instance = string(o, 'instance', 32)
+      if (!/^i\d+$/.test(instance)) throw invalidParams('instance is not an instance id')
+      return { serverId: libraryServerId(o), instance }
+    },
+    'market.ownPlugins': (params) => {
+      const refresh = optionalFlag(
+        params === undefined || params === null ? {} : fields(params),
+        'refresh',
+      )
+      return refresh === undefined ? {} : { refresh }
+    },
+    'market.skills': marketRead,
+    'market.skillRepository': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', ID_CHARS)
+      if (!skillRepositoryId(id)) throw invalidParams('id is not a repository such as owner/repo')
+      const refresh = optionalFlag(o, 'refresh')
+      return { id, ...(refresh === undefined ? {} : { refresh }) }
+    },
+    'market.addSkill': (params) => ({ source: skillSource(fields(params).source, platform) }),
+    'market.skillFiles': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', ID_CHARS)
+      const kind = o.kind
+      if (kind !== undefined && kind !== 'installed' && kind !== 'builtin' && kind !== 'local') {
+        throw invalidParams('kind must be installed, builtin or local')
+      }
+      const path = o.path !== undefined ? absolutePath(o, 'path', platform) : undefined
+      return {
+        id,
+        ...(kind !== undefined ? { kind } : {}),
+        ...(path !== undefined ? { path } : {}),
+      }
+    },
+    'market.reloadSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.previewLocalSkill': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
+    'market.importExternalSkill': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      let agents: 'all' | AgentId[] | undefined
+      if (o.agents !== undefined) {
+        if (o.agents === 'all') {
+          agents = 'all'
+        } else if (Array.isArray(o.agents) && o.agents.length <= 64) {
+          const list: AgentId[] = []
+          for (const item of o.agents) {
+            if (typeof item !== 'string' || !isAgentId(item)) {
+              throw invalidParams('agents must contain known agent ids')
+            }
+            list.push(item)
+          }
+          agents = [...new Set(list)]
+        } else {
+          throw invalidParams('agents must be "all" or a list of agent ids')
+        }
+      }
+      const conflict = o.conflict
+      if (
+        conflict !== undefined &&
+        conflict !== 'check' &&
+        conflict !== 'replace' &&
+        conflict !== 'rename'
+      ) {
+        throw invalidParams('conflict must be check, replace or rename')
+      }
+      const newName = optionalString(o, 'newName', 64)
+      if (newName !== undefined && !SKILL_NAME.test(newName)) {
+        throw invalidParams('newName must be a valid skill name')
+      }
+      return {
+        path,
+        ...(agents !== undefined ? { agents } : {}),
+        ...(conflict !== undefined ? { conflict: conflict as ExternalSkillConflictStrategy } : {}),
+        ...(newName !== undefined ? { newName } : {}),
+      }
+    },
+    'market.checkSkillUpdates': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      if (o.ids === undefined) return {}
+      if (!Array.isArray(o.ids) || o.ids.length > 200) {
+        throw invalidParams('ids must be a list of at most 200 skill ids')
+      }
+      const ids: string[] = []
+      for (const raw of o.ids) {
+        if (typeof raw !== 'string' || raw.length === 0 || raw.length > ID_CHARS) {
+          throw invalidParams('ids must contain valid skill ids')
+        }
+        ids.push(raw)
+      }
+      return { ids: [...new Set(ids)] }
+    },
+    'market.builtinSkills': none,
+    'market.skillTerminal': none,
+    'market.setSkillTerminal': (params) => {
+      const o = fields(params)
+      if (typeof o.on !== 'boolean') throw invalidParams('on must be a boolean')
+      return { agentId: agentId(o), on: o.on }
+    },
+    'market.commandsAndRoles': none,
+    'market.answerMcpChange': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'confirm' && o.decision !== 'decline') {
+        throw invalidParams('decision must be confirm or decline')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+      }
+    },
+    'market.undoMcpChange': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'market.answerExtensionChange': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'confirm' && o.decision !== 'decline') {
+        throw invalidParams('decision must be confirm or decline')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+      }
+    },
+    'market.undoExtensionChange': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'market.answerPublish': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'confirm' && o.decision !== 'later') {
+        throw invalidParams('decision must be confirm or later')
+      }
+      if (o.visibility !== undefined && o.visibility !== 'public' && o.visibility !== 'private') {
+        throw invalidParams('visibility must be public or private')
+      }
+      if (
+        o.notes !== undefined &&
+        (typeof o.notes !== 'string' || o.notes.length > LISTING_NOTES_CHARS)
+      ) {
+        throw invalidParams(`notes must be a string of at most ${LISTING_NOTES_CHARS} characters`)
+      }
+      const handle = optionalString(o, 'handle', 32)
+      if (handle !== undefined && !HANDLE.test(handle)) {
+        throw invalidParams('handle must be lowercase letters, digits and hyphens')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+        ...(o.visibility !== undefined ? { visibility: o.visibility } : {}),
+        ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
+        ...(handle !== undefined ? { handle } : {}),
+      }
+    },
+    'market.publishDrafts': none,
+    'market.discardPublishDraft': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.community': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const q = optionalString(o, 'q', MARKET_QUERY_MAX)?.trim()
+      if (q !== undefined && /\p{Cc}/u.test(q)) throw invalidParams('q must be on one line')
+      const kind = o.kind
+      if (kind !== undefined && !isPublishableKind(kind)) {
+        throw invalidParams('kind must be skill, workflow, mcp-server, agent-plugin or theme')
+      }
+      const cursor = optionalString(o, 'cursor', 256)
+      if (cursor !== undefined && !DIRECTORY_CURSOR.test(cursor)) {
+        throw invalidParams('cursor must be one the directory gave')
+      }
+      const category = optionalString(o, 'category', 64)?.trim()
+      if (category !== undefined && !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(category)) {
+        throw invalidParams('category must be letters, digits, hyphens or underscores')
+      }
+      const publisher = optionalString(o, 'publisher', 64)?.trim()
+      if (publisher !== undefined && !HANDLE.test(publisher)) {
+        throw invalidParams('publisher must be a valid publisher handle')
+      }
+      const sort = o.sort
+      if (sort !== undefined && sort !== 'popular' && sort !== 'recent' && sort !== 'official') {
+        throw invalidParams('sort must be popular, recent or official')
+      }
+      const runtimeTier = o.runtimeTier
+      if (
+        runtimeTier !== undefined &&
+        runtimeTier !== 1 &&
+        runtimeTier !== 2 &&
+        runtimeTier !== 3
+      ) {
+        throw invalidParams('runtimeTier must be 1, 2 or 3')
+      }
+      const refresh = optionalFlag(o, 'refresh')
+      return {
+        ...(q ? { q } : {}),
+        ...(kind !== undefined ? { kind } : {}),
+        ...(category ? { category } : {}),
+        ...(publisher ? { publisher } : {}),
+        ...(sort !== undefined ? { sort: sort as MarketDirectorySort } : {}),
+        ...(runtimeTier !== undefined ? { runtimeTier: runtimeTier as MarketRuntimeTier } : {}),
+        ...(cursor ? { cursor } : {}),
+        ...(refresh !== undefined ? { refresh } : {}),
+      }
+    },
+    'market.communityListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.communityWorkflow': (params) => ({ id: listingId(fields(params)) }),
+    'market.communityInstalled': (params) => {
+      const refresh = optionalFlag(
+        params === undefined || params === null ? {} : fields(params),
+        'refresh',
+      )
+      return refresh === undefined ? {} : { refresh }
+    },
+    'market.addCommunityWorkflow': (params) => {
+      const o = fields(params)
+      const approve = optionalFlag(o, 'approve')
+      return { id: listingId(o), ...(approve !== undefined ? { approve } : {}) }
+    },
+    'market.reportCommunity': (params) => {
+      const o = fields(params)
+      const message = string(o, 'message', REPORT_CHARS).trim()
+      if (message === '') throw invalidParams('message must say what the problem is')
+      return { id: listingId(o), message }
+    },
+    'market.bundlePrepare': (params) => ({ id: listingId(fields(params)) }),
+    'market.bundlePrepareLocal': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
+    'market.bundleCommit': (params) => {
+      const o = fields(params)
+      if (!bundleToken(o.token)) throw invalidParams('token must name a staged bundle')
+      const values = o.values
+      if (typeof values !== 'object' || values === null || Array.isArray(values)) {
+        throw invalidParams('values must be an object')
+      }
+      const entries = Object.entries(values)
+      if (entries.length > BUNDLE_VALUES) throw invalidParams('values has too many entries')
+      for (const [key, value] of entries) {
+        if (!BUNDLE_KEY.test(key)) throw invalidParams('values must be keyed by user_config keys')
+        if (
+          typeof value !== 'string' ||
+          value.length > BUNDLE_VALUE_CHARS ||
+          value.includes('\0')
+        ) {
+          throw invalidParams(
+            `values.${key} must be a string of at most ${BUNDLE_VALUE_CHARS} characters`,
+          )
+        }
+      }
+      return { token: o.token, values: Object.fromEntries(entries) as Record<string, string> }
+    },
+    'market.bundleCancel': (params) => {
+      const o = fields(params)
+      if (!bundleToken(o.token)) throw invalidParams('token must name a staged bundle')
+      return { token: o.token }
+    },
+    'market.account': none,
+    'market.published': none,
+    'market.setPublisher': (params) => {
+      const handle = publisherHandle(fields(params), 'handle')
+      if (handle === undefined) throw invalidParams('handle must be a string')
+      return { handle }
+    },
+    'market.updateListing': (params) => {
+      const o = fields(params)
+      return { id: listingId(o), change: listingChange(o.change) }
+    },
+    'market.withdrawVersion': (params) => {
+      const o = fields(params)
+      return { id: listingId(o), version: listingVersion(o) }
+    },
+    'market.deleteListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.versionFiles': (params) => {
+      const o = fields(params)
+      return { id: listingId(o), version: listingVersion(o) }
+    },
+    'market.checkFolder': (params) => {
+      const o = fields(params)
+      const draftId = optionalString(o, 'draftId', ID_CHARS)
+      return {
+        path: absolutePath(o, 'path', platform),
+        ...(draftId !== undefined ? { draftId } : {}),
+      }
+    },
+    'market.convertFolder': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
+    'market.convertListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.publishFolder': (params) => {
+      const o = fields(params)
+      const draftId = optionalString(o, 'draftId', ID_CHARS)
+      if (o.visibility !== undefined && o.visibility !== 'public' && o.visibility !== 'private') {
+        throw invalidParams('visibility must be public or private')
+      }
+      if (
+        o.notes !== undefined &&
+        (typeof o.notes !== 'string' || o.notes.length > LISTING_NOTES_CHARS)
+      ) {
+        throw invalidParams(`notes must be a string of at most ${LISTING_NOTES_CHARS} characters`)
+      }
+      const handle = publisherHandle(o, 'handle')
+      return {
+        path: absolutePath(o, 'path', platform),
+        ...(draftId !== undefined ? { draftId } : {}),
+        ...(o.visibility !== undefined ? { visibility: o.visibility } : {}),
+        ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
+        ...(handle !== undefined ? { handle } : {}),
+      }
+    },
+  } satisfies Partial<Validators>
+}
