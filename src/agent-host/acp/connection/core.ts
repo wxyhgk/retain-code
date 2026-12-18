@@ -1,0 +1,271 @@
+// The state every part of an ACP connection shares: the SDK connection, the sessions' targets, the
+// turns in flight and what the agent said of itself, with the requests and errors every part makes.
+
+import { type ClientConnection, RequestError } from '@agentclientprotocol/sdk/unstable'
+import type { Platform } from '@shared/platform'
+import { harnessOf } from '@shared/thread'
+import { getEnv } from '../../../node/find-command'
+import {
+  AGY_FILE_TOKEN_ENV,
+  detectAgyRecentAcpTransientNetworkError,
+  isAgyExplicitAuthRejection,
+  isAgyTokenRefreshFailure,
+  isAgyTransientNetworkError,
+} from '../../antigravity-token'
+import { AgentRequestError, type SessionOptions, type SessionTarget } from '../../connection'
+import { t } from '../../i18n'
+import type { MapperContext } from '../../session-updates'
+import { sessionMeta } from '../hidden-sessions'
+import type { McpNaming } from '../kettu-calls'
+import { formatRpcErrorMessage } from '../rpc-error'
+import type { AcpDeps } from './deps'
+import type { AcpParts } from './parts'
+
+/** The words for what the session router reports with a `data.reason`; the agent's own otherwise. */
+function routerText(error: RequestError): string {
+  const data = error.data as { reason?: unknown; folder?: unknown } | null
+  if (data?.reason === 'folder_missing') {
+    return t('agent.sessionFolderMissing', { folder: String(data.folder ?? '(none)') })
+  }
+  if (data?.reason === 'no_session_flag') return t('agent.noSessionFlag')
+  return formatRpcErrorMessage(error)
+}
+
+const GLM_MISSING_KEY = /no api key found.*Z_AI_API_KEY/i
+
+/** Extracts `glm-acp-agent`'s missing-key message when it surfaces as an uncoded JSON-RPC error. */
+function glmMissingKeyText(error: RequestError): string | null {
+  const details = (error.data as { details?: unknown } | null)?.details
+  if (typeof details === 'string' && GLM_MISSING_KEY.test(details)) return details
+  if (GLM_MISSING_KEY.test(error.message)) return error.message
+  return null
+}
+
+/** Extracts an Antigravity OAuth refresh-token rejection message from a JSON-RPC error. */
+function agyRefreshFailureText(error: RequestError): string | null {
+  const details = (error.data as { details?: unknown } | null)?.details
+  if (typeof details === 'string' && isAgyTokenRefreshFailure(details)) return details
+  const routed = routerText(error)
+  if (isAgyTokenRefreshFailure(routed)) return routed
+  if (isAgyTokenRefreshFailure(error.message)) return error.message
+  return null
+}
+
+/** Extracts an Antigravity transient network error from a JSON-RPC error, excluding explicit auth rejections. */
+function agyTransientNetworkText(error: RequestError): string | null {
+  const details = (error.data as { details?: unknown } | null)?.details
+  const formatted = formatRpcErrorMessage(error)
+  const routed = routerText(error)
+  const candidates = [
+    ...(typeof details === 'string' ? [details] : []),
+    formatted,
+    routed,
+    error.message,
+  ]
+  if (candidates.some((text) => isAgyExplicitAuthRejection(text))) return null
+  for (const text of candidates) {
+    if (isAgyTransientNetworkError(text)) return text
+  }
+  return null
+}
+
+const AUTH_REQUIRED = -32000
+
+export class AcpCore {
+  connection!: ClientConnection
+  readonly targets = new Map<string, SessionTarget>()
+  /** Active prompt token per session, so a late exit of a closed session's prompt never clears or blocks a reopened session. */
+  readonly prompting = new Map<string, symbol>()
+  /** The version the agent named in `initialize`. */
+  version: string | null = null
+  /** How the agent names the MCP tools it calls, once `initialize` has answered. */
+  naming: McpNaming | null = null
+
+  constructor(
+    private readonly deps: Pick<AcpDeps, 'hooks'>,
+    private readonly parts: Pick<AcpParts, 'commands' | 'stores'>,
+  ) {}
+
+  /** 判断当前连接是否属于 Antigravity（含多账号实例），其工具调用与能力探测有专属适配。 */
+  get agy(): boolean {
+    return (
+      this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'antigravity'
+    )
+  }
+
+  get goose(): boolean {
+    return this.deps.hooks.agentId === 'goose'
+  }
+
+  get codebuddy(): boolean {
+    return (
+      this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'codebuddy'
+    )
+  }
+
+  get omp(): boolean {
+    return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'omp'
+  }
+
+  get grok(): boolean {
+    return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'grok'
+  }
+
+  get cursor(): boolean {
+    return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'cursor'
+  }
+
+  get gemini(): boolean {
+    return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'gemini'
+  }
+
+  get hermes(): boolean {
+    return this.deps.hooks.agentId !== undefined && harnessOf(this.deps.hooks.agentId) === 'hermes'
+  }
+
+  withPlatform(ctx: MapperContext): MapperContext {
+    if (ctx.platform !== undefined || this.deps.hooks.platform === undefined) return ctx
+    return { ...ctx, platform: this.deps.hooks.platform }
+  }
+
+  get closed(): Promise<void> {
+    return this.connection.closed
+  }
+
+  get isClosed(): boolean {
+    return this.connection.signal.aborted
+  }
+
+  get reportsBack(): boolean {
+    return this.agy
+  }
+
+  /** agy asks for every MCP tool, and Kettu answers for those it allows; other agents ask the user. */
+  get allowsKettuTools(): boolean {
+    return this.agy
+  }
+
+  async call<T>(run: () => Promise<T>): Promise<T> {
+    const startedAt = Date.now()
+    try {
+      return await run()
+    } catch (error) {
+      throw await this.toAsyncError(error, startedAt)
+    }
+  }
+
+  async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
+    return this.verifyAgyAuthError(this.toError(error), sinceMs)
+  }
+
+  private async verifyAgyAuthError(
+    mapped: AgentRequestError,
+    sinceMs: number,
+  ): Promise<AgentRequestError> {
+    if (!this.agy || mapped.kind !== 'auth_required' || mapped.code !== AUTH_REQUIRED) {
+      return mapped
+    }
+    if (isAgyExplicitAuthRejection(mapped.message)) return mapped
+    const platform = this.deps.hooks.platform ?? (process.platform as Platform)
+    const home =
+      this.deps.hooks.home ??
+      (this.deps.hooks.env
+        ? (getEnv(this.deps.hooks.env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ??
+          null)
+        : null)
+    if (!home) return mapped
+    const fileTokenRequired =
+      this.deps.hooks.home !== undefined ||
+      (this.deps.hooks.env !== undefined &&
+        getEnv(this.deps.hooks.env, AGY_FILE_TOKEN_ENV, platform) === '1')
+    const pids: number[] = []
+    if (this.deps.hooks.process?.pid) pids.push(this.deps.hooks.process.pid)
+    for (const proc of this.parts.commands.sessionProcesses.values()) pids.push(proc.pid)
+    const transient = await detectAgyRecentAcpTransientNetworkError({
+      home,
+      platform,
+      sinceMs,
+      fileTokenRequired,
+      pids,
+      appDataDirs: [...this.parts.stores.agyAppDataDirs.values()],
+    })
+    if (transient === null) return mapped
+    this.deps.hooks.log(
+      'warn',
+      `agy returned bare -32000 while recent acp-server log recorded a transient network error; keeping signed-in state: ${transient}`,
+    )
+    return new AgentRequestError('agent_error', transient, mapped.code, mapped.data)
+  }
+
+  private toError(error: unknown): AgentRequestError {
+    if (error instanceof AgentRequestError) return error
+    if (error instanceof RequestError) {
+      const moved = this.deps.hooks.movedAccounts
+      if (moved?.refusal.test(error.message)) {
+        this.deps.hooks.accountRefused?.()
+        return new AgentRequestError('agent_error', t(moved.refused), error.code, {
+          movedTo: moved.to,
+          refusal: error.message,
+        })
+      }
+      if (this.deps.hooks.agentId && harnessOf(this.deps.hooks.agentId) === 'antigravity') {
+        const refreshError = agyRefreshFailureText(error)
+        if (refreshError !== null) {
+          return new AgentRequestError(
+            'auth_required',
+            t('agent.antigravityTokenRefreshFailed', {
+              agent: this.deps.hooks.name ?? 'Google Antigravity',
+              detail: refreshError.slice(0, 180),
+            }),
+            error.code,
+            error.data,
+          )
+        }
+        const transientError = agyTransientNetworkText(error)
+        if (transientError !== null) {
+          return new AgentRequestError('agent_error', transientError, error.code, error.data)
+        }
+      }
+      if (error.code === AUTH_REQUIRED) {
+        return new AgentRequestError(
+          'auth_required',
+          formatRpcErrorMessage(error),
+          error.code,
+          error.data,
+        )
+      }
+      // glm-acp-agent throws an uncoded Error when Z_AI_API_KEY and credentials.json are both absent.
+      if (this.deps.hooks.agentId && harnessOf(this.deps.hooks.agentId) === 'glm') {
+        const missingKey = glmMissingKeyText(error)
+        if (missingKey !== null) {
+          return new AgentRequestError('auth_required', missingKey, error.code, error.data)
+        }
+      }
+      return new AgentRequestError('agent_error', routerText(error), error.code, error.data)
+    }
+    if (this.connection.signal.aborted) {
+      return new AgentRequestError('closed', 'The agent connection closed')
+    }
+    return new AgentRequestError('agent_error', (error as Error)?.message ?? String(error))
+  }
+
+  meta(options: SessionOptions): Record<string, unknown> | undefined {
+    return sessionMeta(this.deps.hooks.agentId, options)
+  }
+
+  mergeMeta(
+    ...parts: readonly (Record<string, unknown> | undefined)[]
+  ): Record<string, unknown> | undefined {
+    let out: Record<string, unknown> | undefined
+    for (const part of parts) {
+      if (!part) continue
+      out = out ? { ...out, ...part } : { ...part }
+    }
+    return out && Object.keys(out).length > 0 ? out : undefined
+  }
+
+  /** Sends a vendor-specific ACP extension request on this connection. */
+  async request<T>(method: string, params?: unknown): Promise<T> {
+    return this.call(() => this.connection.agent.request(method, params ?? {})) as Promise<T>
+  }
+}
