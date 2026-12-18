@@ -1,0 +1,391 @@
+// The refresh of an agent's account the user asks for: its sign-in, options, providers, balance
+// and limits read again.
+
+import { signsInWithKeyOnly } from '@shared/agents'
+import type { AgentId } from '@shared/thread'
+import { AgentRequestError } from '../connection'
+import { HostError } from '../errors'
+import { antigravityLimitsRead } from '../vendor-usage/antigravity'
+import { accountIdentityChanged, accountSnapshot } from './account-changes'
+import { agentError } from './agent-error'
+import type { AgentManagerDeps } from './deps'
+import { claudeWithoutSubscription, codexWithoutChatGptAuth } from './limits'
+import type { Slot } from './slot'
+import type { AgentCore } from './core'
+import type { AgentParts } from './parts'
+
+export class AccountRefresh {
+  constructor(
+    private readonly deps: Pick<AgentManagerDeps, 'diagnostics'>,
+    private readonly core: AgentCore,
+    private readonly parts: Pick<
+      AgentParts,
+      | 'accounts'
+      | 'antigravity'
+      | 'apiKeys'
+      | 'detection'
+      | 'externalConfig'
+      | 'launch'
+      | 'limits'
+      | 'options'
+      | 'processes'
+      | 'providers'
+      | 'signIn'
+      | 'status'
+    >,
+  ) {}
+
+  /**
+   * Brings an agent's account and plan limits up to date for Settings › Agents, starting an agent
+   * that reports them. Never installs: an agent that would need an install first is left alone.
+   */
+  async refreshAccount(
+    agentId: AgentId,
+    options?: { force?: boolean; afterSignIn?: boolean },
+  ): Promise<void> {
+    const slot = this.core.registeredSlot(agentId)
+    if (this.core.isDisabled(agentId)) return
+    const before = accountSnapshot(slot)
+    const afterSignIn = options?.afterSignIn === true
+    let failed: unknown
+    let hasError = false
+    try {
+      await this.runRefreshAccount(slot, options?.force === true, afterSignIn)
+    } catch (error) {
+      failed = error
+      hasError = true
+    }
+    if (afterSignIn || accountIdentityChanged(before, accountSnapshot(slot))) {
+      await this.core.hooks.accountChanged(slot.id)
+    }
+    if (hasError) throw failed
+  }
+
+  /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
+  private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
+    if (!slot.runtime || this.core.hooks.liveSessions(slot.id) > 0) return false
+    return ![
+      'codex',
+      'claude-code',
+      'opencode',
+      'deepseek',
+      'glm',
+      'zcode',
+      'antigravity',
+      'grok',
+    ].includes(slot.def.id)
+  }
+
+  /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
+  private clearUnverifiableRequiredAfterSignIn(slot: Slot): void {
+    if (slot.signIn !== 'required') return
+    slot.signIn = 'unknown'
+    slot.accountRefused = false
+    if (slot.account?.kind === 'none') slot.account = null
+    this.parts.status.emit(slot)
+  }
+
+  private async runRefreshAccount(slot: Slot, force: boolean, afterSignIn: boolean): Promise<void> {
+    const agentId = slot.id
+    if (slot.def.id === 'opencode') return this.parts.providers.refreshProviders(slot, force)
+    if (slot.def.id === 'deepseek') {
+      // A model route set up in dsh's own pages tells Kettu nothing.
+      if (force && slot.signIn === 'required') await this.checkSignIn(slot)
+      return this.parts.providers.refreshBalance(slot, force)
+    }
+    if (slot.def.id === 'glm') {
+      await this.parts.detection.detectAll()
+      await this.parts.apiKeys.readGlmSignIn(slot, { afterSignIn })
+      return
+    }
+    if (slot.def.id === 'zcode') {
+      await this.parts.detection.detectAll()
+      await this.parts.apiKeys.readZCodeSignIn(slot)
+      if (slot.signIn !== 'required' && (await this.parts.options.hasStaleConfigOptions(agentId))) {
+        void this.parts.options.readOptions(agentId)
+      }
+      return
+    }
+    const wasRequired = slot.signIn === 'required'
+    const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
+    if (afterSignIn && this.shouldRestartIdleAfterSignIn(slot)) {
+      await this.parts.processes.stopProcess(slot)
+    }
+    let authStatusRead = false
+    if (slot.runtime?.init.capabilities.authStatus && slot.runtime.connection.readAuthStatus) {
+      try {
+        await slot.runtime.connection.readAuthStatus(force ? { force: true } : undefined)
+        authStatusRead = true
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: auth/status failed: ${(error as Error).message}`,
+        )
+      }
+    }
+    if (!slot.def.reportsAccount) {
+      if (slot.def.id === 'antigravity') {
+        const sync = await this.parts.antigravity.syncAntigravityIdentity(slot)
+        let planProbed = false
+        if (sync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
+          await this.parts.antigravity.releaseAfterAntigravitySwitch(slot)
+          await this.parts.antigravity.probeAntigravityPlan(slot)
+          planProbed = true
+        }
+        if (force && wasRequired && slot.signIn === 'required') {
+          await this.checkSignIn(slot)
+          await this.parts.antigravity.syncAntigravityIdentity(slot)
+          planProbed = true
+        }
+        const ownHome = this.core.ownHome(slot)
+        const canReadLimits =
+          this.parts.limits.hasLimits(agentId) &&
+          (afterSignIn || slot.signIn !== 'required') &&
+          (ownHome ? slot.agyTokenPresent : antigravityLimitsRead(slot.signInMethod) === 'read')
+        if (canReadLimits) {
+          if (afterSignIn) slot.limitsReadAt = 0
+          const shouldProbe = (force || afterSignIn) && !planProbed
+          let limitsFailed = false
+          await this.parts.limits
+            .refreshLimits(agentId, {
+              force: force || afterSignIn,
+              probePlan: shouldProbe,
+            })
+            .catch((error: unknown) => {
+              limitsFailed = true
+              this.deps.diagnostics.log(
+                'warn',
+                `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+              )
+            })
+          // If `/usage` failed before `readAntigravityLimits` could probe the plan tier, still
+          // refresh the plan badge on an explicit forced account refresh when idle.
+          if (limitsFailed && shouldProbe && slot.signIn !== 'required') {
+            await this.parts.antigravity.probeAntigravityPlan(slot, { restartIdle: true })
+          }
+        } else if (
+          (force || afterSignIn) &&
+          !planProbed &&
+          slot.signIn !== 'required' &&
+          antigravityLimitsRead(slot.signInMethod) !== 'none'
+        ) {
+          await this.parts.antigravity.probeAntigravityPlan(slot, { restartIdle: true })
+        }
+        return
+      }
+      if (slot.def.id === 'pi') {
+        if (force && wasRequired && slot.signIn === 'required') await this.checkSignIn(slot)
+        else if (afterSignIn || force || slot.modelProviders === null) {
+          await this.readModelProviders(slot)
+        }
+        return
+      }
+      let signInVerified = authStatusRead
+      if (afterSignIn && hadAuthStatus && !slot.runtime) {
+        await this.parts.detection.detectAll()
+        if (slot.h.detection?.state === 'available' && slot.h.detection.spec) {
+          const restarted = await this.parts.launch.ensureReady(agentId).catch(() => null)
+          if (restarted?.init.capabilities.authStatus) signInVerified = true
+        }
+      }
+      if (force && wasRequired && slot.signIn === 'required') {
+        if ((await this.checkSignIn(slot)) === 'verified') signInVerified = true
+      }
+      if (this.parts.limits.hasLimits(agentId) && (afterSignIn || slot.signIn !== 'required')) {
+        if (afterSignIn) slot.limitsReadAt = 0
+        await this.parts.limits
+          .refreshLimits(agentId, { force: force || afterSignIn })
+          .catch((error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+            )
+          })
+      }
+      if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
+        this.clearUnverifiableRequiredAfterSignIn(slot)
+      }
+      if (
+        this.parts.options.usesGenericOptionsFreshness(slot) &&
+        slot.signIn !== 'required' &&
+        (await this.parts.options.hasStaleConfigOptions(agentId))
+      ) {
+        void this.parts.options.readOptions(agentId)
+      }
+      return
+    }
+    await this.parts.detection.detectAll()
+    if (
+      slot.def.id === 'codex' &&
+      (!authStatusRead ||
+        slot.signIn === 'required' ||
+        slot.account === null ||
+        slot.account.kind === 'none')
+    ) {
+      const configured = await this.parts.accounts.syncCodexConfiguredAccount(slot)
+      if (configured) {
+        if (slot.runtime) {
+          const check = await this.parts.externalConfig.inspectCodexConfig(slot)
+          if (check.runtimeStale) await this.parts.externalConfig.reconcileCodexRuntime(slot, check)
+        }
+        this.parts.limits.limitsReadEnded(slot, null)
+        return
+      }
+    }
+    if (slot.def.id === 'claude-code') {
+      const configured = await this.parts.accounts.syncClaudeConfiguredAccount(slot)
+      if (configured) {
+        this.parts.limits.limitsReadEnded(slot, null)
+        return
+      }
+      const wasNonSubscription = slot.account !== null && slot.account.kind !== 'account'
+      const probeAuth =
+        force || slot.account === null || wasNonSubscription || slot.signIn === 'required'
+      const beforeReadAt = slot.claudeAuthStatusReadAt
+      const probe = this.parts.accounts.readClaudeAuthStatus(slot, {
+        force: probeAuth,
+        reportSignedOut: true,
+      })
+      // 先等待轻量 CLI 状态解析完成：若是已确认未登录或第三方自定义网关（如仅配置 ANTHROPIC_BASE_URL），
+      // 无需再启动 SDK 子进程查询不存在的套餐配额；若 CLI 探测失败且为 force，仍允许走后续回退。
+      await probe
+      const authProbed = slot.claudeAuthStatusReadAt > beforeReadAt
+      if (claudeWithoutSubscription(slot)) {
+        this.parts.limits.limitsReadEnded(slot, null)
+        return
+      }
+      try {
+        if ((!force || authProbed) && slot.signIn === 'required') return
+        if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
+          return
+        if (afterSignIn || (wasRequired && slot.signIn === 'signed-in')) slot.limitsReadAt = 0
+        if (this.parts.limits.hasLimits(agentId)) {
+          await this.parts.limits.refreshLimits(agentId, { force: force || afterSignIn })
+        } else {
+          await this.parts.launch.ensureReady(agentId)
+        }
+      } catch (error) {
+        // Still signed out: the notice stays, and opening the page is not an error.
+        if (force && error instanceof HostError && error.code === 'auth_required') return
+        throw error
+      }
+      return
+    }
+    try {
+      const canStart =
+        !!slot.runtime || (slot.h.detection?.state === 'available' && !!slot.h.detection.spec)
+      if (
+        !slot.runtime &&
+        !authStatusRead &&
+        canStart &&
+        ((afterSignIn && hadAuthStatus) ||
+          (slot.def.id === 'cline' && (force || afterSignIn || slot.account === null)))
+      ) {
+        const started = await this.parts.launch.ensureReady(agentId)
+        if (started.init.capabilities.authStatus) authStatusRead = true
+      }
+      if ((!force || authStatusRead) && slot.signIn === 'required') {
+        if (slot.limits.size > 0 || slot.limitsError !== null) {
+          slot.limits.clear()
+          this.parts.limits.clearLimitsError(slot)
+          this.parts.status.emit(slot)
+        }
+        return
+      }
+      if (
+        codexWithoutChatGptAuth(slot) ||
+        (slot.def.id === 'cline' && slot.account?.kind === 'api_key')
+      ) {
+        if (slot.def.id === 'codex') slot.limitsUnsupported = true
+        if (slot.limits.size > 0 || slot.limitsError !== null) {
+          slot.limits.clear()
+          this.parts.limits.clearLimitsError(slot)
+          this.parts.status.emit(slot)
+        }
+        return
+      }
+      if (!canStart) return
+      if (afterSignIn || (wasRequired && slot.signIn === 'signed-in')) slot.limitsReadAt = 0
+      const beforeLimitsReadAt = slot.limitsReadAt
+      if (this.parts.limits.hasLimits(agentId)) {
+        const forceLimits = force || afterSignIn
+        await this.parts.limits.refreshLimits(agentId, {
+          force: forceLimits,
+          ...(slot.def.id === 'codex' ? { probePlan: forceLimits && !authStatusRead } : {}),
+        })
+        if (
+          afterSignIn &&
+          wasRequired &&
+          slot.signIn === 'required' &&
+          !authStatusRead &&
+          slot.limitsReadAt === beforeLimitsReadAt
+        ) {
+          // CLI 版本低于用量读取门槛等原因未执行实际探测时，避免卡死在需登录状态。
+          this.clearUnverifiableRequiredAfterSignIn(slot)
+        }
+      } else {
+        const wasRunning = !!slot.runtime
+        const runtime = await this.parts.launch.ensureReady(agentId)
+        // 新启动的进程在 startProcess 内已完成一次 readCodebuddySignIn，仅在复用已有进程时补读。
+        if (wasRunning && slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
+          await this.parts.signIn
+            .readCodebuddySignIn(slot, runtime.connection)
+            .catch((error: unknown) => {
+              this.deps.diagnostics.log(
+                'warn',
+                `${slot.name}: its user info read failed: ${(error as Error).message}`,
+              )
+            })
+        }
+      }
+    } catch (error) {
+      // Still signed out: the notice stays, and opening the page is not an error.
+      if (force && error instanceof HostError && error.code === 'auth_required') return
+      throw error
+    }
+  }
+
+  /**
+   * Pi names no account, only the providers its models come from, which it lists when a session
+   * starts: before any did, a hidden session reads them, once for all who ask meanwhile.
+   */
+  private async readModelProviders(slot: Slot): Promise<void> {
+    await this.parts.detection.detectAll()
+    if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) return
+    if (slot.providersRun) return slot.providersRun
+    slot.providersRun = this.parts.options.readFirstOptions(slot.id).finally(() => {
+      slot.providersRun = null
+    })
+    return slot.providersRun
+  }
+
+  /**
+   * Asks a signed-out agent that reports no account whether it still is, in a hidden session: a
+   * sign-in made in its terminal or files, such as Pi's providers, tells Kettu nothing otherwise.
+   */
+  private async checkSignIn(slot: Slot): Promise<'verified' | 'unsupported'> {
+    await this.parts.detection.detectAll()
+    if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) {
+      return 'unsupported'
+    }
+    await slot.optionsRun?.catch(() => {})
+    await slot.firstOptionsRun?.catch(() => {})
+    const log = (message: string): void =>
+      this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    try {
+      const runtime = await this.parts.launch.ensureReady(slot.id)
+      if (!runtime.connection.unpromptedSessions) return 'unsupported'
+      await this.parts.options.readInHiddenSession(slot, runtime, log, undefined)
+    } catch (error) {
+      // Still signed out: the notice stays, and opening the page is not an error.
+      if (error instanceof AgentRequestError && error.kind === 'auth_required') return 'verified'
+      if (error instanceof HostError && error.code === 'auth_required') return 'verified'
+      throw agentError(error)
+    }
+    if (slot.signIn === 'signed-in') {
+      await this.core.hooks.accountChanged(slot.id)
+      this.core.hooks.signedIn(slot.id)
+    }
+    return 'verified'
+  }
+}

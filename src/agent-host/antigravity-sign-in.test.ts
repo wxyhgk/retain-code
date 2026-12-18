@@ -21,6 +21,7 @@ import type { ScratchFolders } from './scratch'
 import { SessionManager, type SessionEvents } from './sessions'
 import { EnvironmentService } from './shell-env'
 import { returnedFile, sessionsFile } from './storage'
+import { agentPartOf } from './testing/agent-internals'
 import { FakeAppServer, FakeRpcError } from './testing/fake-app-server'
 import { tempFolder } from './testing/temp'
 import sessionNew from './vendor-usage/fixtures/agy-session-new.json'
@@ -268,7 +269,9 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
     const setup = await manager(true)
     const { agents, opened, root } = setup
     const { sessions, ready } = await newSession(setup)
-    const limits = vi.spyOn(agents, 'refreshLimits').mockResolvedValue()
+    const limits = vi
+      .spyOn(agentPartOf(agents, 'refreshLimits'), 'refreshLimits')
+      .mockResolvedValue()
 
     await expect(
       sessions.prepare({ agentId: 'antigravity', projectPath: root }, 'window'),
@@ -290,7 +293,9 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
     const setup = await manager(holds, { opensPage })
     const { agents, checks, opened, root, signIn } = setup
     const { sessions, ready } = await newSession(setup)
-    const limits = vi.spyOn(agents, 'refreshLimits').mockResolvedValue()
+    const limits = vi
+      .spyOn(agentPartOf(agents, 'refreshLimits'), 'refreshLimits')
+      .mockResolvedValue()
 
     await expect(
       sessions.prepare({ agentId: 'antigravity', projectPath: root }, 'window'),
