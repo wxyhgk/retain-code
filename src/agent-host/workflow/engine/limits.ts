@@ -12,12 +12,18 @@ import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
 
 export class PlanLimits {
-  timer: ReturnType<typeof setTimeout> | null = null
+  private timer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly core: TaskCore,
     private readonly parts: Pick<TaskParts, 'flow' | 'hosts' | 'turns'>,
   ) {}
+
+  /** Stops the timer that looks again when a plan limit resets. */
+  close(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+  }
 
   /**
    * 为本次工作流标记跳过本地套餐限额预检，并立即解除当前所有受限额阻塞的等待步骤与限额暂停轮次，
@@ -44,8 +50,7 @@ export class PlanLimits {
         round.limited = null
         delete round.awaitingUser
         if (stepNote) round.retryNote = stepNote
-        this.parts.turns.pausedByQuestion.delete(round.id)
-        this.parts.turns.resumedFromStuck.delete(round.id)
+        this.parts.turns.forget(round.id)
         const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
         const message = [
           stepNote,

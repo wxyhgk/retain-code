@@ -312,12 +312,12 @@ export class TaskFlow {
         if (round.pausedByCircuitBreaker) continue
         if (
           (WORKING.has(round.state) && !round.awaitingUser) ||
-          this.parts.launch.pendingDispatch.has(round.id)
+          this.parts.launch.dispatchPending(round.id)
         ) {
           working++
           byTask.set(task.id, (byTask.get(task.id) ?? 0) + 1)
         } else if (round.state === 'queued') {
-          if (this.parts.remote.remoteDeferred && round.hostId) continue
+          if (this.parts.remote.deferred() && round.hostId) continue
           queued.push({ task, round })
         }
       }
@@ -517,11 +517,9 @@ export class TaskFlow {
   leaveWorking(round: RoundRecord): void {
     round.asking = false
     delete round.awaitingUser
-    this.parts.turns.pausedByQuestion.delete(round.id)
-    this.parts.turns.resumedFromStuck.delete(round.id)
-    this.parts.launch.pendingDispatch.delete(round.id)
-    this.parts.launch.deliveredDispatch.delete(round.id)
-    this.parts.remote.remoteRuntime.delete(round.id)
+    this.parts.turns.forget(round.id)
+    this.parts.launch.forget(round.id)
+    this.parts.remote.stopWatching(round.id)
     if (round.sessionId && !round.hostId) this.deps.sessions.withdrawPending(round.sessionId)
   }
 
@@ -531,7 +529,7 @@ export class TaskFlow {
     round.stuck = null
     round.limited = null
     delete round.pausedByCircuitBreaker
-    this.parts.remote.interruptedRemoteOnBoot.delete(round.id)
+    this.parts.remote.clearInterrupted(round.id)
     this.leaveWorking(round)
     if (round.sessionId) {
       const sessionId = round.sessionId

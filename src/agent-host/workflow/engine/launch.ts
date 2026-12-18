@@ -21,13 +21,13 @@ export class StepLaunch {
    * Reused-session rounds whose start prompt is queued behind real active work in that session
    * and has not been delivered yet. Kept in `queued` state without being re-launched by `pump()`.
    */
-  readonly pendingDispatch = new Set<string>()
+  private readonly pendingDispatch = new Set<string>()
   /**
    * Rounds whose queued start prompt was just delivered and are transitioning to `working` inside
    * the engine lock, so synchronous `working()` checks recognize them immediately without racing
    * ahead of a prior turn's queued `turnEnded` callback.
    */
-  readonly deliveredDispatch = new Set<string>()
+  private readonly deliveredDispatch = new Set<string>()
 
   constructor(
     private readonly deps: Pick<
@@ -40,6 +40,17 @@ export class StepLaunch {
       'flow' | 'lanes' | 'picks' | 'reads' | 'remote' | 'turns'
     >,
   ) {}
+
+  /** Whether the round's start prompt waits, queued behind the work of the session it reuses. */
+  dispatchPending(roundId: string): boolean {
+    return this.pendingDispatch.has(roundId)
+  }
+
+  /** Forgets the round's start prompt, queued or just delivered. */
+  forget(roundId: string): void {
+    this.pendingDispatch.delete(roundId)
+    this.deliveredDispatch.delete(roundId)
+  }
 
   /** Makes the round's folder and session; failures leave it stuck for the user. */
   async launch(taskId: string, roundId: string): Promise<void> {
@@ -230,7 +241,7 @@ export class StepLaunch {
           // Cancelled, ended, paused by circuit breaker or sent back while its session started.
           this.pendingDispatch.delete(round.id)
           this.deliveredDispatch.delete(round.id)
-          this.parts.turns.resumedFromStuck.delete(round.id)
+          this.parts.turns.dropResume(round.id)
           if (sessionId) {
             void this.deps.sessions.cancel(sessionId).catch(() => {})
             this.deps.sessions.withdrawPending(sessionId)

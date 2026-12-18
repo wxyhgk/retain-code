@@ -25,7 +25,6 @@ import {
   remoteReminderPrompt,
   structuredCarryOnPrompt,
 } from '../prompts'
-import { remoteSessionKey } from '../remote'
 import { LIVE, WORKING, canPinStep, heldWorking, summaryOf } from '../views'
 import type { TaskEngineDeps } from './deps'
 import { isInteractiveStep, samePick } from './helpers'
@@ -74,8 +73,7 @@ export class TaskControls {
       held.limited = null
       delete held.awaitingUser
       held.retryNote = text
-      this.parts.turns.pausedByQuestion.delete(held.id)
-      this.parts.turns.resumedFromStuck.delete(held.id)
+      this.parts.turns.forget(held.id)
       const message = [
         text,
         held.structuredReport
@@ -90,8 +88,8 @@ export class TaskControls {
       round.stuck = null
       delete round.awaitingUser
       round.retryNote = text
-      this.parts.turns.resumedFromStuck.delete(round.id)
-      this.parts.remote.interruptedRemoteOnBoot.delete(round.id)
+      this.parts.turns.dropResume(round.id)
+      this.parts.remote.clearInterrupted(round.id)
       if (reason === 'send_back_limit') {
         const step = stepOf(task.workflow, stepId)!
         const key = arrowKey(step.id, round.outcome)
@@ -116,12 +114,7 @@ export class TaskControls {
           ]
             .filter(Boolean)
             .join('\n\n')
-          const rt = this.parts.remote.remoteRuntime.get(round.id)
-          this.parts.remote.remoteRuntime.set(round.id, {
-            sawActive: false,
-            baseLastTurnAt: rt?.baseLastTurnAt ?? null,
-            inspecting: false,
-          })
+          this.parts.remote.awaitNewTurn(round.id)
           void this.parts.hosts.sendRemoteMessage(round.hostId, round.sessionId, message)
         } else if (round.structuredReport) {
           const step = stepOf(task.workflow, stepId)!
@@ -299,15 +292,8 @@ export class TaskControls {
       this.core.tasks.delete(taskId)
       const localSessions = new Set<string>()
       for (const round of task.rounds) {
-        this.parts.remote.interruptedRemoteOnBoot.delete(round.id)
-        this.parts.remote.remoteRuntime.delete(round.id)
-        if (!round.sessionId) continue
-        if (round.hostId) {
-          // 遵守绝不远程删除历史会话的约束，仅清理本机内存索引。
-          this.parts.remote.byRemoteSession.delete(remoteSessionKey(round.hostId, round.sessionId))
-        } else {
-          localSessions.add(round.sessionId)
-        }
+        this.parts.remote.forgetDeleted(round)
+        if (round.sessionId && !round.hostId) localSessions.add(round.sessionId)
       }
       for (const sessionId of localSessions) {
         this.core.bySession.delete(sessionId)
@@ -315,7 +301,7 @@ export class TaskControls {
           this.deps.log('warn', `Could not delete a step's session: ${(error as Error).message}`)
         })
       }
-      const pendingSave = this.core.pendingSaves.get(taskId)
+      const pendingSave = this.core.pendingSave(taskId)
       if (pendingSave) await pendingSave
       await this.deps.store.remove(taskId)
       this.deps.events.removed(taskId)

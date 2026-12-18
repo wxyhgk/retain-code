@@ -15,7 +15,7 @@ export class TaskCore {
   /** Rounds by their session. */
   readonly bySession = new Map<string, { taskId: string; roundId: string }>()
   /** In-flight store.put writes per task id, drained before store.remove during deletion. */
-  readonly pendingSaves = new Map<string, Promise<void>>()
+  private readonly pendingSaves = new Map<string, Promise<void>>()
   private chain: Promise<unknown> = Promise.resolve()
   closed = false
   readonly now: () => number
@@ -31,6 +31,17 @@ export class TaskCore {
     this.now = deps.now ?? Date.now
     this.random = deps.random ?? (() => randomBytes(6).toString('hex'))
     this.exists = deps.exists ?? pathExists
+  }
+
+  /** The task's write still running, if one is. */
+  pendingSave(taskId: string): Promise<void> | undefined {
+    return this.pendingSaves.get(taskId)
+  }
+
+  /** Marks the engine closed and forgets the writes still running. */
+  close(): void {
+    this.closed = true
+    this.pendingSaves.clear()
   }
 
   /** 非重入串行互斥锁：持锁回调内禁止调用并等待任何再次获取该锁的方法，复用逻辑需拆为 `*Unlocked`。 */

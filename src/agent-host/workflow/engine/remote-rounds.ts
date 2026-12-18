@@ -32,20 +32,91 @@ interface RemoteRoundRuntime {
 
 export class RemoteRounds {
   /** 远端步骤轮次按 `${hostId}:${sessionId}` 索引，与本机会话彻底隔离。 */
-  readonly byRemoteSession = new Map<string, { taskId: string; roundId: string }>()
+  private readonly byRemoteSession = new Map<string, { taskId: string; roundId: string }>()
   /** 活跃远端轮次的运行时状态，用于防止复用会话时将旧回复误判为新回合完结。 */
-  readonly remoteRuntime = new Map<string, RemoteRoundRuntime>()
-  remoteDeferred = false
-  pendingBootRemoteRefresh = false
-  pendingBootReconcile: { taskId: string; roundId: string }[] = []
+  private readonly remoteRuntime = new Map<string, RemoteRoundRuntime>()
+  private remoteDeferred = false
+  private pendingBootRemoteRefresh = false
+  private pendingBootReconcile: { taskId: string; roundId: string }[] = []
   /** Remote rounds marked stuck because their host was unreachable on boot; auto-recovered on reconnect. */
-  readonly interruptedRemoteOnBoot = new Set<string>()
+  private readonly interruptedRemoteOnBoot = new Set<string>()
 
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'documents' | 'remote'>,
     private readonly core: TaskCore,
     private readonly parts: Pick<TaskParts, 'flow' | 'hosts' | 'launch' | 'picks' | 'reports'>,
   ) {}
+
+  /** Indexes a remote round by its host and session, as loading the tasks finds it. */
+  track(hostId: string, sessionId: string, ref: { taskId: string; roundId: string }): void {
+    this.byRemoteSession.set(remoteSessionKey(hostId, sessionId), ref)
+  }
+
+  /** Whether remote work waits for `startRemote`. */
+  deferred(): boolean {
+    return this.remoteDeferred
+  }
+
+  /** Makes remote work wait for `startRemote`, or not. */
+  defer(deferred: boolean): void {
+    this.remoteDeferred = deferred
+  }
+
+  /** The round worked on its host when this one stopped: it is checked once the host is ready. */
+  reconcileAfterBoot(roundId: string): void {
+    this.remoteRuntime.set(roundId, {
+      sawActive: true,
+      baseLastTurnAt: null,
+      inspecting: false,
+    })
+  }
+
+  /** What loading found to do on other hosts; it starts now unless remote work waits. */
+  loaded(needsRefresh: boolean, toReconcile: { taskId: string; roundId: string }[]): void {
+    this.pendingBootRemoteRefresh = needsRefresh
+    this.pendingBootReconcile = toReconcile
+    if (!this.remoteDeferred) {
+      this.startRemote()
+    }
+  }
+
+  /** A message was sent to the round's session: only a turn after it can end the round. */
+  awaitNewTurn(roundId: string): void {
+    const rt = this.remoteRuntime.get(roundId)
+    this.remoteRuntime.set(roundId, {
+      sawActive: false,
+      baseLastTurnAt: rt?.baseLastTurnAt ?? null,
+      inspecting: false,
+    })
+  }
+
+  /** The round no longer works: its session's turns are no longer followed. */
+  stopWatching(roundId: string): void {
+    this.remoteRuntime.delete(roundId)
+  }
+
+  /** The round is no longer one its host's absence at startup stopped. */
+  clearInterrupted(roundId: string): void {
+    this.interruptedRemoteOnBoot.delete(roundId)
+  }
+
+  /** Forgets a round of a deleted task. */
+  forgetDeleted(round: RoundRecord): void {
+    this.interruptedRemoteOnBoot.delete(round.id)
+    this.remoteRuntime.delete(round.id)
+    if (round.sessionId && round.hostId) {
+      // 遵守绝不远程删除历史会话的约束，仅清理本机内存索引。
+      this.byRemoteSession.delete(remoteSessionKey(round.hostId, round.sessionId))
+    }
+  }
+
+  /** Forgets the remote rounds' state and what startup left to do. */
+  close(): void {
+    this.remoteRuntime.clear()
+    this.interruptedRemoteOnBoot.clear()
+    this.pendingBootRemoteRefresh = false
+    this.pendingBootReconcile = []
+  }
 
   /**
    * Starts deferred remote target discovery, queued remote launches, and boot reconciliation.
@@ -75,7 +146,7 @@ export class RemoteRounds {
   onRemoteEvent(event: HostBridgeEvent): void {
     if (this.core.closed) return
     if (event.kind === 'host_online') {
-      const existing = this.parts.hosts.remoteTargets.find((t) => t.hostId === event.hostId)
+      const existing = this.parts.hosts.target(event.hostId)
       if (existing) {
         existing.online = true
         existing.name = event.hostName
@@ -105,7 +176,7 @@ export class RemoteRounds {
       return
     }
     if (event.kind === 'host_offline') {
-      const existing = this.parts.hosts.remoteTargets.find((t) => t.hostId === event.hostId)
+      const existing = this.parts.hosts.target(event.hostId)
       if (existing) existing.online = false
       return
     }
@@ -396,7 +467,7 @@ export class RemoteRounds {
       if (round.state !== 'starting') return
       round.state = 'stopped'
       round.endedAt = this.core.now()
-      const existing = this.parts.hosts.remoteTargets.find((t) => t.hostId === hostId)
+      const existing = this.parts.hosts.target(hostId)
       if (existing) existing.online = false
       const already = task.waiting.find((w) => w.stepId === round.stepId)
       const blocked: BlockedReason = { kind: 'host_offline', host: hostName, hostId }

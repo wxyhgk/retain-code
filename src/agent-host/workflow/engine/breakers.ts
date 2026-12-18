@@ -17,13 +17,19 @@ import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
 
 export class CircuitBreakers {
-  breakerTimer: ReturnType<typeof setTimeout> | null = null
+  private breakerTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'log' | 'sessions'>,
     private readonly core: TaskCore,
     private readonly parts: Pick<TaskParts, 'flow' | 'hosts' | 'remote'>,
   ) {}
+
+  /** Stops the timer that checks the breakers. */
+  close(): void {
+    if (this.breakerTimer) clearTimeout(this.breakerTimer)
+    this.breakerTimer = null
+  }
 
   /**
    * Resumes a task paused by its global circuit breaker (`max_rounds` or `max_duration`),
@@ -86,12 +92,7 @@ export class CircuitBreakers {
               .filter(Boolean)
               .join('\n\n')
             if (round.hostId) {
-              const rt = this.parts.remote.remoteRuntime.get(round.id)
-              this.parts.remote.remoteRuntime.set(round.id, {
-                sawActive: false,
-                baseLastTurnAt: rt?.baseLastTurnAt ?? null,
-                inspecting: false,
-              })
+              this.parts.remote.awaitNewTurn(round.id)
               void this.parts.hosts.sendRemoteMessage(round.hostId, round.sessionId, message)
             } else if (this.deps.sessions.has(round.sessionId)) {
               void this.core.message(round.sessionId, message)

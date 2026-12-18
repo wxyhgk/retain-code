@@ -2,7 +2,6 @@
 
 import { HostError } from '../../errors'
 import { resumePrompt, structuredResumePrompt } from '../prompts'
-import { remoteSessionKey } from '../remote'
 import type { TaskEngineDeps } from './deps'
 import { isInteractiveStep } from './helpers'
 import type { TaskCore } from './core'
@@ -23,7 +22,7 @@ export class TaskRestore {
       for (const round of task.rounds) {
         if (round.sessionId) {
           if (round.hostId) {
-            this.parts.remote.byRemoteSession.set(remoteSessionKey(round.hostId, round.sessionId), {
+            this.parts.remote.track(round.hostId, round.sessionId, {
               taskId: task.id,
               roundId: round.id,
             })
@@ -34,7 +33,7 @@ export class TaskRestore {
       }
       if (task.status === 'running' && this.parts.hosts.taskUsesRemote(task)) hasRemoteWork = true
     }
-    this.parts.remote.remoteDeferred = options?.deferRemote === true
+    this.parts.remote.defer(options?.deferRemote === true)
     const toReconcile: { taskId: string; roundId: string }[] = []
     await this.core.locked(async () => {
       for (const task of this.core.tasks.values()) {
@@ -71,11 +70,7 @@ export class TaskRestore {
                 changed = true
               } else {
                 // Remote step may still be running on target host; reconcile asynchronously after boot.
-                this.parts.remote.remoteRuntime.set(round.id, {
-                  sawActive: true,
-                  baseLastTurnAt: null,
-                  inspecting: false,
-                })
+                this.parts.remote.reconcileAfterBoot(round.id)
                 toReconcile.push({ taskId: task.id, roundId: round.id })
               }
             } else {
@@ -115,11 +110,7 @@ export class TaskRestore {
       this.parts.flow.pump()
       this.parts.breakers.armBreakerTimer()
     })
-    this.parts.remote.pendingBootRemoteRefresh = hasRemoteWork
-    this.parts.remote.pendingBootReconcile = toReconcile
-    if (!this.parts.remote.remoteDeferred) {
-      this.parts.remote.startRemote()
-    }
+    this.parts.remote.loaded(hasRemoteWork, toReconcile)
   }
 
   private async resumeLocalRound(

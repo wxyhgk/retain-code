@@ -63,34 +63,21 @@ export class TaskEngine implements TaskSessionHooks {
   private readonly core: TaskCore
   private readonly parts: TaskParts
 
-  constructor(private readonly deps: TaskEngineDeps) {
+  constructor(deps: TaskEngineDeps) {
     const { core, parts } = createTaskParts(deps)
     this.core = core
     this.parts = parts
   }
 
   close(): void {
-    this.core.closed = true
-    if (this.parts.limits.timer) clearTimeout(this.parts.limits.timer)
-    this.parts.limits.timer = null
-    if (this.parts.breakers.breakerTimer) clearTimeout(this.parts.breakers.breakerTimer)
-    this.parts.breakers.breakerTimer = null
-    for (const handle of this.parts.turns.deferredChecks) clearImmediate(handle)
-    this.parts.turns.deferredChecks.clear()
-    this.parts.remote.remoteRuntime.clear()
-    this.parts.remote.interruptedRemoteOnBoot.clear()
-    this.parts.remote.pendingBootRemoteRefresh = false
-    this.parts.remote.pendingBootReconcile = []
-    for (const cancel of [...this.parts.hosts.pendingRemoteCalls]) cancel()
-    this.parts.hosts.pendingRemoteCalls.clear()
-    for (const cancel of [...this.parts.reports.activeReports]) cancel()
-    this.parts.reports.activeReports.clear()
-    this.core.pendingSaves.clear()
-    this.parts.titles.stepTitleInFlight.clear()
-    if (this.parts.hosts.remoteEventsNeeded) {
-      this.parts.hosts.remoteEventsNeeded = false
-      this.deps.remote?.onEventsNeeded?.(false)
-    }
+    this.core.close()
+    this.parts.limits.close()
+    this.parts.breakers.close()
+    this.parts.turns.close()
+    this.parts.remote.close()
+    this.parts.hosts.close()
+    this.parts.reports.close()
+    this.parts.titles.close()
   }
 
   load(options?: { deferRemote?: boolean }): Promise<void> {

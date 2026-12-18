@@ -23,17 +23,32 @@ const REMOTE_CALL_TIMEOUT_MS = 15_000
 const REMOTE_LAUNCH_TIMEOUT_MS = 30_000
 
 export class RemoteHosts {
-  remoteTargets: HostBridgeTarget[] = []
+  private remoteTargets: HostBridgeTarget[] = []
   private remoteTargetsFetchedAt = 0
   private remoteTargetsInFlight: Promise<boolean> | null = null
-  remoteEventsNeeded = false
+  private remoteEventsNeeded = false
   /** Cancel callbacks for in-flight bounded remote bridge calls, drained on close(). */
-  readonly pendingRemoteCalls = new Set<() => void>()
+  private readonly pendingRemoteCalls = new Set<() => void>()
 
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'library' | 'log' | 'remote'>,
     private readonly core: TaskCore,
   ) {}
+
+  /** The target the host offered when its targets were last read. */
+  target(hostId: string): HostBridgeTarget | undefined {
+    return this.remoteTargets.find((t) => t.hostId === hostId)
+  }
+
+  /** Ends the calls to other hosts still running, and no longer asks for their events. */
+  close(): void {
+    for (const cancel of [...this.pendingRemoteCalls]) cancel()
+    this.pendingRemoteCalls.clear()
+    if (this.remoteEventsNeeded) {
+      this.remoteEventsNeeded = false
+      this.deps.remote?.onEventsNeeded?.(false)
+    }
+  }
 
   /** 判断某步骤当前是否指向远端主机（而非本机）。 */
   isRemoteStep(task: TaskRecord, step: WorkflowStep): boolean {

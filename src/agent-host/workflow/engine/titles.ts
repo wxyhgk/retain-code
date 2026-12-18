@@ -9,12 +9,17 @@ import type { TaskCore } from './core'
 
 export class TaskTitles {
   /** Round ids currently generating an async dynamic step title. */
-  readonly stepTitleInFlight = new Set<string>()
+  private readonly stepTitleInFlight = new Set<string>()
 
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'sessions' | 'titleStep' | 'titleTask'>,
     private readonly core: TaskCore,
   ) {}
+
+  /** Forgets the step titles being written. */
+  close(): void {
+    this.stepTitleInFlight.clear()
+  }
 
   /** Propagates a task's updated title to all of its local step sessions. */
   propagateTaskTitle(task: TaskRecord): void {

@@ -19,20 +19,50 @@ export class StepTurns {
    * Rounds whose non-user turn ended while an unanswered question/request was open, so the usual
    * reminder or stuck handling was paused until the user replies or dismisses the question.
    */
-  readonly pausedByQuestion = new Set<string>()
+  private readonly pausedByQuestion = new Set<string>()
   /**
    * Rounds that were stuck waiting for a report or picks and were reopened by a user turn in
    * their step session. If that user turn ends without advancing the round, it returns to its
    * prior stuck state instead of lingering in an idle working/picking state.
    */
-  readonly resumedFromStuck = new Map<string, { reason: StuckReason; detail: string | null }>()
-  readonly deferredChecks = new Set<NodeJS.Immediate>()
+  private readonly resumedFromStuck = new Map<
+    string,
+    { reason: StuckReason; detail: string | null }
+  >()
+  private readonly deferredChecks = new Set<NodeJS.Immediate>()
 
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'documents' | 'events' | 'pickOf'>,
     private readonly core: TaskCore,
     private readonly parts: Pick<TaskParts, 'flow' | 'launch' | 'reports' | 'titles'>,
   ) {}
+
+  /** Forgets that the round's question paused it and that a user turn reopened it from stuck. */
+  forget(roundId: string): void {
+    this.pausedByQuestion.delete(roundId)
+    this.resumedFromStuck.delete(roundId)
+  }
+
+  /** Forgets that the round's question paused it: the question was answered or cleared. */
+  unpause(roundId: string): void {
+    this.pausedByQuestion.delete(roundId)
+  }
+
+  /** Forgets that a user turn reopened the round from stuck; whether one had. */
+  dropResume(roundId: string): boolean {
+    return this.resumedFromStuck.delete(roundId)
+  }
+
+  /** The round returns to `prior` if the user turn that reopened it ends without moving it on. */
+  markResumed(roundId: string, prior: { reason: StuckReason; detail: string | null }): void {
+    this.resumedFromStuck.set(roundId, prior)
+  }
+
+  /** Stops the question checks put off to the next tick. */
+  close(): void {
+    for (const handle of this.deferredChecks) clearImmediate(handle)
+    this.deferredChecks.clear()
+  }
 
   sessionCreated(sessionId: string, ref: SessionTaskRef): void {
     this.core.bySession.set(sessionId, { taskId: ref.taskId, roundId: ref.roundId })
@@ -528,8 +558,7 @@ export class StepTurns {
       const { task, round } = found
       this.pausedByQuestion.delete(round.id)
       this.resumedFromStuck.delete(round.id)
-      this.parts.launch.pendingDispatch.delete(round.id)
-      this.parts.launch.deliveredDispatch.delete(round.id)
+      this.parts.launch.forget(round.id)
       round.asking = false
       if (task.status === 'running' && LIVE.has(round.state) && round.state !== 'reviewing') {
         this.parts.flow.stick(round, 'session_gone', null)

@@ -103,7 +103,7 @@ function formatAskingRejection(items: readonly PendingSessionRequest[]): string 
 
 export class StepReports {
   /** 在途 report_step 调用的取消句柄集合，引擎关闭时统一中止。 */
-  readonly activeReports = new Set<() => void>()
+  private readonly activeReports = new Set<() => void>()
 
   constructor(
     private readonly deps: Pick<
@@ -113,6 +113,12 @@ export class StepReports {
     private readonly core: TaskCore,
     private readonly parts: Pick<TaskParts, 'flow' | 'lanes' | 'picks' | 'titles' | 'turns'>,
   ) {}
+
+  /** Aborts the reports still running. */
+  close(): void {
+    for (const cancel of [...this.activeReports]) cancel()
+    this.activeReports.clear()
+  }
 
   /** 检查当前轮次是否仍开放上报；若已关闭或等待挑人则直接给出拒绝响应（供无锁预检与锁内复核复用）。 */
   private closedReportResult(task: TaskRecord, round: RoundRecord): ReportResult | null {
@@ -434,7 +440,7 @@ export class StepReports {
       const pending = this.pendingForAsking(round.sessionId, mode.remote)
       if (!pending.blocked) {
         round.asking = false
-        this.parts.turns.pausedByQuestion.delete(round.id)
+        this.parts.turns.unpause(round.id)
         this.core.save(task)
       } else {
         line('answered', false, formatAskingRejection(pending.items))
@@ -619,7 +625,7 @@ export class StepReports {
         : null
     deadline?.throwIfAborted('commit')
 
-    const wasUserResumed = this.parts.turns.resumedFromStuck.delete(round.id)
+    const wasUserResumed = this.parts.turns.dropResume(round.id)
     round.stuck = null
     round.limited = null
     round.reminded = false
@@ -651,7 +657,7 @@ export class StepReports {
       round.picks = { needed, made: [], refusals: 0 }
       round.reminded = false
       if (wasUserResumed) {
-        this.parts.turns.resumedFromStuck.set(round.id, { reason: 'no_pick', detail: null })
+        this.parts.turns.markResumed(round.id, { reason: 'no_pick', detail: null })
       }
       for (const stepId of needed) {
         const waiting = task.waiting.find((w) => w.stepId === stepId)

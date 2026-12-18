@@ -353,7 +353,7 @@ export class UserSteps {
       task.notes = [...task.notes, { at: this.core.now(), text: clean }].slice(-MAX_TASK_NOTES)
       for (const round of task.rounds) {
         if (
-          (WORKING.has(round.state) || this.parts.launch.pendingDispatch.has(round.id)) &&
+          (WORKING.has(round.state) || this.parts.launch.dispatchPending(round.id)) &&
           round.sessionId
         ) {
           if (round.hostId) {
@@ -382,8 +382,7 @@ export class UserSteps {
       }
       round.asking = false
       delete round.awaitingUser
-      this.parts.turns.pausedByQuestion.delete(round.id)
-      this.parts.turns.resumedFromStuck.delete(round.id)
+      this.parts.turns.forget(round.id)
       if (WORKING.has(round.state) && round.sessionId) {
         const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
         const msg = round.structuredReport
@@ -413,7 +412,7 @@ export class UserSteps {
         round.limited = null
         round.reminded = false
         delete round.awaitingUser
-        this.parts.turns.pausedByQuestion.delete(round.id)
+        this.parts.turns.unpause(round.id)
         if (round.sessionId) {
           const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
           const msg = [
