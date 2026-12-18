@@ -624,6 +624,9 @@ export class AgentStatuses {
       ...(limitsReason ? { limitsReason } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
       ...(slot.def.id === 'antigravity' && isolation ? { isolation } : {}),
+      ...(slot.added && (slot.def.id === 'claude-code' || slot.def.id === 'codex')
+        ? { sharedHome: slot.added.sharedConfig === true }
+        : {}),
       ...(slot.def.sharesSignIn &&
       !(this.core.ownHome(slot) ?? (slot.def.id === 'zcode' ? this.core.chosenFolder(slot) : null))
         ? { sharesSignIn: true }

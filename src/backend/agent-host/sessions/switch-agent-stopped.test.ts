@@ -248,6 +248,8 @@ async function createStoppedSwitchHarness(options?: {
         isDisabled: () => false,
         assertEnabled: () => {},
         runningConfig: () => null,
+        sharesHistory: () => false,
+        chosenFolder: () => null,
         sessionsChanged: () => {},
         restoreConfig: (_agentId: string, config: unknown[]) => config,
         status: () => ({

@@ -481,6 +481,16 @@ export class AgentManager {
     return this.parts.roster.runningConfig(agentId)
   }
 
+  sharesHistory(a: AgentId, b: AgentId): boolean {
+    return this.parts.roster.sharesHistory(a, b)
+  }
+
+  /** The folder an agent's own configuration is in, when Kettu sets one for it. */
+  chosenFolder(agentId: AgentId): string | null {
+    const slot = this.core.slots.get(agentId)
+    return slot ? this.core.chosenFolder(slot) : null
+  }
+
   environmentConfig(agentId: AgentId): string | null {
     return this.parts.roster.environmentConfig(agentId)
   }

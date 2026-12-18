@@ -8,6 +8,11 @@ import { chmod, cp, mkdir, open, readFile, realpath, rename, rm, stat } from 'no
 import os from 'node:os'
 import { join, relative, isAbsolute } from 'node:path'
 import { detachSharedAgyConfig, ensureSharedAgyConfig } from '@shared/antigravity-config-link'
+import {
+  canShareHome,
+  detachSharedHome,
+  ensureSharedHome,
+} from '../../common/node/shared-agent-home'
 import type { AddedAgent } from '@shared/settings'
 import {
   addedAgentId,
@@ -113,7 +118,7 @@ export class AgentFolders {
       if (raw !== undefined && typeof raw !== 'boolean') {
         throw new SettingsError('"sharedConfig" must be a boolean')
       }
-      if (harness === 'antigravity' && raw === true) sharedConfig = true
+      if ((harness === 'antigravity' || canShareHome(harness)) && raw === true) sharedConfig = true
     }
     const shown = agentName(name)
     const current = this.settings.get()
@@ -141,6 +146,9 @@ export class AgentFolders {
       if (sharedConfig) {
         await ensureSharedAgyConfig(configDir, { homeDir: this.homeDir })
       }
+    }
+    if (sharedConfig && canShareHome(harness)) {
+      await ensureSharedHome(harness, configDir, { homeDir: this.homeDir })
     }
     if (harness === 'zcode') {
       // 为 Kettu 新增的 ZCode 多账号隔离目录预初始化受管 0600 私有密钥文件，避免与桌面端 OS Keychain 冲突。
@@ -176,7 +184,10 @@ export class AgentFolders {
     return id
   }
 
-  /** Switches an added Antigravity agent between isolated and shared `~/.gemini/config`. */
+  /**
+   * Switches an added agent between its own configuration and the one its harness's default
+   * agent has: Antigravity's `~/.gemini/config`, or what `~/.claude` and `~/.codex` share.
+   */
   async setSharedConfig(agentId: unknown, sharedConfig: unknown): Promise<void> {
     if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
     if (typeof sharedConfig !== 'boolean') {
@@ -184,7 +195,14 @@ export class AgentFolders {
     }
     const agent = this.settings.get().addedAgents.find((candidate) => candidate.id === agentId)
     if (!agent) throw new SettingsError(`No added agent "${agentId}"`)
-    if (harnessOf(agent.id) !== 'antigravity') {
+    const harness = harnessOf(agent.id)
+    if (canShareHome(harness)) {
+      if (sharedConfig) await ensureSharedHome(harness, agent.configDir, { homeDir: this.homeDir })
+      else await detachSharedHome(harness, agent.configDir, { homeDir: this.homeDir })
+      this.settings.setAgentSharedConfig(agentId, sharedConfig)
+      return
+    }
+    if (harness !== 'antigravity') {
       throw new SettingsError(`Agent "${agentId}" does not support shared config`)
     }
     if (sharedConfig) {
@@ -214,6 +232,11 @@ export class AgentFolders {
       if (harnessOf(agent.id) === 'antigravity') {
         // Always unlink a shared `~/.gemini/config` symlink/junction before trashing the folder.
         await detachSharedAgyConfig(agent.configDir).catch(() => {})
+      }
+      const harness = harnessOf(agent.id)
+      if (canShareHome(harness)) {
+        // The links go first, so the trash never holds the sessions every account shares.
+        await detachSharedHome(harness, agent.configDir, { homeDir: this.homeDir }).catch(() => {})
       }
       await this.trash(agent.configDir)
     }

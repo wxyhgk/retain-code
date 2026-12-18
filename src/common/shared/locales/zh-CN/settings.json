@@ -1927,6 +1927,13 @@
         "footerDefault": "更新本机默认 Antigravity 登录"
       }
     },
+    "sharedHome": {
+      "label": "与主账号共享",
+      "shared": "共享",
+      "own": "独立",
+      "sharedHint": "使用 {{folder}} 里的 skills、插件和会话历史，会话可以换到这个账号接着聊。登录仍是这个账号自己的。",
+      "ownHint": "skills、插件和会话都单独存在它自己的文件夹里。会话换到它时，会带着对话记录重新开始。"
+    },
     "empty": {
       "title": "还没有智能体",
       "description": "添加第一个智能体开始使用。如果它的 Harness 还没安装，Kettu 会先帮你安装。",

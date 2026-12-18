@@ -7,6 +7,7 @@ import type { AgentDetails, AgentStatus, McpStatus } from '@shared/agent-host'
 import { type AddedAgent, type HostSettings, piPermissionModesEnabled } from '@shared/settings'
 import { type AgentId, type ConfigOption, type HarnessId, harnessOf } from '@shared/thread'
 import { type Env, getEnv } from '../../../common/node/find-command'
+import { canShareHome, sharedHomeSource } from '../../../common/node/shared-agent-home'
 import { readInstallFiles } from '../install/adapter-install'
 import { configLocations, mcpLocation, readAgentDetails } from '../agent-config/agent-details'
 import type { ExitInfo } from '../system/agent-process'
@@ -366,6 +367,27 @@ export class AgentRoster {
   runningConfig(agentId: AgentId): RunningConfig | null {
     const slot = this.core.slots.get(agentId)
     return slot && this.running(slot) ? slot.launchConfig : null
+  }
+
+  /**
+   * Whether two agents of one harness keep their sessions in one place, so a session either made
+   * resumes under the other: the default agent at the harness's own folder, and added agents that
+   * share it.
+   */
+  sharesHistory(a: AgentId, b: AgentId): boolean {
+    if (a === b) return false
+    const harness = harnessOf(a)
+    if (harness !== harnessOf(b) || !canShareHome(harness)) return false
+    const shares = (agentId: AgentId): boolean => {
+      const slot = this.core.slots.get(agentId)
+      if (!slot) return false
+      if (slot.added) return slot.added.sharedConfig === true
+      if (this.core.chosenFolder(slot) !== null) return false
+      const folder = this.environmentConfig(agentId)
+      const own = sharedHomeSource(harness, os.homedir(), this.deps.platform)
+      return folder === null || path.resolve(folder) === path.resolve(own)
+    }
+    return shares(a) && shares(b)
   }
 
   /** The configuration folder the environment gives the harness, without an agent's own. */

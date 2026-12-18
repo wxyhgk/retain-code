@@ -482,6 +482,8 @@ function buildManager(
       return makeRuntime(agentId)
     },
     runningConfig: () => ({ folder: '/home/ada/.claude', chosen: null }),
+    sharesHistory: () => false,
+    chosenFolder: () => null,
     environmentConfig: () => '/home/ada/.claude',
     signedIn: () => {},
     authRequired: () => {},

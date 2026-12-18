@@ -11,6 +11,7 @@ import { piPermissionModesEnabled } from '@shared/settings'
 import { type AgentId, harnessOf } from '@shared/thread'
 import { deleteEnv, type Env, getEnv, isExecutableFile } from '../../../common/node/find-command'
 import { formatCommand } from '../../../common/node/quote'
+import { canShareHome, ensureSharedHome } from '../../../common/node/shared-agent-home'
 import { compareVersions } from '../../../common/node/versions'
 import { isAgyPoisonedModelError } from '../acp/agy-model'
 import {
@@ -352,6 +353,17 @@ export class AgentLaunch {
       if (slot.added.sharedConfig) {
         await ensureSharedAgyConfig(slot.added.configDir, { platform: this.deps.platform })
       }
+    }
+    if (slot.added?.sharedConfig && canShareHome(slot.def.id)) {
+      // Folders the default account gained since the last start are linked before this one.
+      await ensureSharedHome(slot.def.id, slot.added.configDir, {
+        platform: this.deps.platform,
+      }).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not share ${slot.def.id}'s folder with ${agentId}: ${(error as Error).message}`,
+        )
+      })
     }
     const baseEnv = this.startEnv(slot)
     const env =

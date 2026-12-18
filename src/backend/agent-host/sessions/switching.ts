@@ -550,11 +550,20 @@ export class SessionSwitching {
       const earlier: EarlierAgent[] = (record.earlier ?? []).map((item) =>
         isRoleHandoff ? { ...item, acpSessionId: '' } : item,
       )
+      // Another account of the same harness that keeps its sessions where this one does resumes
+      // the agent's own session: nothing is carried, and the account it leaves has nothing of its
+      // own to take back.
+      const continues =
+        !isProviderHandoff &&
+        !isRoleHandoff &&
+        from !== agentId &&
+        record.acpSessionId !== '' &&
+        this.deps.agents.sharesHistory(from, agentId)
       // An agent taken back whose turn never went is listed still, with what it saw.
       const listed = earlier.some(
         (item) => item.agentId === from && item.acpSessionId === record.acpSessionId,
       )
-      if (record.acpSessionId !== '' && !listed) {
+      if (record.acpSessionId !== '' && !listed && !continues) {
         earlier.push({
           agentId: from,
           // Role changes invalidate every prior native session's system prompt, so none may resume.
@@ -565,11 +574,16 @@ export class SessionSwitching {
       }
       // Cross-protocol, provider, and role handoffs always start a fresh native session.
       const back =
-        isProviderHandoff || isRoleHandoff
+        isProviderHandoff || isRoleHandoff || continues
           ? undefined
           : earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
       let fromTurn = 1
-      if (back) {
+      if (continues) {
+        fromTurn = turnsBefore(live.thread, entryId) + 1
+        const folder = this.deps.agents.chosenFolder(agentId)
+        if (folder) record.configDir = folder
+        else delete record.configDir
+      } else if (back) {
         fromTurn = turnsBefore(live.thread, back.endedAt) + 1
         record.acpSessionId = back.acpSessionId
         if (back.configDir) record.configDir = back.configDir

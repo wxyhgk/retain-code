@@ -1934,6 +1934,13 @@
         "footerDefault": "Updates your default Antigravity sign-in"
       }
     },
+    "sharedHome": {
+      "label": "Shared with your main account",
+      "shared": "Share",
+      "own": "Keep apart",
+      "sharedHint": "Uses the skills, plugins and session history in {{folder}}, so a session can move to this account and carry on. The sign-in stays this account's own.",
+      "ownHint": "Keeps its own skills, plugins and sessions in its folder. A session moved to it starts over with a copy of the conversation."
+    },
     "empty": {
       "title": "No agents yet",
       "description": "Add your first agent to get started. If its harness is not installed, Kettu helps you install it first.",

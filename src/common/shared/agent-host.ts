@@ -917,6 +917,11 @@ export interface AgentStatus {
   /** Antigravity account isolation state and fallback CLI commands; absent for other harnesses. */
   isolation?: AgyIsolationInfo
   /**
+   * An added Claude Code or Codex account: whether it shares the skills, plugins and session
+   * history of its harness's own folder. Absent for the others and on older hosts.
+   */
+  sharedHome?: boolean
+  /**
    * Accounts its vendor moved to another harness: that harness, who this one is still for, and
    * whether the agent refused its signed-in account as one of them (Gemini CLI to Antigravity).
    */

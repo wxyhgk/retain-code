@@ -456,6 +456,12 @@ export class AgentDetection {
       ) {
         void this.parts.antigravity.readSignInMethod(slot)
         this.parts.status.emit(slot)
+      } else if (
+        (slot.def.id === 'claude-code' || slot.def.id === 'codex') &&
+        prev?.configDir === added.configDir &&
+        prev.sharedConfig !== added.sharedConfig
+      ) {
+        this.parts.status.emit(slot)
       } else if (slot.def.id === 'claude-code' && (!prev || prev.configDir !== added.configDir)) {
         await this.parts.accounts.syncClaudeConfiguredAccount(slot)
       } else if (slot.def.id === 'codex' && (!prev || prev.configDir !== added.configDir)) {

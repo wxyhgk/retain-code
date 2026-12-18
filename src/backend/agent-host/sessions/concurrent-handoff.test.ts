@@ -130,6 +130,8 @@ async function createConcurrentHandoffHarness(options?: {
       isDisabled: () => false,
       assertEnabled: () => {},
       runningConfig: () => null,
+      sharesHistory: () => false,
+      chosenFolder: () => null,
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown[]) => config,
       status: () => ({ capabilities: { steering: false }, signIn: 'signed-in' }),

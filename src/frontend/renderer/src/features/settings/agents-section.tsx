@@ -444,6 +444,7 @@ function AddAgentDialog({
   const [site, setSite] = useState<CodebuddySite>('international')
   const [key, setKey] = useState<KeyValue>({ key: '' })
   const [agyConfigMode, setAgyConfigMode] = useState<AgyConfigMode>('isolated')
+  const [homeMode, setHomeMode] = useState<AgyConfigMode>('shared')
   const [proxyMode, setProxyMode] = useState<AgentProxyMode>('follow')
   const [proxyUrl, setProxyUrl] = useState('')
   const [proxyNoProxy, setProxyNoProxy] = useState('')
@@ -463,6 +464,8 @@ function AddAgentDialog({
   const selectedFolder = folder === 'default' && !canUseDefault ? 'new' : folder
   const useDefault = selectedFolder === 'default'
   const isAddedAgy = !useDefault && chosen?.harnessId === 'antigravity'
+  const sharesHome =
+    !useDefault && (chosen?.harnessId === 'claude-code' || chosen?.harnessId === 'codex')
   const agyTooOld = isAddedAgy && !!chosen?.isolation && !chosen.isolation.supported
   const existingHasUsableToken =
     isAddedAgy && selectedFolder === 'existing' && picked !== null && folderProbe?.usable === true
@@ -586,7 +589,11 @@ function AddAgentDialog({
             chosen.harnessId,
             trimmed,
             selectedFolder === 'new' ? null : picked,
-            isAddedAgy ? { sharedConfig: agyConfigMode === 'shared' } : undefined,
+            isAddedAgy
+              ? { sharedConfig: agyConfigMode === 'shared' }
+              : sharesHome
+                ? { sharedConfig: homeMode === 'shared' }
+                : undefined,
           )
       if (useDefault) {
         await useSettingsStore.getState().update({
@@ -1023,6 +1030,20 @@ function AddAgentDialog({
                     </>
                   )}
                 </RadioGroup>
+              </SettingsField>
+            )}
+
+            {sharesHome && chosen && (
+              <SettingsField
+                label={t('agents.sharedHome.label')}
+                hint={t(
+                  homeMode === 'shared'
+                    ? 'agents.sharedHome.sharedHint'
+                    : 'agents.sharedHome.ownHint',
+                  { folder: sharedHomeFolder(chosen.harnessId) },
+                )}
+              >
+                <SharedHomeChoice value={homeMode} onChange={setHomeMode} />
               </SettingsField>
             )}
 
@@ -2232,6 +2253,9 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
         {!status.isDefault && status.harnessId === 'antigravity' && status.isolation && (
           <AntigravityIsolationRows key={`agy-isolation-${status.id}`} status={status} />
         )}
+        {status.sharedHome !== undefined && (
+          <SharedHomeRow key={`shared-home-${status.id}`} status={status} />
+        )}
         {/* 解除旧版 hostId === null 限制，远程主机也可直接管理自身的 MCP 服务器与终端同步 */}
         <RowFrame
           id="mcp-servers"
@@ -2264,6 +2288,79 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
         )}
       </RowGroup>
     </section>
+  )
+}
+
+/** The folder an added Claude Code or Codex account shares, as the user knows it. */
+const sharedHomeFolder = (harness: HarnessId): string =>
+  harness === 'codex' ? '~/.codex' : '~/.claude'
+
+/** Whether an added Claude Code or Codex account shares its harness's folder or keeps its own. */
+function SharedHomeChoice({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: AgyConfigMode
+  onChange: (next: AgyConfigMode) => void
+  disabled?: boolean
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <Segmented<AgyConfigMode>
+      size="md"
+      label={t('agents.sharedHome.label')}
+      value={value}
+      disabled={disabled}
+      options={[
+        {
+          value: 'shared',
+          label: t('agents.sharedHome.shared'),
+          icon: <Icon icon={Link01Icon} size={13} />,
+        },
+        {
+          value: 'isolated',
+          label: t('agents.sharedHome.own'),
+          icon: <Icon icon={Shield01Icon} size={13} />,
+        },
+      ]}
+      onChange={onChange}
+    />
+  )
+}
+
+function SharedHomeRow({ status }: { status: AgentStatus }) {
+  const { api } = useHostScope()
+  const { t } = useTranslation('settings')
+  const [act, busy, error] = useAction()
+  const mode: AgyConfigMode = status.sharedHome ? 'shared' : 'isolated'
+  return (
+    <RowShell>
+      <RowLine
+        text={
+          <RowText
+            name={t('agents.sharedHome.label')}
+            description={t(
+              mode === 'shared' ? 'agents.sharedHome.sharedHint' : 'agents.sharedHome.ownHint',
+              { folder: sharedHomeFolder(status.harnessId) },
+            )}
+          />
+        }
+      >
+        <SharedHomeChoice
+          value={mode}
+          disabled={busy}
+          onChange={(next) =>
+            act(() => api.settings.setAgentSharedConfig(status.id, next === 'shared'))
+          }
+        />
+      </RowLine>
+      {error && (
+        <p role="status" className="k-row-note k-error" data-wrap="">
+          {error}
+        </p>
+      )}
+    </RowShell>
   )
 }
 

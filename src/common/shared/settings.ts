@@ -718,9 +718,10 @@ export interface AddedAgent {
   created: boolean // Kettu made the folder, so removing the agent offers to move it to the trash
   color?: AgentColor // the dot on its mark; absent in files from before it, see `agentColor`
   /**
-   * Google Antigravity only: link `<configDir>/.gemini/config` to `~/.gemini/config` so global
-   * rules, skills and MCP config stay shared while sign-in and sessions remain isolated.
-   * Defaults to false (full environment isolation).
+   * Shares the default agent's configuration while the sign-in stays the agent's own. Google
+   * Antigravity links `<configDir>/.gemini/config` to `~/.gemini/config` (sessions stay apart);
+   * Claude Code and Codex link the skills, plugins and session history of `~/.claude` and
+   * `~/.codex`, so a session moves between accounts and resumes. Defaults to false.
    */
   sharedConfig?: boolean
 }

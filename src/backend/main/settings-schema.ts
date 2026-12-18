@@ -2798,7 +2798,7 @@ export function withAddedAgent(current: SettingsFile, agent: AddedAgent): Settin
     throw new SettingsError(`The agent "${agent.id}" exists already`)
   }
   const next = structuredClone(current)
-  const sharedConfig = harnessOf(agent.id) === 'antigravity' && agent.sharedConfig === true
+  const sharedConfig = sharesConfig(harnessOf(agent.id)) && agent.sharedConfig === true
   next.addedAgents.push({
     id: agent.id,
     name: agentName(agent.name),
@@ -2811,6 +2811,10 @@ export function withAddedAgent(current: SettingsFile, agent: AddedAgent): Settin
 }
 
 /** Toggles whether an added Antigravity agent links `~/.gemini/config`. */
+/** The harnesses whose added agents may share their default agent's configuration. */
+const sharesConfig = (harness: HarnessId): boolean =>
+  harness === 'antigravity' || harness === 'claude-code' || harness === 'codex'
+
 export function withAgentSharedConfig(
   current: SettingsFile,
   agentId: unknown,
@@ -2818,7 +2822,7 @@ export function withAgentSharedConfig(
 ): SettingsFile {
   const index = current.addedAgents.findIndex((agent) => agent.id === agentId)
   if (index < 0) throw new SettingsError(`No added agent "${String(agentId)}"`)
-  if (harnessOf(current.addedAgents[index]!.id) !== 'antigravity') {
+  if (!sharesConfig(harnessOf(current.addedAgents[index]!.id))) {
     throw new SettingsError(`Agent "${String(agentId)}" does not support shared config`)
   }
   if (typeof sharedConfig !== 'boolean') {
@@ -3246,7 +3250,7 @@ function readAddedAgents(list: unknown[], problems: string[]): AddedAgent[] {
     if (entry.sharedConfig !== undefined) {
       if (typeof entry.sharedConfig !== 'boolean') {
         problems.push(`"${path}.sharedConfig" must be a boolean`)
-      } else if (harnessOf(id) === 'antigravity') {
+      } else if (sharesConfig(harnessOf(id))) {
         sharedConfig = entry.sharedConfig
       }
     }

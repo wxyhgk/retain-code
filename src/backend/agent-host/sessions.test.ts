@@ -186,6 +186,8 @@ function manager(
       isDisabled: () => false,
       assertEnabled: () => {},
       runningConfig: () => null,
+      sharesHistory: () => false,
+      chosenFolder: () => null,
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown[]) => config,
       status: () => ({ capabilities: null }),
@@ -27714,6 +27716,8 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     }
     const disabledAgents = new Set<AgentId>()
     let registeredAgents: AgentId[] = ['antigravity', 'antigravity~2']
+    let sharesHistory: (a: AgentId, b: AgentId) => boolean = () => false
+    const resumeCalls: { agentId: AgentId; acpId: string }[] = []
 
     let msgSeq = 0
     const emitReply = (target: SessionTarget | undefined, markdown: string) => {
@@ -27812,6 +27816,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
         },
         resumeSession: async (acpId: string) => {
           acpOwner.set(acpId, agentId)
+          resumeCalls.push({ agentId, acpId })
           return { config: structuredClone(agentOptionsMap[agentId] ?? [agyModels]) }
         },
         setConfigOption: async (_acpId: string, optionId: string, value: string | boolean) => {
@@ -27893,6 +27898,8 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
             refreshLimits: async () => {},
             runningConfig: () => ({ folder: null, chosen: null }),
             environmentConfig: () => null,
+            sharesHistory: (a: AgentId, b: AgentId) => sharesHistory(a, b),
+            chosenFolder: (id: AgentId) => (id.includes('~') ? `/accounts/${id}` : null),
             signedIn: () => {},
             sessionsChanged: () => {},
             restoreConfig: (_agentId: string, config: unknown) => config,
@@ -27913,6 +27920,10 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       setRegisteredAgents: (next: AgentId[]) => {
         registeredAgents = next
       },
+      setSharesHistory: (next: typeof sharesHistory) => {
+        sharesHistory = next
+      },
+      resumeCalls,
       setPromptHandler: (next: typeof promptHandler) => {
         promptHandler = next
       },
@@ -27922,6 +27933,88 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       },
     }
   }
+
+  it('resumes the same native session under an account that shares its history', async () => {
+    const repo = path.join(dir, 'repo-shared-history-switch')
+    await mkdir(repo, { recursive: true })
+    const h = createMultiAccountHarness(1_800_000_000_000)
+    h.setSharesHistory((a, b) => a !== b)
+    h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      h.emitReply(target, `Reply from ${agentId}`)
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const { sessions } = h.makeManager()
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'First turn prompt' }],
+      })
+      const sid = created.id
+      await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn'))
+      const firstCall = h.promptCalls.find((call) => call.agentId === 'antigravity')!
+
+      await sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'antigravity~2',
+        content: [{ type: 'text', text: 'Second turn on the other account' }],
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(sid).agentId).toBe('antigravity~2')
+        expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
+      })
+
+      const second = h.promptCalls.find((call) => call.agentId === 'antigravity~2')!
+      expect(second.acpId).toBe(firstCall.acpId)
+      expect(h.resumeCalls).toContainEqual({ agentId: 'antigravity~2', acpId: firstCall.acpId })
+      const text = (second.blocks as { type: string; text?: string }[])
+        .map((block) => block.text ?? '')
+        .join('\n')
+      expect(text).not.toContain('First turn prompt')
+      expect(text).toContain('Second turn on the other account')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('starts a new native session with the conversation for an account that keeps its own', async () => {
+    const repo = path.join(dir, 'repo-own-history-switch')
+    await mkdir(repo, { recursive: true })
+    const h = createMultiAccountHarness(1_800_000_000_000)
+    h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      h.emitReply(target, `Reply from ${agentId}`)
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const { sessions } = h.makeManager()
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'First turn prompt' }],
+      })
+      const sid = created.id
+      await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn'))
+      const firstCall = h.promptCalls.find((call) => call.agentId === 'antigravity')!
+
+      await sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'antigravity~2',
+        content: [{ type: 'text', text: 'Second turn on the other account' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn'))
+
+      const second = h.promptCalls.find((call) => call.agentId === 'antigravity~2')!
+      expect(second.acpId).not.toBe(firstCall.acpId)
+      const text = (second.blocks as { type: string; text?: string }[])
+        .map((block) => block.text ?? '')
+        .join('\n')
+      expect(text).toContain('First turn prompt')
+    } finally {
+      sessions.shutdown()
+    }
+  })
 
   it('sessions.retry 携带 switchAgent 时先交接上下文到新账号并重跑失败回合，且不把失败消息重复塞进 earlier_conversation', async () => {
     const repo = path.join(dir, 'repo-retry-switch-account')
