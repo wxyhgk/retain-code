@@ -37,7 +37,7 @@ export function targetPolicy(bot: Bot): BotTargetPolicy {
 
 export class BotTargets {
   /** Cached remote host targets from the latest query. */
-  remoteTargetsCache: BotHostTarget[] = []
+  private remoteTargetsCache: BotHostTarget[] = []
   private remoteTargetsCacheAt = 0
   private remoteEventsNeeded = false
 
@@ -415,5 +415,10 @@ export class BotTargets {
       }
       await this.parts.workState.applySessionState(request, event)
     }
+  }
+
+  /** The remote hosts as the latest query found them. */
+  knownTargets(): BotHostTarget[] {
+    return this.remoteTargetsCache
   }
 }

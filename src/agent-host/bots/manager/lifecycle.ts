@@ -56,12 +56,11 @@ export class BotLifecycle {
       this.core.storage.loadRuntime(),
     ])
     const storedHandoffs = handoffLedger.handoffs
-    this.parts.handoffState.handoffHistory = handoffLedger.history
+    this.parts.handoffState.restoreHistory(handoffLedger.history)
     if (this.core.disposed) return
     this.core.bots.clear()
     this.core.roles.clear()
-    this.parts.views.memoryCountCache.clear()
-    this.parts.views.memoryCountInFlight.clear()
+    this.parts.views.forgetMemoryCounts()
     for (const item of storedBots) {
       this.core.bots.set(item.bot.id, item.bot)
       this.core.roles.set(item.bot.id, item.roleSnapshot)
@@ -70,12 +69,8 @@ export class BotLifecycle {
     for (const req of storedRequests) {
       this.core.requests.set(req.id, req)
     }
-    this.parts.handoffState.handoffs.clear()
-    this.parts.reports.mainTurnQueues.clear()
-    this.parts.reports.mainTurnArmed.clear()
-    for (const handoff of storedHandoffs) {
-      this.parts.handoffState.handoffs.set(handoff.id, handoff)
-    }
+    this.parts.handoffState.restore(storedHandoffs)
+    this.parts.reports.forgetMainTurns()
     this.parts.runtime.restoreRuntime(runtime)
     this.core.loaded = true
     await this.parts.mainSession.reconcileMainSessions()
@@ -115,8 +110,7 @@ export class BotLifecycle {
     this.parts.waits.armWaitExpiry()
     this.parts.approvals.armApprovalTimer()
     this.parts.workspace.startTempSweep()
-    for (const botId of this.parts.reports.pendingReports.keys())
-      this.parts.reports.armReportTimer(botId)
+    this.parts.reports.armReportTimers()
     void this.runStartupRecovery().catch((error: unknown) => {
       this.deps.log('warn', `Could not settle interrupted Bot work: ${String(error)}`)
     })
@@ -205,85 +199,44 @@ export class BotLifecycle {
 
   private async doDispose(): Promise<void> {
     this.core.disposed = true
-    const flushRuntime = this.parts.runtime.runtimeTimer !== null && this.core.loaded
-    if (this.parts.runtime.runtimeTimer) {
-      clearTimeout(this.parts.runtime.runtimeTimer)
-      this.parts.runtime.runtimeTimer = null
-    }
-    for (const clock of this.parts.clocks.clocks.values())
-      if (clock.timer) clearTimeout(clock.timer)
-    this.parts.clocks.clocks.clear()
-    if (this.parts.waits.waitTimer) clearTimeout(this.parts.waits.waitTimer)
-    this.parts.waits.waitTimer = null
-    if (this.parts.approvals.approvalTimer) clearTimeout(this.parts.approvals.approvalTimer)
-    this.parts.approvals.approvalTimer = null
-    if (this.parts.workspace.tempSweepTimer) clearInterval(this.parts.workspace.tempSweepTimer)
-    this.parts.workspace.tempSweepTimer = null
-    if (this.parts.workspace.deliverySweepTimer)
-      clearInterval(this.parts.workspace.deliverySweepTimer)
-    this.parts.workspace.deliverySweepTimer = null
-    this.parts.approvals.heldAnswers.clear()
-    this.parts.workState.pendingRework.clear()
-    this.parts.workState.wakeBoundaries.clear()
-    this.parts.reconcile.reconcilingRequestIds.clear()
-    this.parts.workPermissions.answeringWorkPermissions.clear()
-    this.parts.workPermissions.settlingWorkPermissions.clear()
-    for (const timer of this.parts.reports.reportTimers.values()) clearTimeout(timer)
-    this.parts.reports.reportTimers.clear()
-    this.parts.reports.flushingReports.clear()
-    for (const cancel of this.parts.webhooks.retryCancels) cancel()
-    this.parts.webhooks.retryCancels.clear()
+    const flushRuntime = this.parts.runtime.cancelSave()
+    this.parts.clocks.dispose()
+    this.parts.waits.dispose()
+    this.parts.approvals.dispose()
+    this.parts.workspace.dispose()
+    this.parts.workState.dispose()
+    this.parts.reconcile.dispose()
+    this.parts.workPermissions.dispose()
+    this.parts.webhooks.dispose()
     if (flushRuntime) {
       void this.parts.runtime.saveRuntimeNow({ force: true })
     }
-    this.parts.reports.pendingReports.clear()
-    this.parts.channelReplies.channelReplies.clear()
-    this.parts.channelReplies.chatTurnArmed.clear()
-    this.parts.channelReplies.chatWaitNoticed.clear()
-    this.parts.grants.temporaryGrants.clear()
-    this.parts.grants.temporarySshGrants.clear()
-    this.parts.siblings.siblingBriefs.clear()
-    this.parts.siblings.siblingOpeningTurns.clear()
-    this.parts.editing.pausedCalls.clear()
-    this.parts.sessionEvents.chatUnreadArmed.clear()
-    this.parts.reports.unattendedRounds.clear()
-    this.parts.reports.unattendedLimitNoticed.clear()
-    this.parts.reports.mainTurnQueues.clear()
-    this.parts.reports.mainTurnArmed.clear()
-    this.parts.front.shownBots.clear()
-    this.parts.stops.stoppingSessions.clear()
-    this.parts.stops.activeStops.clear()
-    this.parts.workState.readingWorkReply.clear()
-    this.parts.stops.suppressedDeliveries.clear()
-    this.parts.resumes.startupAutoResuming.clear()
-    this.parts.resumes.resumingInFlight.clear()
-    this.parts.resumes.queuedResumeOptions.clear()
-    this.parts.chatTitles.chatTitleTokens.clear()
-    this.parts.resumes.startupSettling = false
-    this.parts.resumes.drainQueuedResumesAgain = false
+    // The parts whose state the runtime file keeps let it go only once it was written.
+    this.parts.reports.dispose()
+    this.parts.channelReplies.dispose()
+    this.parts.grants.dispose()
+    this.parts.siblings.dispose()
+    this.parts.editing.dispose()
+    this.parts.sessionEvents.dispose()
+    this.parts.front.dispose()
+    this.parts.stops.dispose()
+    this.parts.resumes.dispose()
+    this.parts.chatTitles.dispose()
     await Promise.all([this.drainWrites(), this.core.channels.dispose()])
   }
 
   /** Waits until every in-flight state and Bot config write has settled on disk. */
   private async drainWrites(): Promise<void> {
+    const writes = () => [
+      ...this.parts.records.writes(),
+      ...this.parts.handoffState.writes(),
+      ...this.parts.runtime.writes(),
+    ]
     while (true) {
-      const botWrites = [...this.parts.records.botWrites.values()]
-      const botWritesSet = new Set(botWrites)
-      const requestsWrite = this.parts.records.requestsWrite
-      const handoffsWrite = this.parts.handoffState.handoffsWrite
-      const runtimeWrite = this.parts.runtime.runtimeWrite
-      await Promise.all([
-        ...botWrites.map((write) => write.catch(() => {})),
-        requestsWrite.catch(() => {}),
-        handoffsWrite.catch(() => {}),
-        runtimeWrite.catch(() => {}),
-      ])
-      const unchanged =
-        this.parts.records.requestsWrite === requestsWrite &&
-        this.parts.handoffState.handoffsWrite === handoffsWrite &&
-        this.parts.runtime.runtimeWrite === runtimeWrite &&
-        [...this.parts.records.botWrites.values()].every((write) => botWritesSet.has(write))
-      if (unchanged) return
+      const pending = writes()
+      const seen = new Set(pending)
+      await Promise.all(pending.map((write) => write.catch(() => {})))
+      if (writes().every((write) => seen.has(write))) return
     }
   }
 

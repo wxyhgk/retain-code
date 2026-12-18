@@ -7,7 +7,7 @@ import type { BotParts } from './parts'
 
 export class BotClocks {
   /** Working clocks of triggered work under a time limit, by request ID. */
-  readonly clocks = new Map<
+  private readonly clocks = new Map<
     string,
     { since: number; timer: ReturnType<typeof setTimeout> | null }
   >()
@@ -97,5 +97,15 @@ export class BotClocks {
     if (this.core.disposed) return
     this.deps.log('info', `Bot work ${request.id} stopped at its time limit`)
     await this.parts.workState.finishRequest(bot, request, prevStatus)
+  }
+
+  dispose(): void {
+    for (const clock of this.clocks.values()) if (clock.timer) clearTimeout(clock.timer)
+    this.clocks.clear()
+  }
+
+  /** Forgets a request's clock, as when the request is removed. */
+  dropClock(requestId: string): void {
+    this.clocks.delete(requestId)
   }
 }

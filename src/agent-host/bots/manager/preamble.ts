@@ -192,9 +192,7 @@ export class BotPreamble {
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
       memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
       (() => {
-        const seeded = chatSessionId
-          ? this.parts.siblings.siblingBriefs.get(chatSessionId)
-          : undefined
+        const seeded = chatSessionId ? this.parts.siblings.briefOf(chatSessionId) : undefined
         if (!seeded) return ''
         const heading = seeded.sourceTitle
           ? `\n## Handoff brief from sibling chat ("${seeded.sourceTitle}")`

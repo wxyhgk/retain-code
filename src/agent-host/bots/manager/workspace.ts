@@ -27,8 +27,8 @@ const TEMP_SWEEP_EVERY_MS = 6 * 60 * 60_000
 
 export class BotWorkspace {
   /** Clears what lay in the Bots' temporary folders too long. */
-  tempSweepTimer: ReturnType<typeof setInterval> | null = null
-  deliverySweepTimer: ReturnType<typeof setInterval> | null = null
+  private tempSweepTimer: ReturnType<typeof setInterval> | null = null
+  private deliverySweepTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(
     private readonly deps: Pick<
@@ -247,5 +247,12 @@ export class BotWorkspace {
       )
       this.deliverySweepTimer.unref?.()
     }
+  }
+
+  dispose(): void {
+    if (this.tempSweepTimer) clearInterval(this.tempSweepTimer)
+    this.tempSweepTimer = null
+    if (this.deliverySweepTimer) clearInterval(this.deliverySweepTimer)
+    this.deliverySweepTimer = null
   }
 }

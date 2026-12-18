@@ -9,7 +9,7 @@ import { attemptNote } from './reports'
 
 export class BotFolderReports {
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
-  readonly folderReported = new Set<string>()
+  private readonly folderReported = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
@@ -46,7 +46,7 @@ export class BotFolderReports {
     const priorParentTurnEndedAt =
       parent.targetHostId === null && parent.sessionId
         ? (this.deps.sessions.workState?.(parent.sessionId)?.lastTurnEndedAt ??
-          this.parts.workState.lastWorkTurnEndedAt.get(parent.id) ??
+          this.parts.workState.lastTurnEndedAt(parent.id) ??
           null)
         : null
     const wokeAt = this.core.now()
@@ -94,7 +94,7 @@ export class BotFolderReports {
     }
     if (delivered) {
       if (parent.status === 'running' && parent.archivedAt === null) {
-        this.parts.workState.wakeBoundaries.set(parent.id, {
+        this.parts.workState.noteWake(parent.id, {
           wokeAt,
           priorTurnEndedAt: priorParentTurnEndedAt,
         })
@@ -188,5 +188,19 @@ export class BotFolderReports {
     }
     parent.updatedAt = this.core.now()
     await this.parts.workState.finishRequest(bot, parent, prevStatus)
+  }
+
+  /** Whether the outcome of a request already went back to its folder's session. */
+  isReported(requestId: string): boolean {
+    return this.folderReported.has(requestId)
+  }
+
+  markReported(requestId: string): void {
+    this.folderReported.add(requestId)
+  }
+
+  /** Forgets that a request's outcome went back; true when it had. */
+  forget(requestId: string): boolean {
+    return this.folderReported.delete(requestId)
   }
 }

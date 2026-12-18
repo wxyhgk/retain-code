@@ -74,19 +74,19 @@ export function resumeFrom(
 
 export class BotResumes {
   /** 启动自动恢复阶段已拉起且仍在运行的本机 bot_work 请求 ID，用于限制冷启动并发度。 */
-  readonly startupAutoResuming = new Set<string>()
+  private readonly startupAutoResuming = new Set<string>()
   /** 正在执行探测/发送续跑指令的中断任务 ID，防止并发重复恢复。 */
-  readonly resumingInFlight = new Set<string>()
+  private readonly resumingInFlight = new Set<string>()
   /** 因启动节流或并发上限暂缓排队的中断任务恢复元数据（如后台等待提示与是否受启动节流约束）。 */
-  readonly queuedResumeOptions = new Map<
+  private readonly queuedResumeOptions = new Map<
     string,
     { waitingBackground?: boolean; throttledAtStartup: boolean }
   >()
   /** 标记当前是否正处于启动恢复统一扫描分类阶段，防止外部会话事件抢跑打乱优先级排序。 */
-  startupSettling = false
+  private startupSettling = false
   /** 串行化跨 Bot 待恢复中断任务队列的补位拉起流程。 */
   private drainingQueuedResumes: Promise<void> | null = null
-  drainQueuedResumesAgain = false
+  private drainQueuedResumesAgain = false
 
   constructor(
     private readonly deps: Pick<
@@ -731,10 +731,10 @@ export class BotResumes {
     const priorTurnEndedAt =
       request.targetHostId === null
         ? (this.deps.sessions.workState?.(request.sessionId)?.lastTurnEndedAt ??
-          this.parts.workState.lastWorkTurnEndedAt.get(request.id) ??
+          this.parts.workState.lastTurnEndedAt(request.id) ??
           null)
         : null
-    this.parts.workState.wakeBoundaries.set(request.id, {
+    this.parts.workState.noteWake(request.id, {
       wokeAt: request.updatedAt,
       priorTurnEndedAt,
     })
@@ -758,7 +758,7 @@ export class BotResumes {
         })
         if (!res.ok && res.code === 'offline') {
           // Gone again before it could resume: settled on the next return.
-          this.parts.workState.wakeBoundaries.delete(request.id)
+          this.parts.workState.clearWake(request.id)
           request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
           if (request.interruptions === 0) delete request.interruptions
           request.cutAt = this.core.now()
@@ -770,7 +770,7 @@ export class BotResumes {
     } catch (error) {
       // 自动续跑失败说明原会话已不可用，直接结算为失败释放名额，避免死锁在无审批卡的 waiting_user。
       const now = this.core.now()
-      this.parts.workState.wakeBoundaries.delete(request.id)
+      this.parts.workState.clearWake(request.id)
       this.releaseStartupAutoResumeSlot(request.id)
       request.status = 'failed'
       request.error = error instanceof Error ? error.message : String(error)
@@ -925,5 +925,23 @@ export class BotResumes {
         this.resumingInFlight.delete(next.id)
       }
     }
+  }
+
+  dispose(): void {
+    this.startupAutoResuming.clear()
+    this.resumingInFlight.clear()
+    this.queuedResumeOptions.clear()
+    this.startupSettling = false
+    this.drainQueuedResumesAgain = false
+  }
+
+  /** Forgets how a queued resume of a request was to run. */
+  forgetQueuedResume(requestId: string): void {
+    this.queuedResumeOptions.delete(requestId)
+  }
+
+  /** Whether a request is being resumed right now. */
+  isResuming(requestId: string): boolean {
+    return this.resumingInFlight.has(requestId)
   }
 }

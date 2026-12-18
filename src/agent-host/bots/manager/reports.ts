@@ -5,11 +5,12 @@ import type { AgentId } from '@shared/agents'
 import { type Bot, BOT_TERMINAL_STATUSES, type BotRequest } from '@shared/bots'
 import type { FromSession, StopReason } from '@shared/thread'
 import { t } from '../../i18n'
-import type { BotHandoffRecord, BotMainTurnSlot } from '../storage'
+import type { BotHandoffRecord, BotMainTurnSlot, BotRuntimeState } from '../storage'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 import { WatchedMap, WatchedSet } from './watched'
+import { byKey } from './helpers'
 
 /** Debounce window (ms) for coalescing concurrent work reports into one main wakeup. */
 const REPORT_DEBOUNCE_MS = 1_500
@@ -50,26 +51,28 @@ function workReportText(items: readonly BotRequest[]): string {
 
 export class BotReports {
   /** Consecutive unattended report wakeups since the last user message. */
-  readonly unattendedRounds = new WatchedMap<string, number>(() =>
+  private readonly unattendedRounds = new WatchedMap<string, number>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
   /** Bots that already posted the visible pause notice for the current unattended streak. */
-  readonly unattendedLimitNoticed = new WatchedSet<string>(() =>
+  private readonly unattendedLimitNoticed = new WatchedSet<string>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
   /** Coalesced completion reports and debounce timers per Bot. */
-  readonly pendingReports = new WatchedMap<string, BotRequest[]>(() =>
+  private readonly pendingReports = new WatchedMap<string, BotRequest[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
-  readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
-  readonly flushingReports = new Map<string, number>()
+  private readonly flushingReports = new Map<string, number>()
   /** FIFO main-conversation turn slots per Bot for attributing dispatches and replies. */
-  readonly mainTurnQueues = new WatchedMap<string, MainTurnSlot[]>(() =>
+  private readonly mainTurnQueues = new WatchedMap<string, MainTurnSlot[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
   /** Bots whose main session has an active or freshly sent turn awaiting a ready/failed update. */
-  readonly mainTurnArmed = new WatchedSet<string>(() => this.parts.runtime.saveRuntimeSoon())
+  private readonly mainTurnArmed = new WatchedSet<string>(() =>
+    this.parts.runtime.saveRuntimeSoon(),
+  )
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'agents' | 'log' | 'reportDebounceMs' | 'sessions'>,
@@ -145,7 +148,7 @@ export class BotReports {
     return true
   }
 
-  armReportTimer(botId: string): void {
+  private armReportTimer(botId: string): void {
     if (this.core.disposed || this.reportTimers.has(botId)) return
     const delay = this.deps.reportDebounceMs ?? REPORT_DEBOUNCE_MS
     const timer = setTimeout(() => {
@@ -201,7 +204,7 @@ export class BotReports {
 
     const deferredIds = new Set(deferred.map((r) => r.id))
     const settledIds = new Set(rawItems.filter((r) => !deferredIds.has(r.id)).map((r) => r.id))
-    const readyHandoffs = [...this.parts.handoffState.handoffs.values()]
+    const readyHandoffs = [...this.parts.handoffState.inFlight()]
       .filter(
         (h) =>
           h.botId === botId &&
@@ -473,5 +476,218 @@ export class BotReports {
     const pending = this.pendingReports.get(botId)
     if (!pending || pending.length === 0) return false
     return pending.some((req) => handoff.requestIds.includes(req.id))
+  }
+
+  /** Takes back the reports and main turns the runtime file kept. */
+  restoreRuntime(runtime: BotRuntimeState): void {
+    this.pendingReports.clear()
+    for (const [botId, ids] of Object.entries(runtime.pendingReports)) {
+      if (!this.core.bots.has(botId)) continue
+      const items = ids
+        .map((id) => this.core.requests.get(id))
+        .filter((r): r is BotRequest => r !== undefined)
+      if (items.length > 0) this.pendingReports.set(botId, items)
+    }
+    this.unattendedRounds.clear()
+    for (const [botId, rounds] of Object.entries(runtime.unattendedRounds)) {
+      if (this.core.bots.has(botId)) this.unattendedRounds.set(botId, rounds)
+    }
+    this.unattendedLimitNoticed.clear()
+    for (const botId of runtime.unattendedLimitNoticed) {
+      if (this.core.bots.has(botId)) this.unattendedLimitNoticed.add(botId)
+    }
+    for (const [botId, slots] of Object.entries(runtime.mainTurnQueues)) {
+      const kept = slots.filter(
+        (slot) => slot.kind === 'other' || this.parts.handoffState.isInFlight(slot.handoffId),
+      )
+      if (this.core.bots.has(botId) && kept.length > 0) this.mainTurnQueues.set(botId, kept)
+    }
+    for (const botId of runtime.mainTurnArmed) {
+      if (this.core.bots.has(botId)) this.mainTurnArmed.add(botId)
+    }
+  }
+
+  /** The reports and main turns the runtime file keeps. */
+  runtimeState(): Pick<
+    BotRuntimeState,
+    | 'pendingReports'
+    | 'unattendedRounds'
+    | 'unattendedLimitNoticed'
+    | 'mainTurnQueues'
+    | 'mainTurnArmed'
+  > {
+    return {
+      pendingReports: byKey(this.pendingReports, (items) => items.map((r) => r.id)),
+      unattendedRounds: byKey(this.unattendedRounds, (n) => n),
+      unattendedLimitNoticed: [...this.unattendedLimitNoticed],
+      mainTurnQueues: byKey(this.mainTurnQueues, (items) => [...items]),
+      mainTurnArmed: [...this.mainTurnArmed],
+    }
+  }
+
+  /** Arms the report timer of each Bot with reports waiting, as after a restart. */
+  armReportTimers(): void {
+    for (const botId of this.pendingReports.keys()) this.armReportTimer(botId)
+  }
+
+  /** Lets the reports go at shutdown, after the runtime file was written. */
+  dispose(): void {
+    for (const timer of this.reportTimers.values()) clearTimeout(timer)
+    this.reportTimers.clear()
+    this.flushingReports.clear()
+    this.pendingReports.clear()
+    this.unattendedRounds.clear()
+    this.unattendedLimitNoticed.clear()
+    this.mainTurnQueues.clear()
+    this.mainTurnArmed.clear()
+  }
+
+  /** Forgets every Bot's main turns, before the hand-offs are read again. */
+  forgetMainTurns(): void {
+    this.mainTurnQueues.clear()
+    this.mainTurnArmed.clear()
+  }
+
+  /** Drops stale or non-reportable entries from `pendingReports` and restores missing timers/releases. */
+  purgeStalePendingReports(botIdFilter?: string): void {
+    for (const [botId, rawItems] of [...this.pendingReports.entries()]) {
+      if (botIdFilter && botId !== botIdFilter) continue
+      const bot = this.core.bots.get(botId)
+      const kept: BotRequest[] = []
+      const droppedChats = new Set<string>()
+      for (const item of rawItems) {
+        const valid =
+          bot !== undefined &&
+          !bot.paused &&
+          this.core.requests.get(item.id) === item &&
+          item.archivedAt === null &&
+          !item.supersededBy &&
+          BOT_TERMINAL_STATUSES.has(item.status) &&
+          item.status !== 'cancelled'
+        if (valid) {
+          kept.push(item)
+        } else if (bot) {
+          const chatSessionId = this.parts.chats.chatSessionOfRequest(bot, item)
+          if (chatSessionId) droppedChats.add(chatSessionId)
+        }
+      }
+      if (kept.length !== rawItems.length) {
+        if (kept.length > 0) {
+          this.pendingReports.set(botId, kept)
+        } else {
+          this.pendingReports.delete(botId)
+          const timer = this.reportTimers.get(botId)
+          if (timer) {
+            clearTimeout(timer)
+            this.reportTimers.delete(botId)
+          }
+          if (bot?.mainSessionId) droppedChats.add(bot.mainSessionId)
+        }
+        for (const sessionId of droppedChats) {
+          this.deps.sessions.refreshRelease?.(sessionId)
+        }
+      }
+      if (
+        kept.length > 0 &&
+        !this.reportTimers.has(botId) &&
+        (this.flushingReports.get(botId) ?? 0) === 0 &&
+        kept.some(
+          (item) =>
+            !item.sessionId ||
+            !this.parts.stops.isStoppingSession(item.targetHostId, item.sessionId),
+        )
+      ) {
+        this.armReportTimer(botId)
+      }
+    }
+  }
+
+  /** Forgets everything kept for a Bot that is removed. */
+  forgetBot(botId: string): void {
+    const timer = this.reportTimers.get(botId)
+    if (timer) {
+      clearTimeout(timer)
+      this.reportTimers.delete(botId)
+    }
+    this.pendingReports.delete(botId)
+    this.unattendedRounds.delete(botId)
+    this.unattendedLimitNoticed.delete(botId)
+    this.mainTurnQueues.delete(botId)
+    this.mainTurnArmed.delete(botId)
+  }
+
+  /** The reports waiting to go to a Bot's main session. */
+  pendingReportsOf(botId: string): readonly BotRequest[] {
+    return this.pendingReports.get(botId) ?? []
+  }
+
+  /** Whether reports of a Bot are on their way to its main session right now. */
+  isFlushing(botId: string): boolean {
+    return (this.flushingReports.get(botId) ?? 0) > 0
+  }
+
+  hasReportTimer(botId: string): boolean {
+    return this.reportTimers.has(botId)
+  }
+
+  /** Arms the report timer again of each Bot with reports waiting and none armed. */
+  rearmReportTimers(): void {
+    for (const [botId, items] of this.pendingReports) {
+      if (items.length > 0 && !this.reportTimers.has(botId)) {
+        this.armReportTimer(botId)
+      }
+    }
+  }
+
+  /** A message from the user starts a new unattended streak. */
+  resetUnattended(botId: string): void {
+    this.unattendedRounds.set(botId, 0)
+    this.unattendedLimitNoticed.delete(botId)
+  }
+
+  forgetUnattended(botId: string): void {
+    this.unattendedRounds.delete(botId)
+    this.unattendedLimitNoticed.delete(botId)
+  }
+
+  /** How many unattended wake-ups a Bot had since the user last wrote. */
+  unattendedRoundsOf(botId: string): number {
+    return this.unattendedRounds.get(botId) ?? 0
+  }
+
+  setUnattendedRounds(botId: string, rounds: number): void {
+    this.unattendedRounds.set(botId, rounds)
+  }
+
+  /** Marks a Bot's main session as having a turn whose end is awaited. */
+  armMainTurn(botId: string): void {
+    this.mainTurnArmed.add(botId)
+  }
+
+  disarmMainTurn(botId: string): void {
+    this.mainTurnArmed.delete(botId)
+  }
+
+  isMainTurnArmed(botId: string): boolean {
+    return this.mainTurnArmed.has(botId)
+  }
+
+  hasQueuedMainTurns(botId: string): boolean {
+    return (this.mainTurnQueues.get(botId)?.length ?? 0) > 0
+  }
+
+  /** Takes back the last turn queued for something other than a hand-off, when it never went. */
+  dropLastOtherTurn(botId: string): void {
+    const queue = this.mainTurnQueues.get(botId)
+    if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
+      queue.pop()
+      if (queue.length === 0) this.mainTurnQueues.delete(botId)
+    }
+  }
+
+  /** Forgets a Bot's main turns, as when its main session is reset. */
+  forgetMainTurnsOf(botId: string): void {
+    this.mainTurnQueues.delete(botId)
+    this.mainTurnArmed.delete(botId)
   }
 }

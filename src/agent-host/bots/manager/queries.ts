@@ -48,8 +48,7 @@ export class BotQueries {
   onMainUserMessage(sessionId: string): void {
     const botId = this.parts.chats.botIdOfChat(sessionId)
     if (!botId) return
-    this.parts.reports.unattendedRounds.set(botId, 0)
-    this.parts.reports.unattendedLimitNoticed.delete(botId)
+    this.parts.reports.resetUnattended(botId)
     this.recordBotWork(botId)
   }
 
@@ -291,18 +290,20 @@ export class BotQueries {
       this.parts.chats.chatSessionOfRequest(bot, req) === sessionId
     const hasPendingReport =
       !bot.paused &&
-      (this.parts.reports.pendingReports.get(bot.id) ?? []).some(
-        (req) =>
-          req.archivedAt === null &&
-          !req.supersededBy &&
-          req.status !== 'cancelled' &&
-          BOT_TERMINAL_STATUSES.has(req.status) &&
-          ofChat(req),
-      )
+      this.parts.reports
+        .pendingReportsOf(bot.id)
+        .some(
+          (req) =>
+            req.archivedAt === null &&
+            !req.supersededBy &&
+            req.status !== 'cancelled' &&
+            BOT_TERMINAL_STATUSES.has(req.status) &&
+            ofChat(req),
+        )
     if (hasPendingReport) return true
-    if ((this.parts.reports.flushingReports.get(bot.id) ?? 0) > 0) return true
-    if (this.parts.reports.reportTimers.has(bot.id) && sessionId === bot.mainSessionId) return true
-    for (const reqId of this.parts.workState.readingWorkReply) {
+    if (this.parts.reports.isFlushing(bot.id)) return true
+    if (this.parts.reports.hasReportTimer(bot.id) && sessionId === bot.mainSessionId) return true
+    for (const reqId of this.parts.workState.readingReplies()) {
       const req = this.core.requests.get(reqId)
       if (
         req &&
@@ -315,7 +316,7 @@ export class BotQueries {
         return true
       }
     }
-    for (const handoff of this.parts.handoffState.handoffs.values()) {
+    for (const handoff of this.parts.handoffState.inFlight()) {
       if (handoff.sourceSessionId === sessionId) return true
     }
     for (const req of this.core.requests.values()) {
@@ -340,9 +341,7 @@ export class BotQueries {
     const pendingForBot = (targetBotId: string): Set<string> => {
       let set = pendingByBot.get(targetBotId)
       if (!set) {
-        set = new Set(
-          (this.parts.reports.pendingReports.get(targetBotId) ?? []).map((item) => item.id),
-        )
+        set = new Set(this.parts.reports.pendingReportsOf(targetBotId).map((item) => item.id))
         pendingByBot.set(targetBotId, set)
       }
       return set
@@ -362,11 +361,11 @@ export class BotQueries {
     for (const req of this.core.requests.values()) {
       if (req.targetHostId !== null || !req.sessionId) continue
       if (!BOT_TERMINAL_STATUSES.has(req.status)) continue
-      if (this.parts.workState.readingWorkReply.has(req.id)) continue
+      if (this.parts.workState.isReadingReply(req.id)) continue
       const root = rootRequestOf(req)
       if (root.source.kind === 'handoff') {
         if (root.source.sessionId !== sessionId || root.source.hostId != null) continue
-        if (root.source.handoffId && this.parts.handoffState.handoffs.has(root.source.handoffId))
+        if (root.source.handoffId && this.parts.handoffState.isInFlight(root.source.handoffId))
           continue
         if (!BOT_TERMINAL_STATUSES.has(root.status)) continue
         const rootPending = pendingForBot(root.botId)
@@ -381,7 +380,7 @@ export class BotQueries {
       if (
         root !== req &&
         !BOT_TERMINAL_STATUSES.has(root.status) &&
-        !this.parts.folderReports.folderReported.has(req.id)
+        !this.parts.folderReports.isReported(req.id)
       ) {
         continue
       }

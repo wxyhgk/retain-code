@@ -73,7 +73,7 @@ export class BotQueue {
   private readonly draining = new Map<string, Promise<void>>()
   private readonly drainAgain = new Set<string>()
   /** Work that may change files starting now, before it is known whether it got a worktree. */
-  readonly launchingWriters = new Set<string>()
+  private readonly launchingWriters = new Set<string>()
   /** Folders a started session got a worktree in, so starting there needs no wait. */
   private readonly gitFolders = new Set<string>()
 
@@ -269,7 +269,7 @@ export class BotQueue {
         const activeSlot = this.parts.reports.activeMainTurn(bot.id)
         const activeHandoff =
           activeSlot && activeSlot.kind !== 'other'
-            ? this.parts.handoffState.handoffs.get(activeSlot.handoffId)
+            ? this.parts.handoffState.handoffOf(activeSlot.handoffId)
             : undefined
         if (activeHandoff?.origin === 'routine') return false
       }
@@ -780,5 +780,10 @@ export class BotQueue {
       }
       await this.launchRequest(bot, next)
     }
+  }
+
+  /** Whether a request's work is being launched right now. */
+  isLaunching(requestId: string): boolean {
+    return this.launchingWriters.has(requestId)
   }
 }

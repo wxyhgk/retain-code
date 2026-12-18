@@ -99,8 +99,8 @@ function projectRequestForClient(request: BotRequest): BotRequest {
 
 export class BotViews {
   /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
-  readonly memoryCountCache = new Map<string, number>()
-  readonly memoryCountInFlight = new Map<string, Promise<number>>()
+  private readonly memoryCountCache = new Map<string, number>()
+  private readonly memoryCountInFlight = new Map<string, Promise<number>>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'emit' | 'memoryCount' | 'sessions' | 'webhooks'>,
@@ -149,7 +149,7 @@ export class BotViews {
         : null
     const escalatedChatSessions = new Set<string>()
     const escalatedComputerSessions = new Set<string>()
-    for (const item of this.parts.workComputer.workComputerRequests.values()) {
+    for (const item of this.parts.workComputer.asking()) {
       if (item.botId === currentBot.id) escalatedComputerSessions.add(item.mainSessionId)
     }
     for (const req of this.core.requests.values()) {
@@ -197,17 +197,17 @@ export class BotViews {
         needsYouCount++
       }
     }
-    const channelReplies: BotChannelReplyWait[] = (
-      this.parts.channelReplies.channelReplies.get(currentBot.id) ?? []
-    ).map((item) => ({
-      id: item.id,
-      chatId: item.chatId,
-      sessionId: item.sessionId,
-      entryId: item.entryId,
-      channelKey: item.channelKey,
-      chatTitle: item.chatTitle,
-      createdAt: item.createdAt,
-    }))
+    const channelReplies: BotChannelReplyWait[] = this.parts.channelReplies
+      .repliesOf(currentBot.id)
+      .map((item) => ({
+        id: item.id,
+        chatId: item.chatId,
+        sessionId: item.sessionId,
+        entryId: item.entryId,
+        channelKey: item.channelKey,
+        chatTitle: item.chatTitle,
+        createdAt: item.createdAt,
+      }))
     needsYouCount += channelReplies.length + this.core.channels.askingGroups(currentBot.id)
     const memoryCount = await this.readMemoryCount(currentBot.id)
     const grantAsks = this.deps.sessions.pendingTargetAsks?.(currentBot.id) ?? []
@@ -232,11 +232,11 @@ export class BotViews {
       webhookBaseUrl: this.deps.webhooks?.baseUrl() ?? null,
       webhookSource: this.deps.webhooks?.source?.() ?? null,
       webhookUnavailable: this.deps.webhooks?.unavailable?.() ?? null,
-      webhookDeliveries: this.parts.webhooks.webhookDeliveries.get(currentBot.id) ?? [],
+      webhookDeliveries: this.parts.webhooks.deliveriesOf(currentBot.id),
       handoffs: this.parts.handoffState.handoffViewsFor(currentBot.id),
-      pausedCalls: (this.parts.editing.pausedCalls.get(currentBot.id) ?? []).filter(
-        (item) => this.core.now() - item.at < BOT_PAUSED_CALL_KEEP_MS,
-      ),
+      pausedCalls: this.parts.editing
+        .pausedCallsOf(currentBot.id)
+        .filter((item) => this.core.now() - item.at < BOT_PAUSED_CALL_KEEP_MS),
     }
   }
 
@@ -345,5 +345,17 @@ export class BotViews {
       else remoteWorkRequests++
     }
     return Math.max(localWorkCount, localWorkRequests) + remoteWorkRequests + localMainCount
+  }
+
+  /** Forgets every memory count, so each is read again. */
+  forgetMemoryCounts(): void {
+    this.memoryCountCache.clear()
+    this.memoryCountInFlight.clear()
+  }
+
+  /** Forgets a Bot's memory count, so it is read again. */
+  forgetMemoryCount(botId: string): void {
+    this.memoryCountCache.delete(botId)
+    this.memoryCountInFlight.delete(botId)
   }
 }

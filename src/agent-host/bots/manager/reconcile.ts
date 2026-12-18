@@ -10,14 +10,13 @@ import { isQueuedResume } from './resumes'
 
 export class BotReconcile {
   /** Local request IDs currently being reconciled against live session state to prevent overlap. */
-  readonly reconcilingRequestIds = new Set<string>()
+  private readonly reconcilingRequestIds = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions'>,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      | 'chats'
       | 'folderReports'
       | 'handoffState'
       | 'queue'
@@ -71,60 +70,6 @@ export class BotReconcile {
     )
   }
 
-  /** Drops stale or non-reportable entries from `pendingReports` and restores missing timers/releases. */
-  private purgeStalePendingReports(botIdFilter?: string): void {
-    for (const [botId, rawItems] of [...this.parts.reports.pendingReports.entries()]) {
-      if (botIdFilter && botId !== botIdFilter) continue
-      const bot = this.core.bots.get(botId)
-      const kept: BotRequest[] = []
-      const droppedChats = new Set<string>()
-      for (const item of rawItems) {
-        const valid =
-          bot !== undefined &&
-          !bot.paused &&
-          this.core.requests.get(item.id) === item &&
-          item.archivedAt === null &&
-          !item.supersededBy &&
-          BOT_TERMINAL_STATUSES.has(item.status) &&
-          item.status !== 'cancelled'
-        if (valid) {
-          kept.push(item)
-        } else if (bot) {
-          const chatSessionId = this.parts.chats.chatSessionOfRequest(bot, item)
-          if (chatSessionId) droppedChats.add(chatSessionId)
-        }
-      }
-      if (kept.length !== rawItems.length) {
-        if (kept.length > 0) {
-          this.parts.reports.pendingReports.set(botId, kept)
-        } else {
-          this.parts.reports.pendingReports.delete(botId)
-          const timer = this.parts.reports.reportTimers.get(botId)
-          if (timer) {
-            clearTimeout(timer)
-            this.parts.reports.reportTimers.delete(botId)
-          }
-          if (bot?.mainSessionId) droppedChats.add(bot.mainSessionId)
-        }
-        for (const sessionId of droppedChats) {
-          this.deps.sessions.refreshRelease?.(sessionId)
-        }
-      }
-      if (
-        kept.length > 0 &&
-        !this.parts.reports.reportTimers.has(botId) &&
-        (this.parts.reports.flushingReports.get(botId) ?? 0) === 0 &&
-        kept.some(
-          (item) =>
-            !item.sessionId ||
-            !this.parts.stops.isStoppingSession(item.targetHostId, item.sessionId),
-        )
-      ) {
-        this.parts.reports.armReportTimer(botId)
-      }
-    }
-  }
-
   /** Reconciles one local unfinished request against its live SessionManager snapshot. */
   async reconcileLocalRequestState(
     request: BotRequest,
@@ -139,8 +84,8 @@ export class BotReconcile {
       BOT_TERMINAL_STATUSES.has(request.status) ||
       !request.sessionId ||
       request.cutAt !== undefined ||
-      this.parts.resumes.resumingInFlight.has(request.id) ||
-      this.parts.queue.launchingWriters.has(request.id) ||
+      this.parts.resumes.isResuming(request.id) ||
+      this.parts.queue.isLaunching(request.id) ||
       this.reconcilingRequestIds.has(request.id) ||
       this.parts.stops.isStoppingSession(null, request.sessionId) ||
       this.parts.folderReports.hasOpenFolderWork(request.id)
@@ -167,14 +112,14 @@ export class BotReconcile {
         state.permissionCount > 0 ||
         state.workPending === true
 
-      const rework = this.parts.workState.pendingRework.get(request.id)
+      const rework = this.parts.workState.reworkOf(request.id)
       if (rework) {
         if (activeInState || this.isCompletedAfterBoundary(rework, state.lastTurnEndedAt)) {
           await this.parts.workState.applySessionState(request, state)
         }
         return
       }
-      const wake = this.parts.workState.wakeBoundaries.get(request.id)
+      const wake = this.parts.workState.wakeOf(request.id)
       if (wake) {
         if (
           activeInState ||
@@ -254,7 +199,7 @@ export class BotReconcile {
     sessionIds?: ReadonlySet<string>
   }): Promise<void> {
     if (this.core.disposed) return
-    this.purgeStalePendingReports(options.botId)
+    this.parts.reports.purgeStalePendingReports(options.botId)
     if (typeof this.deps.sessions.workState === 'function') {
       const candidates = [...this.core.requests.values()].filter(
         (r) =>
@@ -275,7 +220,7 @@ export class BotReconcile {
       }
     }
     if (this.core.disposed) return
-    const staleHandoffs = [...this.parts.handoffState.handoffs.values()]
+    const staleHandoffs = [...this.parts.handoffState.inFlight()]
       .filter(
         (h) =>
           (!options.botId || h.botId === options.botId) &&
@@ -300,8 +245,7 @@ export class BotReconcile {
       this.parts.workPermissions.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
     }
     this.parts.resumes.releaseStartupAutoResumeSlot(request.id)
-    this.parts.workState.pendingRework.delete(request.id)
-    this.parts.workState.wakeBoundaries.delete(request.id)
+    this.parts.workState.forgetTurns(request.id)
     delete request.cutAt
     delete request.reconnectedAt
     delete request.releasedAt
@@ -358,5 +302,9 @@ export class BotReconcile {
       return { kind: 'offline', message: res.message }
     }
     return { kind: 'failed', message: res.message }
+  }
+
+  dispose(): void {
+    this.reconcilingRequestIds.clear()
   }
 }

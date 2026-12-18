@@ -75,7 +75,7 @@ export function mainTitleFromText(text: string | undefined, fallback: string): s
 
 export class BotChats {
   /** Chats other than the main one whose session is being opened, by `${botId}::${chatId}`. */
-  readonly chatSessionOpening = new Map<string, Promise<string>>()
+  private readonly chatSessionOpening = new Map<string, Promise<string>>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'agents' | 'sessions' | 'settings'>,
@@ -437,9 +437,8 @@ export class BotChats {
       openingText,
       params.start,
     )
-    this.parts.reports.unattendedRounds.set(bot.id, 0)
-    this.parts.reports.unattendedLimitNoticed.delete(bot.id)
-    this.parts.siblings.siblingOpeningTurns.delete(sessionId)
+    this.parts.reports.resetUnattended(bot.id)
+    this.parts.siblings.endOpeningTurn(sessionId)
     this.parts.queries.recordBotWork(bot.id)
     try {
       if (sender && (sender.portId !== undefined || sender.device !== undefined)) {
@@ -489,7 +488,7 @@ export class BotChats {
       return this.parts.views.emitBotChanged(bot)
     }
     const now = this.core.now()
-    this.parts.chatTitles.chatTitleTokens.delete(this.parts.chatTitles.chatTitleKey(botId, chat.id))
+    this.parts.chatTitles.dropTitleToken(botId, chat.id)
     let next: Bot
     if (empty) {
       next = this.withoutChat(bot, chat.id)
@@ -514,20 +513,18 @@ export class BotChats {
     next.updatedAt = now
     if (wasDefault) {
       this.parts.mainSession.invalidateMainSessionOpening(botId)
-      this.parts.views.memoryCountCache.delete(botId)
-      this.parts.views.memoryCountInFlight.delete(botId)
-      this.parts.reports.unattendedRounds.delete(botId)
-      this.parts.reports.unattendedLimitNoticed.delete(botId)
+      this.parts.views.forgetMemoryCount(botId)
+      this.parts.reports.forgetUnattended(botId)
     }
     this.core.bots.set(botId, next)
     await this.parts.records.persistBot(botId)
     if (sessionId) {
       this.parts.grants.clearTemporaryGrantsForSession(sessionId)
-      this.parts.siblings.siblingOpeningTurns.delete(sessionId)
-      if (empty) this.parts.siblings.siblingBriefs.delete(sessionId)
+      this.parts.siblings.endOpeningTurn(sessionId)
+      if (empty) this.parts.siblings.forgetBrief(sessionId)
       await this.parts.mainSession.retireMainSession(sessionId)
       this.deps.sessions.shownChanged?.(sessionId)
-      await this.moveChatCardsToMain(botId, sessionId)
+      await this.parts.workPermissions.moveChatCardsToMain(botId, sessionId)
       await this.parts.channelReplies.dropChannelReplies(botId, sessionId)
     }
     return this.parts.views.emitBotChanged(this.core.bots.get(botId) ?? next)
@@ -549,23 +546,21 @@ export class BotChats {
       return this.parts.views.emitBotChanged(bot)
     }
     const now = this.core.now()
-    this.parts.chatTitles.chatTitleTokens.delete(this.parts.chatTitles.chatTitleKey(botId, chat.id))
+    this.parts.chatTitles.dropTitleToken(botId, chat.id)
     const next = this.withoutChat(bot, chat.id)
     next.updatedAt = now
     if (wasDefault) {
       this.parts.mainSession.invalidateMainSessionOpening(botId)
-      this.parts.views.memoryCountCache.delete(botId)
-      this.parts.views.memoryCountInFlight.delete(botId)
-      this.parts.reports.unattendedRounds.delete(botId)
-      this.parts.reports.unattendedLimitNoticed.delete(botId)
+      this.parts.views.forgetMemoryCount(botId)
+      this.parts.reports.forgetUnattended(botId)
     }
     this.core.bots.set(botId, next)
     await this.parts.records.persistBot(botId)
     if (sessionId) {
       this.parts.grants.clearTemporaryGrantsForSession(sessionId)
-      this.parts.siblings.siblingBriefs.delete(sessionId)
-      this.parts.siblings.siblingOpeningTurns.delete(sessionId)
-      await this.moveChatCardsToMain(botId, sessionId)
+      this.parts.siblings.forgetBrief(sessionId)
+      this.parts.siblings.endOpeningTurn(sessionId)
+      await this.parts.workPermissions.moveChatCardsToMain(botId, sessionId)
       await this.parts.channelReplies.dropChannelReplies(botId, sessionId)
       await this.deps.sessions.deleteSession(sessionId).catch(() => {})
       this.deps.sessions.shownChanged?.(sessionId)
@@ -587,7 +582,7 @@ export class BotChats {
     } else {
       delete updatedChat.titleManuallySet
     }
-    this.parts.chatTitles.chatTitleTokens.delete(this.parts.chatTitles.chatTitleKey(botId, chat.id))
+    this.parts.chatTitles.dropTitleToken(botId, chat.id)
     const next = this.withChat(bot, updatedChat)
     next.updatedAt = now
     this.core.bots.set(botId, next)
@@ -619,36 +614,6 @@ export class BotChats {
     this.core.bots.set(botId, next)
     await this.parts.records.persistBot(botId)
     return this.parts.views.emitBotChanged(next)
-  }
-
-  /** Cards and wake-ups of an archived chat's work move to the main chat. */
-  async moveChatCardsToMain(botId: string, chatSessionId: string): Promise<void> {
-    for (const tracked of [...this.parts.workPermissions.workPermissions.values()]) {
-      if (tracked.botId !== botId) continue
-      if (tracked.state === 'escalated' && tracked.escalatedSessionId === chatSessionId) {
-        this.deps.sessions.settleBotWorkRequestEntry?.(
-          chatSessionId,
-          tracked.snapshot.requestId,
-          'withdrawn',
-        )
-        if (
-          this.parts.workPermissions.escalatedByRequestId.get(tracked.snapshot.requestId) ===
-          tracked
-        ) {
-          this.parts.workPermissions.escalatedByRequestId.delete(tracked.snapshot.requestId)
-        }
-        tracked.state = 'handling'
-        tracked.escalatedEntryId = null
-        tracked.escalatedSessionId = null
-        tracked.chatSessionId = null
-        await this.parts.workPermissions.escalateTrackedPermission(tracked, {
-          ...(tracked.waitingTitle ? { title: tracked.waitingTitle } : {}),
-        })
-      } else if (tracked.state === 'handling' && tracked.chatSessionId === chatSessionId) {
-        tracked.chatSessionId = null
-        await this.parts.workPermissions.escalateTrackedPermission(tracked)
-      }
-    }
   }
 
   /** Restores the archived chat whose session is `sessionId`; false when no Bot keeps it. */
@@ -712,5 +677,14 @@ export class BotChats {
       this.deps.sessions.markBotContextDirty?.(sessionId)
     }
     return this.parts.views.emitBotChanged(next)
+  }
+
+  /** Whether a chat of the Bot other than the main one is being opened right now. */
+  isOpeningChat(botId: string): boolean {
+    const prefix = `${botId}::`
+    for (const key of this.chatSessionOpening.keys()) {
+      if (key.startsWith(prefix)) return true
+    }
+    return false
   }
 }

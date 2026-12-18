@@ -54,7 +54,7 @@ function receiptJobOf(request: BotRequest): BotReceiptJob {
 
 export class BotDeliveries {
   /** Requests whose worktree is being removed. */
-  readonly deliveryCleaning = new Set<string>()
+  private readonly deliveryCleaning = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'fetchProject' | 'log' | 'platform' | 'sessions'>,
@@ -577,5 +577,9 @@ export class BotDeliveries {
       if (this.core.disposed) return
       await this.cleanUpDelivery(request)
     }
+  }
+
+  forgetCleaning(requestId: string): void {
+    this.deliveryCleaning.delete(requestId)
   }
 }

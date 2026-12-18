@@ -25,9 +25,9 @@ export function isReleased(request: BotRequest): boolean {
 
 export class BotApprovals {
   /** Fires when the soonest work waiting for the user gives its slot up or expires. */
-  approvalTimer: ReturnType<typeof setTimeout> | null = null
+  private approvalTimer: ReturnType<typeof setTimeout> | null = null
   /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
-  readonly heldAnswers = new Map<
+  private readonly heldAnswers = new Map<
     string,
     { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice }
   >()
@@ -209,7 +209,7 @@ export class BotApprovals {
     delete request.releasedAt
     const held = this.heldAnswers.get(request.id)
     this.heldAnswers.delete(request.id)
-    const escalated = [...this.parts.workPermissions.workPermissions.values()].filter(
+    const escalated = [...this.parts.workPermissions.tracked()].filter(
       (item) => item.workSessionId === request.sessionId && item.state === 'escalated',
     )
     const tracked =
@@ -255,10 +255,10 @@ export class BotApprovals {
     const priorTurnEndedAt =
       request.targetHostId === null && request.sessionId
         ? (this.deps.sessions.workState?.(request.sessionId)?.lastTurnEndedAt ??
-          this.parts.workState.lastWorkTurnEndedAt.get(request.id) ??
+          this.parts.workState.lastTurnEndedAt(request.id) ??
           null)
         : null
-    this.parts.workState.wakeBoundaries.set(request.id, {
+    this.parts.workState.noteWake(request.id, {
       wokeAt: request.updatedAt,
       priorTurnEndedAt,
     })
@@ -282,7 +282,7 @@ export class BotApprovals {
         if (!res.ok) throw new Error(res.message)
       }
     } catch (error) {
-      this.parts.workState.wakeBoundaries.delete(request.id)
+      this.parts.workState.clearWake(request.id)
       await this.failResumed(bot, request, error)
       return
     }
@@ -300,5 +300,37 @@ export class BotApprovals {
     request.endedAt = this.core.now()
     request.updatedAt = this.core.now()
     await this.parts.workState.finishRequest(bot, request, prevStatus)
+  }
+
+  dispose(): void {
+    if (this.approvalTimer) clearTimeout(this.approvalTimer)
+    this.approvalTimer = null
+    this.heldAnswers.clear()
+  }
+
+  /** 按权限 requestId 查询是否已有因槽位暂满而暂存的用户审批答案。 */
+  findHeldAnswerByRequestId(
+    requestId: string,
+  ): { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | null {
+    for (const held of this.heldAnswers.values()) {
+      if (held.requestId === requestId) return held
+    }
+    return null
+  }
+  heldAnswerOf(
+    requestId: string,
+  ): { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | undefined {
+    return this.heldAnswers.get(requestId)
+  }
+
+  holdAnswer(
+    requestId: string,
+    held: { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice },
+  ): void {
+    this.heldAnswers.set(requestId, held)
+  }
+
+  dropHeldAnswer(requestId: string): void {
+    this.heldAnswers.delete(requestId)
   }
 }

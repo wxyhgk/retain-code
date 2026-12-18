@@ -14,22 +14,26 @@ import { HostError, notFound } from '../../errors'
 import { t } from '../../i18n'
 import { channelReplyText, type ChatTurnOrigin, replyQuoteId } from '../channel-chats'
 import type { ChannelReplyTarget } from '../channels/types'
-import type { BotStoredChannelReply } from '../storage'
+import type { BotRuntimeState, BotStoredChannelReply } from '../storage'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
-import { makeId } from './helpers'
+import { byKey, makeId } from './helpers'
 import type { BotParts } from './parts'
 import { WatchedMap, WatchedSet } from './watched'
 
 export class BotChannelReplies {
   /** Group replies kept for the owner to send, by Bot. */
-  readonly channelReplies = new WatchedMap<string, BotStoredChannelReply[]>(() =>
+  private readonly channelReplies = new WatchedMap<string, BotStoredChannelReply[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
   /** Chat sessions other than the main one whose turn started and has not ended. */
-  readonly chatTurnArmed = new WatchedSet<string>(() => this.parts.runtime.saveRuntimeSoon())
+  private readonly chatTurnArmed = new WatchedSet<string>(() =>
+    this.parts.runtime.saveRuntimeSoon(),
+  )
   /** Chat sessions whose channel was told this turn that it waits for the owner. */
-  readonly chatWaitNoticed = new WatchedSet<string>(() => this.parts.runtime.saveRuntimeSoon())
+  private readonly chatWaitNoticed = new WatchedSet<string>(() =>
+    this.parts.runtime.saveRuntimeSoon(),
+  )
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
@@ -119,7 +123,7 @@ export class BotChannelReplies {
       threadId: channel.direct ? null : ((from ? from.topicId : channel.topicId) ?? null),
       messageId: replyQuoteId(from, {
         direct: channel.direct === true,
-        latestMessageId: this.parts.inbound.chatLatestMessage.get(chat.id),
+        latestMessageId: this.parts.inbound.latestMessageOf(chat.id),
       }),
       deliveryId: from?.deliveryId ?? from?.messageId ?? null,
       ...(length ? { replyMode: length } : {}),
@@ -329,5 +333,46 @@ export class BotChannelReplies {
         at: this.core.now(),
       })
     }
+  }
+
+  /** Takes back the replies and chat turns the runtime file kept. */
+  restoreRuntime(runtime: BotRuntimeState): void {
+    this.channelReplies.clear()
+    for (const [botId, replies] of Object.entries(runtime.channelReplies)) {
+      if (this.core.bots.has(botId) && replies.length > 0) this.channelReplies.set(botId, replies)
+    }
+    this.chatTurnArmed.clear()
+    for (const sessionId of runtime.chatTurnArmed) this.chatTurnArmed.add(sessionId)
+    this.chatWaitNoticed.clear()
+    for (const sessionId of runtime.chatWaitNoticed) this.chatWaitNoticed.add(sessionId)
+  }
+
+  /** The replies and chat turns the runtime file keeps. */
+  runtimeState(): Pick<BotRuntimeState, 'channelReplies' | 'chatTurnArmed' | 'chatWaitNoticed'> {
+    return {
+      channelReplies: byKey(this.channelReplies, (items) => [...items]),
+      chatTurnArmed: [...this.chatTurnArmed],
+      chatWaitNoticed: [...this.chatWaitNoticed],
+    }
+  }
+
+  dispose(): void {
+    this.channelReplies.clear()
+    this.chatTurnArmed.clear()
+    this.chatWaitNoticed.clear()
+  }
+
+  /** The replies a Bot keeps for its owner to send. */
+  repliesOf(botId: string): readonly BotStoredChannelReply[] {
+    return this.channelReplies.get(botId) ?? []
+  }
+
+  /** Keeps a reply for the owner to send. */
+  holdReply(botId: string, stored: BotStoredChannelReply): void {
+    this.channelReplies.set(botId, [...(this.channelReplies.get(botId) ?? []), stored])
+  }
+
+  forgetBot(botId: string): void {
+    this.channelReplies.delete(botId)
   }
 }

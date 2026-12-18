@@ -104,8 +104,7 @@ export class BotArchive {
       }
     }
     const releasedStartupSlot = this.parts.resumes.releaseStartupAutoResumeSlot(req.id)
-    this.parts.workState.pendingRework.delete(req.id)
-    this.parts.workState.wakeBoundaries.delete(req.id)
+    this.parts.workState.forgetTurns(req.id)
     this.parts.reports.dropPendingReport(req.botId, req.id)
     delete req.cutAt
     delete req.reconnectedAt
@@ -221,9 +220,8 @@ export class BotArchive {
         req.error = null
         req.endedAt = now
       }
-      this.parts.approvals.heldAnswers.delete(req.id)
-      this.parts.workState.pendingRework.delete(req.id)
-      this.parts.workState.wakeBoundaries.delete(req.id)
+      this.parts.approvals.dropHeldAnswer(req.id)
+      this.parts.workState.forgetTurns(req.id)
       this.parts.resumes.releaseStartupAutoResumeSlot(req.id)
       delete req.cutAt
       delete req.reconnectedAt
@@ -361,18 +359,16 @@ export class BotArchive {
 
   /** Clears transient in-memory trackers for a permanently removed `BotRequest`. */
   private forgetRequestState(req: BotRequest): boolean {
-    this.parts.approvals.heldAnswers.delete(req.id)
-    this.parts.workState.pendingRework.delete(req.id)
-    this.parts.workState.wakeBoundaries.delete(req.id)
+    this.parts.approvals.dropHeldAnswer(req.id)
+    this.parts.workState.forgetTurns(req.id)
     const releasedStartupSlot = this.parts.resumes.releaseStartupAutoResumeSlot(req.id)
-    this.parts.resumes.queuedResumeOptions.delete(req.id)
-    this.parts.clocks.clocks.delete(req.id)
+    this.parts.resumes.forgetQueuedResume(req.id)
+    this.parts.clocks.dropClock(req.id)
     this.parts.reports.dropPendingReport(req.botId, req.id)
-    this.parts.stops.suppressedDeliveries.delete(req.id)
-    this.parts.folderReports.folderReported.delete(req.id)
-    this.parts.workState.readingWorkReply.delete(req.id)
-    this.parts.deliveries.deliveryCleaning.delete(req.id)
-    this.parts.workState.lastWorkTurnEndedAt.delete(req.id)
+    this.parts.stops.forgetSuppressedDelivery(req.id)
+    this.parts.folderReports.forget(req.id)
+    this.parts.workState.forgetReply(req.id)
+    this.parts.deliveries.forgetCleaning(req.id)
     this.core.requests.delete(req.id)
     return releasedStartupSlot
   }
@@ -433,7 +429,7 @@ export class BotArchive {
         throw new HostError('restricted', t('session.botWork.deleteRunning'))
       }
       if (req.sessionId) {
-        for (const perm of this.parts.workPermissions.workPermissions.values()) {
+        for (const perm of this.parts.workPermissions.tracked()) {
           if (perm.snapshot.workSessionId === req.sessionId) {
             throw new HostError('restricted', t('session.botWork.deleteRunning'))
           }

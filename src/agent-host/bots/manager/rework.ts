@@ -79,18 +79,17 @@ export class BotRework {
     options: { clearArchived: boolean },
   ): BotRequestReworkSnapshot {
     const token = Symbol('bot-rework-rearm')
-    const hadFolderReported = this.parts.folderReports.folderReported.delete(request.id)
+    const hadFolderReported = this.parts.folderReports.forget(request.id)
     const hadPendingReport = this.parts.reports.dropPendingReport(request.botId, request.id)
-    const hadSuppressedDelivery = this.parts.stops.suppressedDeliveries.delete(request.id)
-    const previousRework = this.parts.workState.pendingRework.get(request.id)
-    const heldAnswer = this.parts.approvals.heldAnswers.get(request.id)
-    this.parts.approvals.heldAnswers.delete(request.id)
-    this.parts.workState.pendingRework.delete(request.id)
-    this.parts.workState.wakeBoundaries.delete(request.id)
+    const hadSuppressedDelivery = this.parts.stops.forgetSuppressedDelivery(request.id)
+    const previousRework = this.parts.workState.reworkOf(request.id)
+    const heldAnswer = this.parts.approvals.heldAnswerOf(request.id)
+    this.parts.approvals.dropHeldAnswer(request.id)
+    this.parts.workState.forgetTurns(request.id)
     this.parts.resumes.releaseStartupAutoResumeSlot(request.id)
 
     const wasRunningUnarchived = request.status === 'running' && request.archivedAt === null
-    const knownTurnEndedAt = this.parts.workState.lastWorkTurnEndedAt.get(request.id) ?? null
+    const knownTurnEndedAt = this.parts.workState.lastTurnEndedAt(request.id) ?? null
     const localTurnEndedAt =
       request.targetHostId === null && request.sessionId
         ? (this.deps.sessions.workState?.(request.sessionId)?.lastTurnEndedAt ?? null)
@@ -154,7 +153,7 @@ export class BotRework {
     snapshot.rearmedDelivery = request.delivery
     this.reworkRearmTokens.set(request, token)
     if (!wasRunningUnarchived) {
-      this.parts.workState.pendingRework.set(request.id, {
+      this.parts.workState.setRework(request.id, {
         rearmedAt: rearmedUpdatedAt,
         priorTurnEndedAt,
         remote: request.targetHostId !== null,
@@ -212,12 +211,12 @@ export class BotRework {
     else request.escalatedEntryId = snapshot.escalatedEntryId
     if (snapshot.escalatedSessionId === undefined) delete request.escalatedSessionId
     else request.escalatedSessionId = snapshot.escalatedSessionId
-    if (snapshot.hadFolderReported) this.parts.folderReports.folderReported.add(request.id)
-    if (snapshot.hadSuppressedDelivery) this.parts.stops.suppressedDeliveries.add(request.id)
-    if (snapshot.previousRework === undefined) this.parts.workState.pendingRework.delete(request.id)
-    else this.parts.workState.pendingRework.set(request.id, snapshot.previousRework)
+    if (snapshot.hadFolderReported) this.parts.folderReports.markReported(request.id)
+    if (snapshot.hadSuppressedDelivery) this.parts.stops.suppressDelivery(request.id)
+    if (snapshot.previousRework === undefined) this.parts.workState.clearRework(request.id)
+    else this.parts.workState.setRework(request.id, snapshot.previousRework)
     if (snapshot.heldAnswer !== undefined)
-      this.parts.approvals.heldAnswers.set(request.id, snapshot.heldAnswer)
+      this.parts.approvals.holdAnswer(request.id, snapshot.heldAnswer)
     if (snapshot.hadPendingReport) {
       const bot = this.core.bots.get(request.botId)
       if (bot && !bot.paused && request.archivedAt === null && request.status !== 'cancelled') {
@@ -289,7 +288,7 @@ export class BotRework {
           await this.parts.views.emitBotChanged(this.core.bots.get(request.botId) ?? latestBot)
         if (this.core.disposed) return
         // 回滚仅同步 handoff 视图条目，不重新触发父任务汇报或终态结算。
-        for (const handoff of this.parts.handoffState.handoffs.values()) {
+        for (const handoff of this.parts.handoffState.inFlight()) {
           if (handoff.botId === request.botId && handoff.requestIds.includes(request.id)) {
             await this.parts.handoffState.syncHandoffEntry(handoff)
           }

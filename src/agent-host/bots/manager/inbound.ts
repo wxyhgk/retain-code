@@ -54,7 +54,7 @@ export class BotInbound {
    * The platform id of the latest message each private chat took, by chat id, so a reply to an
    * older one quotes it. Not kept across restarts: a reply then quotes only a reply.
    */
-  readonly chatLatestMessage = new Map<string, string | null>()
+  private readonly chatLatestMessage = new Map<string, string | null>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'platform' | 'sessions'>,
@@ -89,7 +89,7 @@ export class BotInbound {
     let today = 0
     const escalatedChatSessions = new Set<string>()
     const escalatedComputerSessions = new Set<string>()
-    for (const item of this.parts.workComputer.workComputerRequests.values()) {
+    for (const item of this.parts.workComputer.asking()) {
       if (item.botId === botId) escalatedComputerSessions.add(item.mainSessionId)
     }
     for (const req of this.core.requests.values()) {
@@ -115,7 +115,7 @@ export class BotInbound {
         active++
       }
     }
-    waiting += this.parts.channelReplies.channelReplies.get(botId)?.length ?? 0
+    waiting += this.parts.channelReplies.repliesOf(botId).length
     let chatsRunning = 0
     for (const sessionId of this.parts.chats.openChatSessions(bot)) {
       if (this.deps.sessions.isSessionRunning(sessionId)) chatsRunning++
@@ -616,11 +616,7 @@ export class BotInbound {
   ): Promise<void> {
     const src = request.source
     if (!src.channelKey || !src.chatId) return
-    if (
-      (this.parts.channelReplies.channelReplies.get(bot.id) ?? []).some(
-        (item) => item.requestId === request.id,
-      )
-    ) {
+    if (this.parts.channelReplies.repliesOf(bot.id).some((item) => item.requestId === request.id)) {
       return
     }
     const sessionId =
@@ -661,10 +657,7 @@ export class BotInbound {
       createdAt: this.core.now(),
       requestId: request.id,
     }
-    this.parts.channelReplies.channelReplies.set(bot.id, [
-      ...(this.parts.channelReplies.channelReplies.get(bot.id) ?? []),
-      stored,
-    ])
+    this.parts.channelReplies.holdReply(bot.id, stored)
     this.parts.waits.notifyBot(
       latest,
       'waiting',
@@ -673,5 +666,10 @@ export class BotInbound {
       sessionId,
     )
     await this.parts.views.emitBotChanged(this.core.bots.get(bot.id) ?? latest)
+  }
+
+  /** The platform id of the latest message a private chat took, if this host saw one. */
+  latestMessageOf(chatId: string): string | null | undefined {
+    return this.chatLatestMessage.get(chatId)
   }
 }

@@ -51,10 +51,9 @@ export class BotRemoval {
     if (!bot) throw notFound(`Bot ${botId} not found`)
 
     this.parts.mainSession.invalidateMainSessionOpening(botId)
-    this.parts.views.memoryCountCache.delete(botId)
-    this.parts.views.memoryCountInFlight.delete(botId)
+    this.parts.views.forgetMemoryCount(botId)
     const retiringMain = bot.mainSessionId
-    if (retiringMain) this.parts.mainSession.retiringMainSessions.add(retiringMain)
+    if (retiringMain) this.parts.mainSession.startRetiring(retiringMain)
     try {
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
@@ -92,37 +91,25 @@ export class BotRemoval {
         }
       }
     } finally {
-      if (retiringMain) this.parts.mainSession.retiringMainSessions.delete(retiringMain)
+      if (retiringMain) this.parts.mainSession.doneRetiring(retiringMain)
     }
-    const timer = this.parts.reports.reportTimers.get(botId)
-    if (timer) {
-      clearTimeout(timer)
-      this.parts.reports.reportTimers.delete(botId)
-    }
-    this.parts.reports.pendingReports.delete(botId)
-    this.parts.channelReplies.channelReplies.delete(botId)
+    this.parts.reports.forgetBot(botId)
+    this.parts.channelReplies.forgetBot(botId)
     this.parts.grants.clearTemporaryGrantsForBot(botId)
     for (const chat of botChats(bot)) {
       if (chat.sessionId) {
-        this.parts.siblings.siblingBriefs.delete(chat.sessionId)
-        this.parts.siblings.siblingOpeningTurns.delete(chat.sessionId)
+        this.parts.siblings.forgetBrief(chat.sessionId)
+        this.parts.siblings.endOpeningTurn(chat.sessionId)
       }
     }
     if (bot.mainSessionId) {
-      this.parts.siblings.siblingBriefs.delete(bot.mainSessionId)
-      this.parts.siblings.siblingOpeningTurns.delete(bot.mainSessionId)
+      this.parts.siblings.forgetBrief(bot.mainSessionId)
+      this.parts.siblings.endOpeningTurn(bot.mainSessionId)
     }
-    this.parts.reports.unattendedRounds.delete(botId)
-    this.parts.reports.unattendedLimitNoticed.delete(botId)
-    this.parts.reports.mainTurnQueues.delete(botId)
-    this.parts.reports.mainTurnArmed.delete(botId)
-    this.parts.memories.memoryProposals.delete(botId)
+    this.parts.memories.forgetBot(botId)
     this.parts.mainSession.invalidateMainSessionOpening(botId)
-    this.parts.views.memoryCountCache.delete(botId)
-    this.parts.views.memoryCountInFlight.delete(botId)
-    const botHandoffs = [...this.parts.handoffState.handoffs.values()].filter(
-      (h) => h.botId === botId,
-    )
+    this.parts.views.forgetMemoryCount(botId)
+    const botHandoffs = [...this.parts.handoffState.inFlight()].filter((h) => h.botId === botId)
     for (const handoff of botHandoffs) {
       await this.parts.handoffState.settleHandoff(
         handoff,
@@ -134,8 +121,7 @@ export class BotRemoval {
     let releasedStartupSlot = false
     for (const [reqId, req] of this.core.requests.entries()) {
       if (req.botId === botId) {
-        if (this.parts.resumes.startupAutoResuming.delete(reqId)) releasedStartupSlot = true
-        this.parts.resumes.queuedResumeOptions.delete(reqId)
+        if (this.parts.resumes.releaseStartupAutoResumeSlot(reqId)) releasedStartupSlot = true
         this.core.requests.delete(reqId)
       }
     }
@@ -145,18 +131,12 @@ export class BotRemoval {
       this.deps.webhooks?.changed()
       for (const hook of bot.webhooks) this.parts.webhooks.forgetWebhookSecret(hook.id)
     }
-    this.parts.webhooks.webhookDeliveries.delete(botId)
-    let hadShownPort = false
-    for (const [portId, shownId] of this.parts.front.shownBots.entries()) {
-      if (shownId === botId) {
-        this.parts.front.shownBots.delete(portId)
-        hadShownPort = true
-      }
-    }
+    this.parts.webhooks.forgetDeliveries(botId)
+    const hadShownPort = this.parts.front.forgetBot(botId)
     if (hadShownPort && bot.mainSessionId) {
       this.deps.sessions.shownChanged?.(bot.mainSessionId)
     }
-    await this.parts.records.botWrites.get(botId)?.catch(() => {})
+    await this.parts.records.settledWrite(botId)
     await this.core.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
     await Promise.all([

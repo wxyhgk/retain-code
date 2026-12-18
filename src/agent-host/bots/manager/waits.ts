@@ -17,7 +17,7 @@ const WAIT_HOST_MS = 24 * 60 * 60_000
 
 export class BotWaits {
   /** Fires when the soonest work waiting for a computer expires. */
-  waitTimer: ReturnType<typeof setTimeout> | null = null
+  private waitTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'notify' | 'queueExpireMs' | 'waitHostMs'>,
@@ -209,5 +209,10 @@ export class BotWaits {
         await this.parts.workState.finishRequest(bot, request, prevStatus)
       }
     }
+  }
+
+  dispose(): void {
+    if (this.waitTimer) clearTimeout(this.waitTimer)
+    this.waitTimer = null
   }
 }

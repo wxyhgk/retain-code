@@ -71,3 +71,8 @@ export function isQueueFull(error: unknown): error is HostError {
     (error.data as { reason?: unknown }).reason === 'queue_full'
   )
 }
+
+/** A map's entries as a plain object for the runtime file, each value picked as it is kept. */
+export function byKey<T, U>(map: Map<string, T>, pick: (value: T) => U): Record<string, U> {
+  return Object.fromEntries([...map.entries()].map(([key, value]) => [key, pick(value)]))
+}

@@ -9,11 +9,11 @@ import type { BotParts } from './parts'
 
 export class BotStops {
   /** Ref-counted `${hostId ?? ''}\0${sessionId}` keys currently inside `stop_session`. */
-  readonly stoppingSessions = new Map<string, number>()
+  private readonly stoppingSessions = new Map<string, number>()
   /** Active `beginSessionStop` guards keyed by stopId for leak-free release. */
-  readonly activeStops = new Map<string, { keys: string[]; requestIds: string[] }>()
+  private readonly activeStops = new Map<string, { keys: string[]; requestIds: string[] }>()
   /** Request IDs whose in-flight delivery was interrupted by `beginSessionStop`. */
-  readonly suppressedDeliveries = new Set<string>()
+  private readonly suppressedDeliveries = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions'>,
@@ -55,9 +55,8 @@ export class BotStops {
     request.escalatedSessionId = null
     request.summary = null
     request.error = null
-    this.parts.approvals.heldAnswers.delete(request.id)
-    this.parts.workState.pendingRework.delete(request.id)
-    this.parts.workState.wakeBoundaries.delete(request.id)
+    this.parts.approvals.dropHeldAnswer(request.id)
+    this.parts.workState.forgetTurns(request.id)
     const releasedStartupSlot = this.parts.resumes.releaseStartupAutoResumeSlot(request.id)
     delete request.cutAt
     delete request.reconnectedAt
@@ -167,7 +166,7 @@ export class BotStops {
     )
     for (const req of matched) {
       if (req.sessionId) keys.add(this.stopSessionKey(req.targetHostId, req.sessionId))
-      if (this.parts.workState.readingWorkReply.has(req.id)) {
+      if (this.parts.workState.isReadingReply(req.id)) {
         this.suppressedDeliveries.add(req.id)
         requestIds.push(req.id)
       }
@@ -202,11 +201,7 @@ export class BotStops {
   cancelSessionStop(stopId: string): void {
     const { requestIds, localSessionIds } = this.releaseStopGuard(stopId)
     for (const id of requestIds) this.suppressedDeliveries.delete(id)
-    for (const [botId, items] of this.parts.reports.pendingReports) {
-      if (items.length > 0 && !this.parts.reports.reportTimers.has(botId)) {
-        this.parts.reports.armReportTimer(botId)
-      }
-    }
+    this.parts.reports.rearmReportTimers()
     // Re-check local sessions whose terminal updates may have been ignored while the stop guard was active.
     if (localSessionIds.length > 0) {
       void this.parts.reconcile
@@ -243,7 +238,7 @@ export class BotStops {
     for (const request of matched) {
       const bot = this.core.bots.get(request.botId)
       const droppedPending = this.parts.reports.dropPendingReport(request.botId, request.id)
-      const wasReading = this.parts.workState.readingWorkReply.has(request.id)
+      const wasReading = this.parts.workState.isReadingReply(request.id)
       const wasSuppressed = this.suppressedDeliveries.delete(request.id)
       const reportChat = bot ? this.parts.chats.chatSessionOfRequest(bot, request) : null
       const droppedMain =
@@ -270,7 +265,7 @@ export class BotStops {
         Boolean(request.parentRequestId) &&
         parent !== undefined &&
         !BOT_TERMINAL_STATUSES.has(parent.status) &&
-        !this.parts.folderReports.folderReported.has(request.id)
+        !this.parts.folderReports.isReported(request.id)
       const shouldCancel =
         !BOT_TERMINAL_STATUSES.has(request.status) ||
         droppedPending ||
@@ -289,8 +284,7 @@ export class BotStops {
       request.escalatedSessionId = null
       request.summary = null
       request.error = null
-      this.parts.workState.pendingRework.delete(request.id)
-      this.parts.workState.wakeBoundaries.delete(request.id)
+      this.parts.workState.forgetTurns(request.id)
       this.parts.resumes.releaseStartupAutoResumeSlot(request.id)
       delete request.cutAt
       delete request.reconnectedAt
@@ -306,7 +300,7 @@ export class BotStops {
           matchedIds.has(request.parentRequestId) ||
           (parent !== undefined && BOT_TERMINAL_STATUSES.has(parent.status))
         if (stoppedByParent) {
-          this.parts.folderReports.folderReported.add(request.id)
+          this.parts.folderReports.markReported(request.id)
         }
       }
 
@@ -334,11 +328,7 @@ export class BotStops {
     }
 
     // Re-arm report timers for any unrelated pending reports that were deferred during the stop.
-    for (const [botId, items] of this.parts.reports.pendingReports) {
-      if (items.length > 0 && !this.parts.reports.reportTimers.has(botId)) {
-        this.parts.reports.armReportTimer(botId)
-      }
-    }
+    this.parts.reports.rearmReportTimers()
 
     if (cancelledRequests.length > 0) {
       await this.parts.records.persistRequests()
@@ -363,5 +353,21 @@ export class BotStops {
       }
       this.parts.queue.scheduleDrainForBots(drainBotIds)
     }
+  }
+
+  dispose(): void {
+    this.stoppingSessions.clear()
+    this.activeStops.clear()
+    this.suppressedDeliveries.clear()
+  }
+
+  /** Keeps a request's delivery from going out while its session is stopped. */
+  suppressDelivery(requestId: string): void {
+    this.suppressedDeliveries.add(requestId)
+  }
+
+  /** Lets a request's delivery go out again; true when it had been held. */
+  forgetSuppressedDelivery(requestId: string): boolean {
+    return this.suppressedDeliveries.delete(requestId)
   }
 }

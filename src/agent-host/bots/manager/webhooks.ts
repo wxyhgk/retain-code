@@ -25,6 +25,7 @@ import {
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from '../../errors'
 import { t } from '../../i18n'
+import type { BotRuntimeState } from '../storage'
 import {
   checkWebhookAuth,
   newWebhookId,
@@ -37,7 +38,7 @@ import {
 } from '../webhooks'
 import type { BotCore } from './core'
 import type { BotManagerDeps, BotWebhookDeps } from './deps'
-import { ASKED_CHARS, isQueueFull } from './helpers'
+import { ASKED_CHARS, byKey, isQueueFull } from './helpers'
 import type { BotParts } from './parts'
 import { WatchedMap } from './watched'
 
@@ -142,10 +143,10 @@ function withWebhookFields(
 
 export class BotWebhooks {
   /** The latest calls of each Bot's webhook entries, the newest first. */
-  readonly webhookDeliveries = new WatchedMap<string, BotWebhookDelivery[]>(() =>
+  private readonly webhookDeliveries = new WatchedMap<string, BotWebhookDelivery[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
-  readonly retryCancels = new Set<() => void>()
+  private readonly retryCancels = new Set<() => void>()
   /** Kettu signatures of webhook calls already taken, until they could no longer be valid. */
   private readonly seenSignatures = new Map<string, number>()
   /** Webhook work being started, by entry and key, which a call with the same key waits for. */
@@ -479,8 +480,7 @@ export class BotWebhooks {
     const known =
       project.hostId === null
         ? this.deps.platform
-        : this.parts.targets.remoteTargetsCache.find((item) => item.hostId === project.hostId)
-            ?.platform
+        : this.parts.targets.knownTargets().find((item) => item.hostId === project.hostId)?.platform
     // A computer not seen yet is checked as each system would compare its paths.
     const platforms: Platform[] = known ? [known] : ['linux', 'darwin', 'win32']
     return platforms.some((platform) =>
@@ -683,5 +683,35 @@ export class BotWebhooks {
       }
       this.retryCancels.add(cancel)
     })
+  }
+
+  /** Takes back the calls the runtime file kept, of the entries the Bots still have. */
+  restoreRuntime(runtime: BotRuntimeState): void {
+    this.webhookDeliveries.clear()
+    for (const [botId, deliveries] of Object.entries(runtime.webhookDeliveries)) {
+      const hooks = new Set((this.core.bots.get(botId)?.webhooks ?? []).map((hook) => hook.id))
+      const kept = deliveries.filter((delivery) => hooks.has(delivery.webhookId))
+      if (kept.length > 0) this.webhookDeliveries.set(botId, kept)
+    }
+  }
+
+  /** The calls the runtime file keeps. */
+  runtimeState(): Pick<BotRuntimeState, 'webhookDeliveries'> {
+    return { webhookDeliveries: byKey(this.webhookDeliveries, (items) => [...items]) }
+  }
+
+  /** Stops the retries waiting to send a result again. */
+  dispose(): void {
+    for (const cancel of this.retryCancels) cancel()
+    this.retryCancels.clear()
+  }
+
+  /** The latest calls of a Bot's webhook entries, the newest first. */
+  deliveriesOf(botId: string): BotWebhookDelivery[] {
+    return this.webhookDeliveries.get(botId) ?? []
+  }
+
+  forgetDeliveries(botId: string): void {
+    this.webhookDeliveries.delete(botId)
   }
 }

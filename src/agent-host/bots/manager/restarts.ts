@@ -48,9 +48,8 @@ export class BotRestarts {
     request.waitingTitle = null
     request.escalatedEntryId = null
     request.escalatedSessionId = null
-    this.parts.approvals.heldAnswers.delete(request.id)
-    this.parts.workState.pendingRework.delete(request.id)
-    this.parts.workState.wakeBoundaries.delete(request.id)
+    this.parts.approvals.dropHeldAnswer(request.id)
+    this.parts.workState.forgetTurns(request.id)
     this.parts.resumes.releaseStartupAutoResumeSlot(request.id)
     delete request.delivery
     delete request.cutAt
@@ -116,7 +115,7 @@ export class BotRestarts {
       this.parts.queue.clearWait(request)
       delete request.queuedSince
       delete request.queueAt
-      this.parts.resumes.queuedResumeOptions.delete(request.id)
+      this.parts.resumes.forgetQueuedResume(request.id)
       return this.resumeInterruptedWaiting(bot, request)
     }
     return this.restartPending(bot, request, { keepWaiting: false })
@@ -154,10 +153,10 @@ export class BotRestarts {
     const priorTurnEndedAt =
       request.targetHostId === null
         ? (this.deps.sessions.workState?.(request.sessionId)?.lastTurnEndedAt ??
-          this.parts.workState.lastWorkTurnEndedAt.get(request.id) ??
+          this.parts.workState.lastTurnEndedAt(request.id) ??
           null)
         : null
-    this.parts.workState.wakeBoundaries.set(request.id, { wokeAt: now, priorTurnEndedAt })
+    this.parts.workState.noteWake(request.id, { wokeAt: now, priorTurnEndedAt })
     const from = resumeFrom(bot, 'cut')
     try {
       if (request.targetHostId === null) {
@@ -178,7 +177,7 @@ export class BotRestarts {
       }
     } catch {
       // 原会话已无法接收续跑指令，回退到干净重新发起新会话。
-      this.parts.workState.wakeBoundaries.delete(request.id)
+      this.parts.workState.clearWake(request.id)
       request.status = prevStatus
       return this.restartPending(bot, request, { keepWaiting: false })
     }

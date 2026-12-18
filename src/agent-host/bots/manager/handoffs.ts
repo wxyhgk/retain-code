@@ -272,7 +272,7 @@ export class BotHandoffs {
       createdAt: now,
       updatedAt: now,
     }
-    this.parts.handoffState.handoffs.set(record.id, record)
+    this.parts.handoffState.track(record)
     await this.parts.handoffState.persistHandoffs()
     await this.parts.handoffState.emitHandoffBots(record)
     const forwarded = this.handoffPrompt(record, params)
@@ -344,7 +344,7 @@ export class BotHandoffs {
       createdAt: now,
       updatedAt: now,
     }
-    this.parts.handoffState.handoffs.set(record.id, record)
+    this.parts.handoffState.track(record)
     this.startingHandoffs.add(record.id)
     // Who handed it, for the Bot's Tasks when no Bot did: the session's title, shown only.
     const senderLabel =
@@ -397,7 +397,7 @@ export class BotHandoffs {
   /** The hand-off in flight a request's source says it serves. */
   handoffOfSource(source: BotRequestSource | undefined): BotHandoffRecord | undefined {
     if (source?.kind !== 'handoff' || !source.handoffId) return undefined
-    return this.parts.handoffState.handoffs.get(source.handoffId)
+    return this.parts.handoffState.handoffOf(source.handoffId)
   }
 
   /** Ties a hand-off to the work request it runs as. */
@@ -429,7 +429,7 @@ export class BotHandoffs {
     ) {
       return null
     }
-    const record = [...this.parts.handoffState.handoffs.values()].find(
+    const record = [...this.parts.handoffState.inFlight()].find(
       (item) => item.requestId === request.id,
     )
     if (!record) {
@@ -493,7 +493,7 @@ export class BotHandoffs {
       const slot = this.parts.reports.activeMainTurn(bot.id)
       const handoff =
         slot && slot.kind !== 'other'
-          ? this.parts.handoffState.handoffs.get(slot.handoffId)
+          ? this.parts.handoffState.handoffOf(slot.handoffId)
           : undefined
       if (handoff?.callerLevel) return { kind: 'handoff', callerLevel: handoff.callerLevel }
       return { kind: 'owner' }

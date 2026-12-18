@@ -680,17 +680,13 @@ export class BotTargetAccess {
       }
     } else if (!params.oneDispatch) {
       const key = this.parts.grants.temporaryGrantKey(bot.id, params.sessionId)
-      const prev = this.parts.grants.temporaryGrants.get(key) ?? []
-      this.parts.grants.temporaryGrants.set(key, [
-        ...prev,
-        {
-          hostId: host.hostId,
-          projectMode: params.projectMode,
-          projectPaths:
-            params.projectMode === 'all_projects' ? [] : unlockedProjects.map((p) => p.path),
-          level,
-        },
-      ])
+      this.parts.grants.addTemporaryGrant(key, {
+        hostId: host.hostId,
+        projectMode: params.projectMode,
+        projectPaths:
+          params.projectMode === 'all_projects' ? [] : unlockedProjects.map((p) => p.path),
+        level,
+      })
       this.deps.sessions.markBotContextDirty?.(params.sessionId)
     }
 
@@ -1035,16 +1031,13 @@ export class BotTargetAccess {
     }
     if (params.oneDispatch) return
     const key = this.parts.grants.temporaryGrantKey(bot.id, params.sessionId)
-    this.parts.grants.temporaryGrants.set(key, [
-      ...(this.parts.grants.temporaryGrants.get(key) ?? []),
-      {
-        hostId: host.hostId,
-        projectMode: 'selected_projects',
-        projectPaths: [],
-        folderPaths: [folder.path],
-        level,
-      },
-    ])
+    this.parts.grants.addTemporaryGrant(key, {
+      hostId: host.hostId,
+      projectMode: 'selected_projects',
+      projectPaths: [],
+      folderPaths: [folder.path],
+      level,
+    })
   }
 
   private homeDir(): string {
@@ -1053,7 +1046,7 @@ export class BotTargetAccess {
 
   /** Rejects any high-risk system, root, home, secret, or Kettu data folder before persisting Bot config. */
   assertSafeAuthorizedHostFolders(hosts: readonly BotAuthorizedHost[]): void {
-    const cachedById = new Map(this.parts.targets.remoteTargetsCache.map((t) => [t.hostId, t]))
+    const cachedById = new Map(this.parts.targets.knownTargets().map((t) => [t.hostId, t]))
     for (const host of hosts) {
       if (!host.extraFolders || host.extraFolders.length === 0) continue
       const isLocal = host.hostId === null

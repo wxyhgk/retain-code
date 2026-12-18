@@ -26,7 +26,7 @@ export interface BotChatTitleRollback {
 
 export class BotChatTitles {
   /** 记录每个 Bot 对话最近一次由任务自动改名的令牌，用于失败回滚与并发防覆盖。 */
-  readonly chatTitleTokens = new Map<string, symbol>()
+  private readonly chatTitleTokens = new Map<string, symbol>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions' | 'settings'>,
@@ -63,7 +63,7 @@ export class BotChatTitles {
     }
   }
 
-  chatTitleKey(botId: string, chatId: string): string {
+  private chatTitleKey(botId: string, chatId: string): string {
     return `${botId}::${chatId}`
   }
 
@@ -90,11 +90,8 @@ export class BotChatTitles {
       return true
     }
     if (botId) {
-      if (this.parts.mainSession.mainSessionOpening.has(botId)) return true
-      const prefix = `${botId}::`
-      for (const key of this.parts.chats.chatSessionOpening.keys()) {
-        if (key.startsWith(prefix)) return true
-      }
+      if (this.parts.mainSession.isOpening(botId)) return true
+      if (this.parts.chats.isOpeningChat(botId)) return true
     }
     return false
   }
@@ -251,5 +248,14 @@ export class BotChatTitles {
       }
     }
     return restored
+  }
+
+  dispose(): void {
+    this.chatTitleTokens.clear()
+  }
+
+  /** Forgets the title a task gave a chat, so it is neither rolled back nor kept. */
+  dropTitleToken(botId: string, chatId: string): void {
+    this.chatTitleTokens.delete(this.chatTitleKey(botId, chatId))
   }
 }

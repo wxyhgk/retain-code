@@ -24,10 +24,10 @@ import type { BotParts } from './parts'
 
 export class BotMainSession {
   /** Deduplicates concurrent `ensureMainSession` calls per Bot and tracks reset/delete generations. */
-  readonly mainSessionOpening = new Map<string, Promise<string>>()
+  private readonly mainSessionOpening = new Map<string, Promise<string>>()
   private readonly mainSessionGen = new Map<string, number>()
   /** Main sessions currently being retired or deleted by BotManager itself. */
-  readonly retiringMainSessions = new Set<string>()
+  private readonly retiringMainSessions = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
@@ -241,13 +241,7 @@ export class BotMainSession {
           updatedAt: now,
         })
         this.core.bots.set(botId, updated)
-        let hasShownPort = false
-        for (const shownId of this.parts.front.shownBots.values()) {
-          if (shownId === botId) {
-            hasShownPort = true
-            break
-          }
-        }
+        const hasShownPort = this.parts.front.showsBot(botId)
         if (hasShownPort) {
           this.deps.sessions.shownChanged?.(sessionId)
         }
@@ -285,17 +279,14 @@ export class BotMainSession {
     const bot = this.core.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     this.invalidateMainSessionOpening(botId)
-    this.parts.views.memoryCountCache.delete(botId)
-    this.parts.views.memoryCountInFlight.delete(botId)
+    this.parts.views.forgetMemoryCount(botId)
     const previousMainSessionId = bot.mainSessionId
     let updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.core.now() }
     if (previousMainSessionId) {
       const currentDefault = botDefaultChat(bot)
       // 先将旧默认槽位的 sessionId 清空，再把已有对话内容沉淀为一条普通 user 对话保留下来。
       if (currentDefault && currentDefault.sessionId === previousMainSessionId) {
-        this.parts.chatTitles.chatTitleTokens.delete(
-          this.parts.chatTitles.chatTitleKey(botId, currentDefault.id),
-        )
+        this.parts.chatTitles.dropTitleToken(botId, currentDefault.id)
         const clearedDefault: BotChat = { ...currentDefault, sessionId: null, title: '' }
         delete clearedDefault.titleManuallySet
         updated = this.parts.chats.withChat(updated, clearedDefault)
@@ -332,8 +323,7 @@ export class BotMainSession {
       this.deps.sessions.shownChanged?.(previousMainSessionId)
     }
     await this.parts.records.persistBot(botId)
-    this.parts.reports.unattendedRounds.delete(botId)
-    this.parts.reports.unattendedLimitNoticed.delete(botId)
+    this.parts.reports.forgetUnattended(botId)
     await this.parts.handoffState.handleMainSessionResetForHandoffs(botId)
     return this.parts.views.emitBotChanged(this.core.bots.get(botId)!)
   }
@@ -380,15 +370,14 @@ export class BotMainSession {
       emit: false,
       ...(options.start ? { start: options.start } : {}),
     })
-    this.parts.reports.unattendedRounds.set(bot.id, 0)
-    this.parts.reports.unattendedLimitNoticed.delete(bot.id)
-    this.parts.siblings.siblingOpeningTurns.delete(sessionId)
+    this.parts.reports.resetUnattended(bot.id)
+    this.parts.siblings.endOpeningTurn(sessionId)
     this.parts.queries.recordBotWork(bot.id)
 
     if (options.trackAsOther) {
       this.parts.reports.enqueueMainTurn(bot.id, sessionId, { kind: 'other' })
     }
-    this.parts.reports.mainTurnArmed.add(bot.id)
+    this.parts.reports.armMainTurn(bot.id)
     try {
       if (
         options.sender &&
@@ -409,5 +398,23 @@ export class BotMainSession {
     }
     const view = await this.parts.views.emitBotChanged(this.core.bots.get(bot.id)!)
     return { sessionId, bot: view }
+  }
+
+  /** Whether the Bot itself is retiring this main session, so its removal is no news. */
+  isRetiring(sessionId: string): boolean {
+    return this.retiringMainSessions.has(sessionId)
+  }
+
+  startRetiring(sessionId: string): void {
+    this.retiringMainSessions.add(sessionId)
+  }
+
+  doneRetiring(sessionId: string): void {
+    this.retiringMainSessions.delete(sessionId)
+  }
+
+  /** Whether a Bot's main session is being opened right now. */
+  isOpening(botId: string): boolean {
+    return this.mainSessionOpening.has(botId)
   }
 }

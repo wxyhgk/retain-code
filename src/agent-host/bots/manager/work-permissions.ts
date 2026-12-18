@@ -172,13 +172,13 @@ function remoteToolEntryToSnapshot(
 
 export class BotWorkPermissions {
   /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
-  readonly workPermissions = new Map<string, TrackedWorkPermission>()
+  private readonly workPermissions = new Map<string, TrackedWorkPermission>()
   /** Index of escalated work-session requests by permission requestId for fast answer routing. */
-  readonly escalatedByRequestId = new Map<string, TrackedWorkPermission>()
+  private readonly escalatedByRequestId = new Map<string, TrackedWorkPermission>()
   /** 正在处理中的工作会话审批请求（按 requestId 索引），防止跨端/主对话与工作会话并发重复提交。 */
-  readonly answeringWorkPermissions = new Map<string, FromDevice | null>()
+  private readonly answeringWorkPermissions = new Map<string, FromDevice | null>()
   /** 正在收口落盘中的工作会话权限结算任务（按 workPermissionKey 索引），确保重复调用共享同一次等待。 */
-  readonly settlingWorkPermissions = new Map<string, Promise<void>>()
+  private readonly settlingWorkPermissions = new Map<string, Promise<void>>()
   /** Prevents overlapping remote `sessions.requests` polls for the same work session. */
   private readonly remoteRequestSyncs = new Set<string>()
 
@@ -277,7 +277,7 @@ export class BotWorkPermissions {
 
     this.workPermissions.set(key, tracked)
 
-    const rounds = this.parts.reports.unattendedRounds.get(bot.id) ?? 0
+    const rounds = this.parts.reports.unattendedRoundsOf(bot.id)
     if (
       bot.paused ||
       this.parts.handoffs.isWorkHandoffRequest(req) ||
@@ -338,8 +338,8 @@ export class BotWorkPermissions {
       }
       tracked.wakeDispatched = true
       if (chatSessionId === this.core.bots.get(bot.id)?.mainSessionId)
-        this.parts.reports.mainTurnArmed.add(bot.id)
-      this.parts.reports.unattendedRounds.set(bot.id, rounds + 1)
+        this.parts.reports.armMainTurn(bot.id)
+      this.parts.reports.setUnattendedRounds(bot.id, rounds + 1)
     } catch (error) {
       this.deps.log(
         'warn',
@@ -431,16 +431,6 @@ export class BotWorkPermissions {
     }
   }
 
-  /** 按权限 requestId 查询是否已有因槽位暂满而暂存的用户审批答案。 */
-  private findHeldAnswerByRequestId(
-    requestId: string,
-  ): { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | null {
-    for (const held of this.parts.approvals.heldAnswers.values()) {
-      if (held.requestId === requestId) return held
-    }
-    return null
-  }
-
   /** 构造携带抢先处理设备信息的重复审批幂等错误。 */
   private alreadyAnsweredError(device: FromDevice | null): HostError {
     return new HostError('not_found', t('session.waiting.permission.answered'), {
@@ -459,7 +449,7 @@ export class BotWorkPermissions {
     const bot = this.core.bots.get(tracked.botId)
     const req = this.core.requests.get(tracked.botRequestId)
     if (req && isReleased(req)) {
-      const existingHeld = this.parts.approvals.heldAnswers.get(req.id)
+      const existingHeld = this.parts.approvals.heldAnswerOf(req.id)
       if (existingHeld) {
         throw this.alreadyAnsweredError(existingHeld.device ?? null)
       }
@@ -482,7 +472,7 @@ export class BotWorkPermissions {
           ...(answer.note ? { note: answer.note } : {}),
           ...(device ? { device } : {}),
         }
-        this.parts.approvals.heldAnswers.set(req.id, {
+        this.parts.approvals.holdAnswer(req.id, {
           requestId,
           answer,
           ...(device ? { device } : {}),
@@ -532,7 +522,7 @@ export class BotWorkPermissions {
       const tracked = this.escalatedByRequestId.get(requestId)
       const bot = tracked ? this.core.bots.get(tracked.botId) : undefined
       if (!tracked || !bot || tracked.escalatedSessionId !== chatSessionId) {
-        const held = this.findHeldAnswerByRequestId(requestId)
+        const held = this.parts.approvals.findHeldAnswerByRequestId(requestId)
         if (held) throw this.alreadyAnsweredError(held.device ?? null)
         throw notFound(t('session.waiting.permission.gone'))
       }
@@ -560,7 +550,7 @@ export class BotWorkPermissions {
       await this.parts.lifecycle.load()
       const tracked = this.workPermissions.get(workPermissionKey(workSessionId, requestId))
       if (!tracked) {
-        const held = this.findHeldAnswerByRequestId(requestId)
+        const held = this.parts.approvals.findHeldAnswerByRequestId(requestId)
         if (held) throw this.alreadyAnsweredError(held.device ?? null)
         return null
       }
@@ -698,7 +688,7 @@ export class BotWorkPermissions {
     for (const item of this.workPermissions.values()) {
       if (item.workSessionId === workSessionId && item.state === 'escalated') return true
     }
-    for (const item of this.parts.workComputer.workComputerRequests.values()) {
+    for (const item of this.parts.workComputer.asking()) {
       if (item.workSessionId === workSessionId) return true
     }
     return false
@@ -879,6 +869,43 @@ export class BotWorkPermissions {
       }
     } finally {
       this.remoteRequestSyncs.delete(workSessionId)
+    }
+  }
+
+  dispose(): void {
+    this.answeringWorkPermissions.clear()
+    this.settlingWorkPermissions.clear()
+  }
+
+  /** The permission requests tracked from Bot work sessions, as they are now. */
+  tracked(): IterableIterator<TrackedWorkPermission> {
+    return this.workPermissions.values()
+  }
+
+  /** Cards and wake-ups of an archived chat's work move to the main chat. */
+  async moveChatCardsToMain(botId: string, chatSessionId: string): Promise<void> {
+    for (const tracked of this.tracked()) {
+      if (tracked.botId !== botId) continue
+      if (tracked.state === 'escalated' && tracked.escalatedSessionId === chatSessionId) {
+        this.deps.sessions.settleBotWorkRequestEntry?.(
+          chatSessionId,
+          tracked.snapshot.requestId,
+          'withdrawn',
+        )
+        if (this.escalatedByRequestId.get(tracked.snapshot.requestId) === tracked) {
+          this.escalatedByRequestId.delete(tracked.snapshot.requestId)
+        }
+        tracked.state = 'handling'
+        tracked.escalatedEntryId = null
+        tracked.escalatedSessionId = null
+        tracked.chatSessionId = null
+        await this.escalateTrackedPermission(tracked, {
+          ...(tracked.waitingTitle ? { title: tracked.waitingTitle } : {}),
+        })
+      } else if (tracked.state === 'handling' && tracked.chatSessionId === chatSessionId) {
+        tracked.chatSessionId = null
+        await this.escalateTrackedPermission(tracked)
+      }
     }
   }
 }

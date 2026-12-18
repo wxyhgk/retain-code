@@ -18,20 +18,21 @@ import {
   type BotTemporaryGrant,
 } from '@shared/bots'
 import { invalidParams, notFound } from '../../errors'
-import type { BotTemporarySshGrant } from '../storage'
+import type { BotRuntimeState, BotTemporarySshGrant } from '../storage'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 import { WatchedMap } from './watched'
 import type { TrackedWorkPermission } from './work-permissions'
+import { byKey } from './helpers'
 
 export class BotGrants {
   /** Ephemeral in-memory "Allow once" grants keyed by `${botId}::${sessionId}` (never persisted). */
-  readonly temporaryGrants = new WatchedMap<string, BotTemporaryGrant[]>(() =>
+  private readonly temporaryGrants = new WatchedMap<string, BotTemporaryGrant[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
   /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
-  readonly temporarySshGrants = new WatchedMap<string, BotTemporarySshGrant[]>(() =>
+  private readonly temporarySshGrants = new WatchedMap<string, BotTemporarySshGrant[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
 
@@ -231,5 +232,35 @@ export class BotGrants {
       else if (wanted === 'exec') servers[at] = { serverId: grant.serverId, level: 'exec' }
     }
     return { botName: bot.name, servers, canExec }
+  }
+
+  /** Takes back the grants the runtime file kept. */
+  restoreRuntime(runtime: BotRuntimeState): void {
+    this.temporaryGrants.clear()
+    for (const [key, grants] of Object.entries(runtime.temporaryGrants)) {
+      if (grants.length > 0) this.temporaryGrants.set(key, grants)
+    }
+    this.temporarySshGrants.clear()
+    for (const [key, grants] of Object.entries(runtime.temporarySshGrants)) {
+      if (grants.length > 0) this.temporarySshGrants.set(key, grants)
+    }
+  }
+
+  /** The grants the runtime file keeps. */
+  runtimeState(): Pick<BotRuntimeState, 'temporaryGrants' | 'temporarySshGrants'> {
+    return {
+      temporaryGrants: byKey(this.temporaryGrants, (items) => [...items]),
+      temporarySshGrants: byKey(this.temporarySshGrants, (items) => [...items]),
+    }
+  }
+
+  dispose(): void {
+    this.temporaryGrants.clear()
+    this.temporarySshGrants.clear()
+  }
+
+  /** Allows a target once more for the chat or session the key names. */
+  addTemporaryGrant(key: string, grant: BotTemporaryGrant): void {
+    this.temporaryGrants.set(key, [...(this.temporaryGrants.get(key) ?? []), grant])
   }
 }

@@ -25,10 +25,10 @@ const BOT_HANDOFF_VIEW_MAX = 100
 
 export class BotHandoffState {
   /** In-flight @Bot handoffs tracked independently by handoff ID and persisted across restarts. */
-  readonly handoffs = new Map<string, BotHandoffRecord>()
+  private readonly handoffs = new Map<string, BotHandoffRecord>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
-  handoffHistory: BotHandoffView[] = []
-  handoffsWrite: Promise<void> = Promise.resolve()
+  private handoffHistory: BotHandoffView[] = []
+  private handoffsWrite: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'platform' | 'sessions'>,
@@ -365,7 +365,7 @@ export class BotHandoffState {
       this.parts.reports.enqueueMainTurn(sourceMainBotId, handoff.sourceSessionId, {
         kind: 'other',
       })
-      this.parts.reports.mainTurnArmed.add(sourceMainBotId)
+      this.parts.reports.armMainTurn(sourceMainBotId)
     }
     try {
       const delivered = await deliver(handoff.sourceSessionId, text, from)
@@ -374,19 +374,11 @@ export class BotHandoffState {
         await this.deps.sessions.showReport?.(handoff.sourceSessionId, text, from)
       }
       if (sourceMainBotId && delivered === false) {
-        const queue = this.parts.reports.mainTurnQueues.get(sourceMainBotId)
-        if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
-          queue.pop()
-          if (queue.length === 0) this.parts.reports.mainTurnQueues.delete(sourceMainBotId)
-        }
+        this.parts.reports.dropLastOtherTurn(sourceMainBotId)
       }
     } catch (error) {
       if (sourceMainBotId) {
-        const queue = this.parts.reports.mainTurnQueues.get(sourceMainBotId)
-        if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
-          queue.pop()
-          if (queue.length === 0) this.parts.reports.mainTurnQueues.delete(sourceMainBotId)
-        }
+        this.parts.reports.dropLastOtherTurn(sourceMainBotId)
       }
       this.deps.log(
         'warn',
@@ -486,8 +478,7 @@ export class BotHandoffState {
   }
 
   async handleMainSessionResetForHandoffs(botId: string): Promise<void> {
-    this.parts.reports.mainTurnQueues.delete(botId)
-    this.parts.reports.mainTurnArmed.delete(botId)
+    this.parts.reports.forgetMainTurnsOf(botId)
     // Jobs handed over through the tools run in sessions of their own, untouched by the chat.
     const matching = [...this.handoffs.values()].filter(
       (h) => h.botId === botId && !this.parts.handoffs.isWorkHandoff(h),
@@ -567,7 +558,7 @@ export class BotHandoffState {
             kind: 'handoff_summary',
             handoffId: handoff.id,
           })
-          this.parts.reports.mainTurnArmed.add(bot.id)
+          this.parts.reports.armMainTurn(bot.id)
         } else {
           await this.settleHandoffFromRequests(handoff, { persist: false })
           dirty = true
@@ -591,7 +582,7 @@ export class BotHandoffState {
           kind: 'handoff_initial',
           handoffId: handoff.id,
         })
-        this.parts.reports.mainTurnArmed.add(bot.id)
+        this.parts.reports.armMainTurn(bot.id)
       } else {
         await this.settleHandoff(
           handoff,
@@ -605,5 +596,41 @@ export class BotHandoffState {
     if (dirty) {
       await this.persistHandoffs()
     }
+  }
+
+  /** The write of the hand-offs in flight, for shutdown to wait for. */
+  writes(): Promise<void>[] {
+    return [this.handoffsWrite]
+  }
+
+  /** Takes back the hand-offs that ended, as the ledger kept them. */
+  restoreHistory(history: BotHandoffView[]): void {
+    this.handoffHistory = history
+  }
+
+  /** Takes back the hand-offs in flight, as the ledger kept them. */
+  restore(stored: readonly BotHandoffRecord[]): void {
+    this.handoffs.clear()
+    for (const handoff of stored) {
+      this.handoffs.set(handoff.id, handoff)
+    }
+  }
+
+  isInFlight(handoffId: string): boolean {
+    return this.handoffs.has(handoffId)
+  }
+
+  /** The hand-offs in flight. */
+  inFlight(): IterableIterator<BotHandoffRecord> {
+    return this.handoffs.values()
+  }
+
+  handoffOf(handoffId: string): BotHandoffRecord | undefined {
+    return this.handoffs.get(handoffId)
+  }
+
+  /** Starts tracking a hand-off that was just made. */
+  track(record: BotHandoffRecord): void {
+    this.handoffs.set(record.id, record)
   }
 }

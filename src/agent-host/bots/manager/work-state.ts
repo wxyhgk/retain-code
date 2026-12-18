@@ -13,12 +13,15 @@ import type { BotRequestReworkBoundary } from './rework'
 
 export class BotWorkState {
   /** Request IDs currently awaiting `readWorkReply` inside `applySessionState`. */
-  readonly readingWorkReply = new Set<string>()
+  private readonly readingWorkReply = new Set<string>()
   /** Rearmed requests waiting to observe the new rework turn enter running or end after rearm. */
-  readonly pendingRework = new Map<string, BotRequestReworkBoundary>()
+  private readonly pendingRework = new Map<string, BotRequestReworkBoundary>()
   /** Requests woken by a resume prompt or child folder report, waiting for a newer turn to finish. */
-  readonly wakeBoundaries = new Map<string, { wokeAt: number; priorTurnEndedAt: number | null }>()
-  readonly lastWorkTurnEndedAt = new Map<string, number>()
+  private readonly wakeBoundaries = new Map<
+    string,
+    { wokeAt: number; priorTurnEndedAt: number | null }
+  >()
+  private readonly lastWorkTurnEndedAt = new Map<string, number>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'remote' | 'sessions'>,
@@ -198,7 +201,7 @@ export class BotWorkState {
       }
       // Its turn ended without the card: settled as running work would be.
       delete request.releasedAt
-      this.parts.approvals.heldAnswers.delete(request.id)
+      this.parts.approvals.dropHeldAnswer(request.id)
       request.status = 'running'
     }
     // Re-read after any await above so concurrent updates never finish the same request twice.
@@ -403,7 +406,7 @@ export class BotWorkState {
               request.sessionId !== null &&
               this.parts.stops.isStoppingSession(request.targetHostId, request.sessionId)
             ) {
-              this.parts.stops.suppressedDeliveries.add(request.id)
+              this.parts.stops.suppressDelivery(request.id)
               return
             }
             if (this.core.disposed || request.status !== 'delivered') return
@@ -551,5 +554,64 @@ export class BotWorkState {
       // Ignore read failures and keep summary empty.
     }
     return null
+  }
+
+  dispose(): void {
+    this.pendingRework.clear()
+    this.wakeBoundaries.clear()
+    this.readingWorkReply.clear()
+  }
+
+  /** When the request's work session last ended a turn, as this host saw it. */
+  lastTurnEndedAt(requestId: string): number | undefined {
+    return this.lastWorkTurnEndedAt.get(requestId)
+  }
+
+  /** The rework a request waits to see start or end, if it was sent back. */
+  reworkOf(requestId: string): BotRequestReworkBoundary | undefined {
+    return this.pendingRework.get(requestId)
+  }
+
+  setRework(requestId: string, boundary: BotRequestReworkBoundary): void {
+    this.pendingRework.set(requestId, boundary)
+  }
+
+  clearRework(requestId: string): void {
+    this.pendingRework.delete(requestId)
+  }
+
+  /** When a request was woken, and the turn it waits to see end after that. */
+  wakeOf(requestId: string): { wokeAt: number; priorTurnEndedAt: number | null } | undefined {
+    return this.wakeBoundaries.get(requestId)
+  }
+
+  noteWake(requestId: string, boundary: { wokeAt: number; priorTurnEndedAt: number | null }): void {
+    this.wakeBoundaries.set(requestId, boundary)
+  }
+
+  clearWake(requestId: string): void {
+    this.wakeBoundaries.delete(requestId)
+  }
+
+  /** Forgets the rework and the wake a request waited on. */
+  forgetTurns(requestId: string): void {
+    this.pendingRework.delete(requestId)
+    this.wakeBoundaries.delete(requestId)
+  }
+
+  /** Whether the reply of a request's work is being read right now. */
+  isReadingReply(requestId: string): boolean {
+    return this.readingWorkReply.has(requestId)
+  }
+
+  /** The requests whose reply is being read right now. */
+  readingReplies(): IterableIterator<string> {
+    return this.readingWorkReply.values()
+  }
+
+  /** Forgets the reply read and the last turn of a request that is removed. */
+  forgetReply(requestId: string): void {
+    this.readingWorkReply.delete(requestId)
+    this.lastWorkTurnEndedAt.delete(requestId)
   }
 }

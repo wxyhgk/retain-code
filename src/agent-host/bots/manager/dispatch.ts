@@ -536,8 +536,7 @@ export class BotDispatch {
       if (earlier.supersededBy) continue
       earlier.supersededBy = next.id
       earlier.updatedAt = now
-      this.parts.workState.pendingRework.delete(earlier.id)
-      this.parts.workState.wakeBoundaries.delete(earlier.id)
+      this.parts.workState.forgetTurns(earlier.id)
       this.parts.resumes.releaseStartupAutoResumeSlot(earlier.id)
       this.parts.reports.dropPendingReport(earlier.botId, earlier.id)
       this.parts.views.emitRequest(earlier)

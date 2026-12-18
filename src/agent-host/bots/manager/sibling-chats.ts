@@ -9,21 +9,23 @@ import {
   botChats,
 } from '@shared/bots'
 import { HostError, invalidParams } from '../../errors'
-import type { BotSiblingBrief } from '../storage'
+import type { BotRuntimeState, BotSiblingBrief } from '../storage'
 import { OPEN_BOT_CHAT_BRIEF_CHARS } from '../tools'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
-import { makeId } from './helpers'
+import { byKey, makeId } from './helpers'
 import type { BotParts } from './parts'
 import { WatchedMap, WatchedSet } from './watched'
 
 export class BotSiblingChats {
   /** Pre-seeded handoff briefs for sibling chats created via `open_bot_chat`, keyed by session id. */
-  readonly siblingBriefs = new WatchedMap<string, BotSiblingBrief>(() =>
+  private readonly siblingBriefs = new WatchedMap<string, BotSiblingBrief>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
   /** Sibling chat sessions currently running the auto-started opening turn from `open_bot_chat`. */
-  readonly siblingOpeningTurns = new WatchedSet<string>(() => this.parts.runtime.saveRuntimeSoon())
+  private readonly siblingOpeningTurns = new WatchedSet<string>(() =>
+    this.parts.runtime.saveRuntimeSoon(),
+  )
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
@@ -202,5 +204,44 @@ export class BotSiblingChats {
       botId: bot.id,
       started,
     }
+  }
+
+  /** Takes back the briefs and opening turns the runtime file kept. */
+  restoreRuntime(runtime: BotRuntimeState): void {
+    this.siblingBriefs.clear()
+    for (const [sessionId, brief] of Object.entries(runtime.siblingBriefs)) {
+      this.siblingBriefs.set(sessionId, brief)
+    }
+    this.siblingOpeningTurns.clear()
+    for (const sessionId of runtime.siblingOpeningTurns) {
+      this.siblingOpeningTurns.add(sessionId)
+    }
+  }
+
+  /** The briefs and opening turns the runtime file keeps. */
+  runtimeState(): Pick<BotRuntimeState, 'siblingBriefs' | 'siblingOpeningTurns'> {
+    return {
+      siblingBriefs: byKey(this.siblingBriefs, (value) => ({ ...value })),
+      siblingOpeningTurns: [...this.siblingOpeningTurns],
+    }
+  }
+
+  dispose(): void {
+    this.siblingBriefs.clear()
+    this.siblingOpeningTurns.clear()
+  }
+
+  /** The brief a sibling chat was opened with, if any. */
+  briefOf(sessionId: string): BotSiblingBrief | undefined {
+    return this.siblingBriefs.get(sessionId)
+  }
+
+  forgetBrief(sessionId: string): void {
+    this.siblingBriefs.delete(sessionId)
+  }
+
+  /** The chat's opening turn is over, or never will be. */
+  endOpeningTurn(sessionId: string): void {
+    this.siblingOpeningTurns.delete(sessionId)
   }
 }

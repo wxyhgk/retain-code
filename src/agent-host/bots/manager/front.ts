@@ -7,7 +7,7 @@ import type { BotParts } from './parts'
 
 export class BotFront {
   /** Bot IDs currently shown in front per connected client port (`portId -> botId`). */
-  readonly shownBots = new Map<string, string>()
+  private readonly shownBots = new Map<string, string>()
   /** The chat session each port shows, when it is not the main chat. */
   private readonly shownChats = new Map<string, string>()
 
@@ -117,5 +117,29 @@ export class BotFront {
       const latest = this.core.bots.get(botId)
       if (latest) await this.parts.views.emitBotChanged(latest)
     }
+  }
+
+  dispose(): void {
+    this.shownBots.clear()
+  }
+
+  /** Whether any window shows the Bot. */
+  showsBot(botId: string): boolean {
+    for (const shownId of this.shownBots.values()) {
+      if (shownId === botId) return true
+    }
+    return false
+  }
+
+  /** Stops showing a Bot that is removed; true when a window showed it. */
+  forgetBot(botId: string): boolean {
+    let hadShownPort = false
+    for (const [portId, shownId] of this.shownBots.entries()) {
+      if (shownId === botId) {
+        this.shownBots.delete(portId)
+        hadShownPort = true
+      }
+    }
+    return hadShownPort
   }
 }

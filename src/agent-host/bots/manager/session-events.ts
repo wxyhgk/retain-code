@@ -9,7 +9,7 @@ import type { BotParts } from './parts'
 
 export class BotSessionEvents {
   /** Chats other than the main one with a turn running, which marks the Bot unread at its end. */
-  readonly chatUnreadArmed = new Set<string>()
+  private readonly chatUnreadArmed = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions'>,
@@ -36,19 +36,15 @@ export class BotSessionEvents {
 
   /** Clears a Bot's mainSessionId when its main conversation is deleted, archived, or detached externally. */
   async onMainSessionRemoved(sessionId: string): Promise<void> {
-    if (
-      !this.core.loaded ||
-      this.core.disposed ||
-      this.parts.mainSession.retiringMainSessions.has(sessionId)
-    )
+    if (!this.core.loaded || this.core.disposed || this.parts.mainSession.isRetiring(sessionId))
       return
     const botId = this.parts.chats.botIdOfMainSession(sessionId)
     if (!botId) return
     const bot = this.core.bots.get(botId)
     if (!bot || bot.mainSessionId !== sessionId) return
     this.parts.grants.clearTemporaryGrantsForSession(sessionId)
-    this.parts.siblings.siblingBriefs.delete(sessionId)
-    this.parts.siblings.siblingOpeningTurns.delete(sessionId)
+    this.parts.siblings.forgetBrief(sessionId)
+    this.parts.siblings.endOpeningTurn(sessionId)
     const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.core.now() }
     this.core.bots.set(botId, updated)
     this.deps.sessions.shownChanged?.(sessionId)
@@ -100,7 +96,7 @@ export class BotSessionEvents {
     }
     if (mainBotId) {
       if (
-        !this.parts.mainSession.retiringMainSessions.has(update.sessionId) &&
+        !this.parts.mainSession.isRetiring(update.sessionId) &&
         ((update.archivedAt !== undefined && update.archivedAt !== null) ||
           (update.origin !== undefined && update.origin !== 'bot_main'))
       ) {
@@ -114,20 +110,20 @@ export class BotSessionEvents {
           update.status === 'starting' ||
           update.status === 'awaiting_permission'
         ) {
-          this.parts.reports.mainTurnArmed.add(mainBotId)
+          this.parts.reports.armMainTurn(mainBotId)
         }
         // A turn that ends while its subagents still run is not the end of the Bot's answer.
         const turnEnded =
           update.status === 'failed' || (update.status === 'ready' && update.workPending !== true)
         const turnFailed = update.status === 'failed' || Boolean(update.error)
-        const wasArmed = turnEnded && this.parts.reports.mainTurnArmed.has(mainBotId)
+        const wasArmed = turnEnded && this.parts.reports.isMainTurnArmed(mainBotId)
         const endedTurn = wasArmed ? this.parts.reports.shiftMainTurn(mainBotId) : null
         if (turnEnded) {
-          this.parts.siblings.siblingOpeningTurns.delete(update.sessionId)
-          if ((this.parts.reports.mainTurnQueues.get(mainBotId)?.length ?? 0) > 0) {
-            this.parts.reports.mainTurnArmed.add(mainBotId)
+          this.parts.siblings.endOpeningTurn(update.sessionId)
+          if (this.parts.reports.hasQueuedMainTurns(mainBotId)) {
+            this.parts.reports.armMainTurn(mainBotId)
           } else {
-            this.parts.reports.mainTurnArmed.delete(mainBotId)
+            this.parts.reports.disarmMainTurn(mainBotId)
           }
         }
         if (wasArmed && !this.parts.front.isBotInFront(bot)) {
@@ -137,7 +133,7 @@ export class BotSessionEvents {
         if (turnEnded) {
           // Safety net: any work permission woken for this main turn that the Bot neither
           // answered nor escalated is auto-escalated so the work session never stalls.
-          const unhandled = [...this.parts.workPermissions.workPermissions.values()].filter(
+          const unhandled = [...this.parts.workPermissions.tracked()].filter(
             (item) =>
               item.botId === mainBotId &&
               item.state === 'handling' &&
@@ -193,7 +189,7 @@ export class BotSessionEvents {
     const bot = this.core.bots.get(botId)
     const chat = bot ? botChatOfSession(bot, update.sessionId) : null
     if (!bot || !chat) return
-    if (this.parts.mainSession.retiringMainSessions.has(update.sessionId)) return
+    if (this.parts.mainSession.isRetiring(update.sessionId)) return
     const detached = update.origin !== undefined && update.origin !== 'bot_main'
     const archived = update.archivedAt !== undefined && update.archivedAt !== null
     if (detached || archived) {
@@ -202,11 +198,11 @@ export class BotSessionEvents {
         : this.parts.chats.withChat(bot, { ...chat, archived: true, updatedAt: this.core.now() })
       this.core.bots.set(botId, next)
       this.parts.grants.clearTemporaryGrantsForSession(update.sessionId)
-      this.parts.siblings.siblingOpeningTurns.delete(update.sessionId)
-      if (detached) this.parts.siblings.siblingBriefs.delete(update.sessionId)
+      this.parts.siblings.endOpeningTurn(update.sessionId)
+      if (detached) this.parts.siblings.forgetBrief(update.sessionId)
       this.chatUnreadArmed.delete(update.sessionId)
       await this.parts.records.persistBot(botId)
-      await this.parts.chats.moveChatCardsToMain(botId, update.sessionId)
+      await this.parts.workPermissions.moveChatCardsToMain(botId, update.sessionId)
       await this.parts.channelReplies.dropChannelReplies(botId, update.sessionId)
       await this.parts.views.emitBotChanged(this.core.bots.get(botId) ?? next)
       return
@@ -230,8 +226,8 @@ export class BotSessionEvents {
       await this.parts.front.setBotUnread(botId, true, { emit: false })
     }
     if (turnEnded) {
-      this.parts.siblings.siblingOpeningTurns.delete(update.sessionId)
-      const unhandled = [...this.parts.workPermissions.workPermissions.values()].filter(
+      this.parts.siblings.endOpeningTurn(update.sessionId)
+      const unhandled = [...this.parts.workPermissions.tracked()].filter(
         (item) =>
           item.botId === botId &&
           item.state === 'handling' &&
@@ -245,5 +241,9 @@ export class BotSessionEvents {
       }
     }
     await this.parts.views.emitBotChanged(this.core.bots.get(botId) ?? bot)
+  }
+
+  dispose(): void {
+    this.chatUnreadArmed.clear()
   }
 }

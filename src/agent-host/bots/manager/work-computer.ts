@@ -8,7 +8,7 @@ import type { BotParts } from './parts'
 
 export class BotWorkComputer {
   /** Tracked pending local `bot_work` Computer Use cards mirrored into Bot main chats. */
-  readonly workComputerRequests = new Map<
+  private readonly workComputerRequests = new Map<
     string,
     {
       workSessionId: string
@@ -157,7 +157,7 @@ export class BotWorkComputer {
     const bot = this.core.bots.get(tracked.botId)
     const req = tracked.botRequestId ? this.core.requests.get(tracked.botRequestId) : undefined
     if (!req) return
-    const nextPerm = [...this.parts.workPermissions.workPermissions.values()].find(
+    const nextPerm = [...this.parts.workPermissions.tracked()].find(
       (item) => item.workSessionId === workSessionId && item.state === 'escalated',
     )
     const nextComp = [...this.workComputerRequests.values()].find(
@@ -204,5 +204,17 @@ export class BotWorkComputer {
         this.parts.views.emitRequest(req)
       }
     }
+  }
+
+  /** The computer use requests shown in the Bots' main chats. */
+  asking(): IterableIterator<{
+    workSessionId: string
+    botId: string
+    botRequestId: string
+    mainSessionId: string
+    entryId: string
+    title: string
+  }> {
+    return this.workComputerRequests.values()
   }
 }

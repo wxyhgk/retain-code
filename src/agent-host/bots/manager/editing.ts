@@ -42,10 +42,15 @@ import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
 import { HostError, invalidParams, notFound } from '../../errors'
 import { resolveBotAgentSwitchSelection } from '../agent-switch'
-import { BotRoleConflictError, type BotRoleSnapshot, hashRoleMarkdown } from '../storage'
+import {
+  BotRoleConflictError,
+  type BotRoleSnapshot,
+  type BotRuntimeState,
+  hashRoleMarkdown,
+} from '../storage'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
-import { ASKED_CHARS, assertBotAgentUsable, botChangeError, makeId } from './helpers'
+import { ASKED_CHARS, assertBotAgentUsable, botChangeError, byKey, makeId } from './helpers'
 import type { BotParts } from './parts'
 import { legacyScopeOf } from './views'
 import { WatchedMap } from './watched'
@@ -68,7 +73,7 @@ function handleTaken(handle: string): HostError {
 
 export class BotEditing {
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
-  readonly pausedCalls = new WatchedMap<string, BotPausedCall[]>(() =>
+  private readonly pausedCalls = new WatchedMap<string, BotPausedCall[]>(() =>
     this.parts.runtime.saveRuntimeSoon(),
   )
 
@@ -150,7 +155,7 @@ export class BotEditing {
    */
   private deduplicatePlatformProjectFolders(grants: readonly BotGrant[]): BotGrant[] {
     const cachedById = new Map(
-      this.parts.targets.remoteTargetsCache.map((target) => [target.hostId, target]),
+      this.parts.targets.knownTargets().map((target) => [target.hostId, target]),
     )
     const platformOf = (hostId: string | null): Platform =>
       hostId === null ? this.deps.platform : (cachedById.get(hostId)?.platform ?? 'linux')
@@ -531,5 +536,27 @@ export class BotEditing {
     if (!bot || bot.avatar.kind !== 'image') return null
     const dataUrl = await this.core.storage.readAvatarDataUrl(botId, bot.avatar.file)
     return dataUrl ? { dataUrl } : null
+  }
+
+  /** Takes back the paused calls the runtime file kept. */
+  restoreRuntime(runtime: BotRuntimeState): void {
+    this.pausedCalls.clear()
+    for (const [botId, calls] of Object.entries(runtime.pausedCalls)) {
+      if (this.core.bots.has(botId) && calls.length > 0) this.pausedCalls.set(botId, calls)
+    }
+  }
+
+  /** The paused calls the runtime file keeps. */
+  runtimeState(): Pick<BotRuntimeState, 'pausedCalls'> {
+    return { pausedCalls: byKey(this.pausedCalls, (items) => [...items]) }
+  }
+
+  dispose(): void {
+    this.pausedCalls.clear()
+  }
+
+  /** What came for a Bot while it was paused, the newest first. */
+  pausedCallsOf(botId: string): BotPausedCall[] {
+    return this.pausedCalls.get(botId) ?? []
   }
 }
