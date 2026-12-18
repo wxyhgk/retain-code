@@ -13,7 +13,7 @@ const BY_USER: MemorySource = { agentId: null, sessionId: null }
 
 export class HostMemory {
   /** Kettu's memory of the user and of each project, which every session is handed. */
-  memory!: MemoryService
+  private _memory!: MemoryService
 
   constructor(
     private readonly options: HostOptions,
@@ -21,11 +21,15 @@ export class HostMemory {
     private readonly parts: Pick<HostParts, 'agents' | 'bots' | 'plugins'>,
   ) {}
 
+  get memory(): MemoryService {
+    return this._memory
+  }
+
   /** Builds `memory`. */
   build(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.memory = new MemoryService({
+    this._memory = new MemoryService({
       root: path.join(options.userDataPath, 'memory'),
       log,
       projects: () => this.core.projects.list().map(({ path, name }) => ({ path, name })),
@@ -38,7 +42,7 @@ export class HostMemory {
       },
       dispatcher: this.parts.plugins.pluginMemoryBackends,
     })
-    this.memory.onChange(() => this.core.hub.broadcast({ type: 'memory.changed' }))
+    this._memory.onChange(() => this.core.hub.broadcast({ type: 'memory.changed' }))
   }
 
   handlers(): HandlersOf<`memory.${string}`> {

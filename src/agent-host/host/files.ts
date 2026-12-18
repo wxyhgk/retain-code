@@ -22,21 +22,21 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostFiles {
   /** The attachments of drafts and queued prompts, until sent or removed. */
-  attachments!: Attachments
-  files!: FilesService
+  private _attachments!: Attachments
+  private _files!: FilesService
   private hostFs!: HostFsService
   /** The projects whose folders ports watch for the Files pane. */
-  fileWatches!: FilesWatches
-  agentFiles!: AgentFiles
-  sessionFiles!: SessionFiles
+  private _fileWatches!: FilesWatches
+  private _agentFiles!: AgentFiles
+  private _sessionFiles!: SessionFiles
   /** Grants for the media a thread names and the Files pane opens, which main serves. */
-  media!: MediaService
-  htmlPreviews!: HtmlPreviews
+  private _media!: MediaService
+  private _htmlPreviews!: HtmlPreviews
   /** Trash calls awaiting main's answer: null once done, else why not. */
-  readonly trashCalls = new Map<number, (error: string | null) => void>()
+  private readonly trashCalls = new Map<number, (error: string | null) => void>()
   private nextTrashCall = 1
   /** Pending reveal-path requests awaiting main's answer. */
-  readonly revealCalls = new Map<number, (ok: boolean) => void>()
+  private readonly revealCalls = new Map<number, (ok: boolean) => void>()
   private nextRevealCall = 1
 
   constructor(
@@ -45,56 +45,84 @@ export class HostFiles {
     private readonly parts: Pick<HostParts, 'bots'>,
   ) {}
 
+  get attachments(): Attachments {
+    return this._attachments
+  }
+
+  get files(): FilesService {
+    return this._files
+  }
+
+  get fileWatches(): FilesWatches {
+    return this._fileWatches
+  }
+
+  get agentFiles(): AgentFiles {
+    return this._agentFiles
+  }
+
+  get sessionFiles(): SessionFiles {
+    return this._sessionFiles
+  }
+
+  get media(): MediaService {
+    return this._media
+  }
+
+  get htmlPreviews(): HtmlPreviews {
+    return this._htmlPreviews
+  }
+
   /** Builds `media`, `htmlPreviews`, `files`, `hostFs`, `fileWatches`, `agentFiles`, `sessionFiles` and `attachments`. */
   build(): void {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.media = new MediaService({
+    this._media = new MediaService({
       platform,
       homeDir: options.homeDir ?? os.homedir(),
       names: (sessionId, text) => this.core.sessions.names(sessionId, text),
       grant: (grant) => options.send({ type: 'host:media-grant', grant }),
     })
-    this.htmlPreviews = new HtmlPreviews({
+    this._htmlPreviews = new HtmlPreviews({
       platform,
       folderOf: (sessionId) => this.core.sessions.openWorkFolder(sessionId),
       log: (level, message) => writeLog(level, 'host', message),
     })
-    this.files = new FilesService({
+    this._files = new FilesService({
       exec: this.core.execRunner.exec,
       platform,
-      media: (real, info) => this.media.grantFile(real, info, null, true),
-      describeMedia: (real, info) => this.media.describe(real, info, true),
+      media: (real, info) => this._media.grantFile(real, info, null, true),
+      describeMedia: (real, info) => this._media.describe(real, info, true),
       trash: (paths) => this.trash(paths),
       history: new FileHistory(path.join(options.userDataPath, 'file-history')),
     })
     this.hostFs = new HostFsService({
       platform,
       homeDir: () => options.homeDir ?? os.homedir(),
-      media: (real, info) => this.media.grantFile(real, info, null, true),
-      describeMedia: (real, info) => this.media.describe(real, info, true),
+      media: (real, info) => this._media.grantFile(real, info, null, true),
+      describeMedia: (real, info) => this._media.describe(real, info, true),
       trash: (paths) => this.trash(paths),
     })
-    this.fileWatches = new FilesWatches({
+    this._fileWatches = new FilesWatches({
       platform,
       changed: (portId, projectPath) =>
         this.core.hub.send([portId], { type: 'files.changed', projectPath }),
       log: (level, message) => writeLog(level, 'host', message),
     })
-    this.agentFiles = new AgentFiles({
+    this._agentFiles = new AgentFiles({
       platform,
       homeDir: options.homeDir ?? os.homedir(),
       session: (sessionId) => this.core.sessions.agentSession(sessionId),
-      read: (real, shown) => this.files.readAllowed(real, shown),
+      read: (real, shown) => this._files.readAllowed(real, shown),
     })
-    this.sessionFiles = new SessionFiles({
+    this._sessionFiles = new SessionFiles({
       platform,
       folder: (sessionId) => this.core.sessions.workFolder(sessionId),
       read: (folder, relative) =>
-        this.filesCall(folder, (root) => this.files.read(root, relative, true)),
+        this.filesCall(folder, (root) => this._files.read(root, relative, true)),
     })
-    this.attachments = new Attachments({ userDataPath: options.userDataPath, log })
+    this._attachments = new Attachments({ userDataPath: options.userDataPath, log })
   }
 
   /** Moves the paths to the system's trash, which only main reaches; the daemon has none. */
@@ -145,7 +173,7 @@ export class HostFiles {
 
   /** Takes the paths main granted for attachments, then says so, before main answers the renderer. */
   grant(requestId: number, grants: AttachmentGrant[]): void {
-    this.attachments.grant(grants)
+    this._attachments.grant(grants)
     this.options.send({ type: 'host:granted', requestId })
   }
 
@@ -198,87 +226,89 @@ export class HostFiles {
       'attachments.add': ({ source, thumb }) =>
         'projectPath' in source
           ? this.filesCall(source.projectPath, async (root) => {
-              const found = await this.files.locate(root, source.path)
-              return this.attachments.addPath(found.path, found.kind, thumb)
+              const found = await this._files.locate(root, source.path)
+              return this._attachments.addPath(found.path, found.kind, thumb)
             })
           : 'folderPath' in source
-            ? this.attachments.addFolder(source.folderPath, this.options.platform)
+            ? this._attachments.addFolder(source.folderPath, this.options.platform)
             : 'filePath' in source
-              ? this.attachments.addFile(source.filePath, this.options.platform, thumb)
-              : this.attachments.add(source, thumb),
-      'attachments.read': ({ id }) => this.attachments.read(id),
-      'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
-      'attachments.remove': ({ id }) => this.attachments.remove(id),
-      'attachments.held': ({ ids }) => this.attachments.held(ids),
+              ? this._attachments.addFile(source.filePath, this.options.platform, thumb)
+              : this._attachments.add(source, thumb),
+      'attachments.read': ({ id }) => this._attachments.read(id),
+      'attachments.update': ({ id, thumb, scaled }) => this._attachments.update(id, thumb, scaled),
+      'attachments.remove': ({ id }) => this._attachments.remove(id),
+      'attachments.held': ({ ids }) => this._attachments.held(ids),
       'files.list': ({ projectPath }) =>
         this.filesCall(projectPath, async (root) => {
-          const list = await this.files.list(root)
-          this.fileWatches.listed(root, list)
+          const list = await this._files.list(root)
+          this._fileWatches.listed(root, list)
           return list
         }),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)
         await this.assertOpenFolder(root)
-        if (this.core.hub.has(portId)) this.fileWatches.add(root, portId, projectPath)
+        if (this.core.hub.has(portId)) this._fileWatches.add(root, portId, projectPath)
       },
       'files.unwatch': async ({ projectPath }, { portId }) => {
         // The folder may be gone by now, and its watch with it.
         const root = await projects.resolveDirectory(projectPath).catch(() => projectPath)
-        this.fileWatches.remove(root, portId)
+        this._fileWatches.remove(root, portId)
       },
       'files.listFolder': ({ projectPath, path }) =>
         this.filesCall(projectPath, async (root) => {
-          const list = await this.files.listFolder(root, path)
-          this.fileWatches.read(root, path)
+          const list = await this._files.listFolder(root, path)
+          this._fileWatches.read(root, path)
           return list
         }),
       'files.read': ({ projectPath, path, asText }, { device }) =>
         this.filesCall(projectPath, async (root) => {
           // A device's media is read through its remote host, never main's media scheme.
-          const content = await this.files.read(root, path, asText, device !== null)
-          this.fileWatches.opened(root, path)
+          const content = await this._files.read(root, path, asText, device !== null)
+          this._fileWatches.opened(root, path)
           return content
         }),
       'files.readBytes': ({ projectPath, path, offset, length }) =>
         this.filesCall(projectPath, async (root) => {
-          const { bytes, size } = await this.files.readBytes(root, path, offset, length)
-          this.fileWatches.opened(root, path)
+          const { bytes, size } = await this._files.readBytes(root, path, offset, length)
+          this._fileWatches.opened(root, path)
           return { data: bytes.toString('base64'), size }
         }),
       'files.search': ({ projectPath, query, matchCase }) =>
-        this.filesCall(projectPath, (root) => this.files.search(root, query, matchCase)),
+        this.filesCall(projectPath, (root) => this._files.search(root, query, matchCase)),
       'files.replace': ({ projectPath, paths, query, replacement, matchCase }) =>
         this.filesCall(projectPath, (root) =>
-          this.files.replaceText(root, paths, query, replacement, matchCase),
+          this._files.replaceText(root, paths, query, replacement, matchCase),
         ),
-      'files.agentFolder': ({ sessionId }) => this.agentFiles.folder(sessionId),
-      'files.readAgentFile': ({ sessionId, path }) => this.agentFiles.read(sessionId, path),
+      'files.agentFolder': ({ sessionId }) => this._agentFiles.folder(sessionId),
+      'files.readAgentFile': ({ sessionId, path }) => this._agentFiles.read(sessionId, path),
       'files.write': ({ projectPath, path, text, version }) =>
-        this.filesCall(projectPath, (root) => this.files.write(root, path, text, version)),
+        this.filesCall(projectPath, (root) => this._files.write(root, path, text, version)),
       'files.versions': ({ projectPath, path }) =>
-        this.filesCall(projectPath, (root) => this.files.versions(root, path)),
+        this.filesCall(projectPath, (root) => this._files.versions(root, path)),
       'files.versionText': ({ projectPath, path, at }) =>
-        this.filesCall(projectPath, (root) => this.files.versionText(root, path, at)),
+        this.filesCall(projectPath, (root) => this._files.versionText(root, path, at)),
       'files.create': ({ projectPath, path, kind }) =>
-        this.filesCall(projectPath, (root) => this.files.create(root, path, kind)),
+        this.filesCall(projectPath, (root) => this._files.create(root, path, kind)),
       'files.rename': ({ projectPath, from, to }) =>
-        this.filesCall(projectPath, (root) => this.files.rename(root, from, to)),
+        this.filesCall(projectPath, (root) => this._files.rename(root, from, to)),
       'files.copy': ({ projectPath, paths, folder }) =>
-        this.filesCall(projectPath, (root) => this.files.copy(root, paths, folder)),
+        this.filesCall(projectPath, (root) => this._files.copy(root, paths, folder)),
       'files.upload': ({ projectPath, path, source, replace }) =>
         this.filesCall(projectPath, (root) =>
-          this.files.upload(
+          this._files.upload(
             root,
             path,
             'grantId' in source
-              ? { path: this.attachments.takeGrant(source.grantId).path }
+              ? { path: this._attachments.takeGrant(source.grantId).path }
               : source,
             replace === true,
           ),
         ),
       'files.delete': ({ projectPath, paths, permanently }) =>
-        this.filesCall(projectPath, (root) => this.files.delete(root, paths, permanently === true)),
-      'files.preview': ({ sessionId, path }) => this.htmlPreviews.url(sessionId, path),
+        this.filesCall(projectPath, (root) =>
+          this._files.delete(root, paths, permanently === true),
+        ),
+      'files.preview': ({ sessionId, path }) => this._htmlPreviews.url(sessionId, path),
       'fs.roots': () => this.hostFs.roots(),
       'fs.listDir': ({ path, includeHidden, limit }) =>
         this.hostFs.listDir({
@@ -296,7 +326,7 @@ export class HostFiles {
       'media.open': async ({ projectPath, path, sessionId }) => {
         const root = await projects.resolveDirectory(projectPath)
         await this.assertOpenFolder(root)
-        return this.media.open(root, path, sessionId)
+        return this._media.open(root, path, sessionId)
       },
       'media.authorize': async ({ projectPath, path, sessionId }, { device }) => {
         // A window has the media scheme; only a device's remote host streams from the path.
@@ -305,8 +335,16 @@ export class HostFiles {
         }
         const root = await projects.resolveDirectory(projectPath)
         await this.assertOpenFolder(root)
-        return this.media.authorize(root, path, sessionId ?? null)
+        return this._media.authorize(root, path, sessionId ?? null)
       },
     }
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failCalls(): void {
+    for (const resolve of this.trashCalls.values()) resolve('Kettu stopped before it answered.')
+    this.trashCalls.clear()
+    for (const resolve of this.revealCalls.values()) resolve(false)
+    this.revealCalls.clear()
   }
 }

@@ -8,22 +8,34 @@ import type { HostCore } from './core'
 import type { HostOptions } from './options'
 
 export class HostStores {
-  deviceAccess!: DeviceAccessStore
-  sessionDrafts!: SessionDraftStore
+  private _deviceAccess!: DeviceAccessStore
+  private _sessionDrafts!: SessionDraftStore
   /** Where each of the owner's devices last left each artifact. */
-  artifactPositions!: ArtifactPositionStore
+  private _artifactPositions!: ArtifactPositionStore
 
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
   ) {}
 
+  get deviceAccess(): DeviceAccessStore {
+    return this._deviceAccess
+  }
+
+  get sessionDrafts(): SessionDraftStore {
+    return this._sessionDrafts
+  }
+
+  get artifactPositions(): ArtifactPositionStore {
+    return this._artifactPositions
+  }
+
   /** Builds `deviceAccess`, `sessionDrafts` and `artifactPositions`. */
   build(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
-    this.sessionDrafts = new SessionDraftStore(options.userDataPath, log)
-    this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
+    this._deviceAccess = new DeviceAccessStore(options.userDataPath, log)
+    this._sessionDrafts = new SessionDraftStore(options.userDataPath, log)
+    this._artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
   }
 }

@@ -14,11 +14,11 @@ import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
 
 export class HostGit {
-  star!: GitHubStar
-  git!: GitServiceApi | null
-  gitUnsubscribe: (() => void)[] = []
+  private _star!: GitHubStar
+  private _git!: GitServiceApi | null
+  private gitUnsubscribe: (() => void)[] = []
   /** Ports keeping a project's git status live, by path key. */
-  readonly gitRetains = new GitRetains()
+  private readonly _gitRetains = new GitRetains()
 
   constructor(
     private readonly options: HostOptions,
@@ -26,13 +26,25 @@ export class HostGit {
     private readonly parts: Pick<HostParts, 'activity' | 'files' | 'lightTasks' | 'workflows'>,
   ) {}
 
+  get star(): GitHubStar {
+    return this._star
+  }
+
+  get git(): GitServiceApi | null {
+    return this._git
+  }
+
+  get gitRetains(): GitRetains {
+    return this._gitRetains
+  }
+
   /** Builds `star`. */
   buildStar(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.star = new GitHubStar({
+    this._star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
-      git: () => this.git,
+      git: () => this._git,
       changed: (state) => this.core.broadcast({ type: 'star.changed', state }),
       log,
     })
@@ -42,14 +54,14 @@ export class HostGit {
   build(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.git =
+    this._git =
       typeof options.git === 'function'
         ? options.git({
             env: this.core.env.agentEnv() as NodeJS.ProcessEnv,
             log: (level, message) => log(level, `git: ${message}`),
           })
         : (options.git ?? null)
-    if (this.git) this.wireGit(this.git)
+    if (this._git) this.wireGit(this._git)
   }
 
   private wireGit(git: GitServiceApi): void {
@@ -64,7 +76,7 @@ export class HostGit {
       }),
       git.onTools((tools) => {
         this.core.broadcast({ type: 'git.tools', tools })
-        this.star.recheck()
+        this._star.recheck()
       }),
       git.onBranchPullRequests((projectPath) =>
         this.core.sessions.pullRequestsChanged(projectPath),
@@ -84,12 +96,12 @@ export class HostGit {
   }
 
   private sendToRetainers(projectPath: string, event: HostEvent): void {
-    this.core.hub.send(this.gitRetains.ports(pathKey(projectPath, this.options.platform)), event)
+    this.core.hub.send(this._gitRetains.ports(pathKey(projectPath, this.options.platform)), event)
   }
 
   private requireGit(): GitServiceApi {
-    if (!this.git) throw new HostError('git_error', t('git.notReady'))
-    return this.git
+    if (!this._git) throw new HostError('git_error', t('git.notReady'))
+    return this._git
   }
 
   /** Runs git with the resolved environment, so git and gh are found as the agents find them. */
@@ -153,7 +165,7 @@ export class HostGit {
         await this.core.env.ready()
         if (!this.core.hub.has(portId)) return this.gitCall((g) => g.status(canonical))
         const key = pathKey(canonical, this.options.platform)
-        if (this.gitRetains.add(key, canonical, portId, watcher ?? '')) {
+        if (this._gitRetains.add(key, canonical, portId, watcher ?? '')) {
           git.retain(canonical, portId)
         }
         return this.gitCall((g) => g.status(canonical))
@@ -202,7 +214,7 @@ export class HostGit {
         // The folder may be gone by now; the retained entry still knows its canonical path.
         const canonical = await projects.resolveDirectory(projectPath).catch(() => projectPath)
         const key = pathKey(canonical, this.options.platform)
-        const path = this.gitRetains.remove(key, portId, watcher ?? '')
+        const path = this._gitRetains.remove(key, portId, watcher ?? '')
         if (path !== null) git.release(path, portId)
       },
       'git.fetch': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.fetch(p)),
@@ -267,14 +279,19 @@ export class HostGit {
       'git.tools': () => this.gitCall((g) => g.tools()),
       'star.state': async () => {
         await this.core.env.ready()
-        return this.star.state()
+        return this._star.state()
       },
       'star.add': async () => {
         await this.core.env.ready()
-        return this.star.star()
+        return this._star.star()
       },
-      'star.dismiss': () => this.star.dismiss(),
-      'star.opened': () => this.star.opened(),
+      'star.dismiss': () => this._star.dismiss(),
+      'star.opened': () => this._star.opened(),
     }
+  }
+
+  /** Stops listening to the git service. */
+  unsubscribe(): void {
+    for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
   }
 }

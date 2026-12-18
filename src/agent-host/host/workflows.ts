@@ -37,13 +37,13 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostWorkflows {
   /** The user's workflow library. */
-  workflowLibrary!: WorkflowLibrary
+  private _workflowLibrary!: WorkflowLibrary
   /** The tasks that run through workflows. */
-  tasks!: TaskEngine
+  private _tasks!: TaskEngine
   /** Automated PR CI / Review monitor and repair orchestrator. */
-  autofix!: AutoFixService
+  private _autofix!: AutoFixService
   /** The cards the workflow tools leave in sessions, their answers and Start. */
-  workflowSuggestions!: WorkflowSuggestions
+  private _workflowSuggestions!: WorkflowSuggestions
 
   constructor(
     private readonly options: HostOptions,
@@ -68,12 +68,28 @@ export class HostWorkflows {
     >,
   ) {}
 
+  get workflowLibrary(): WorkflowLibrary {
+    return this._workflowLibrary
+  }
+
+  get tasks(): TaskEngine {
+    return this._tasks
+  }
+
+  get autofix(): AutoFixService {
+    return this._autofix
+  }
+
+  get workflowSuggestions(): WorkflowSuggestions {
+    return this._workflowSuggestions
+  }
+
   /** Builds `workflowLibrary`. */
   buildLibrary(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const { net } = this.core
-    this.workflowLibrary = new WorkflowLibrary({
+    this._workflowLibrary = new WorkflowLibrary({
       dir: path.join(options.userDataPath, 'workflows'),
       approvedDir: path.join(options.userDataPath, 'workflow-approved'),
       file: workflowsFile(options.userDataPath, log),
@@ -97,7 +113,7 @@ export class HostWorkflows {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const threads = this.parts.artifacts.threads
-    this.tasks = new TaskEngine({
+    this._tasks = new TaskEngine({
       store: threads
         ? {
             put: (task) => threads.task('put', { task }),
@@ -105,7 +121,7 @@ export class HostWorkflows {
             remove: (taskId) => threads.task('remove', { taskId }),
           }
         : { put: async () => null, all: async () => [], remove: async () => null },
-      library: this.workflowLibrary,
+      library: this._workflowLibrary,
       sessions: {
         createStep: (params) => this.core.sessions.createStep(params),
         send: (sessionId, text, due, options) =>
@@ -246,14 +262,13 @@ export class HostWorkflows {
         selfHostName: () => this.parts.settings.localHostName(),
         call: (call) => this.parts.remote.hostBridgeCall(call),
         onEventsNeeded: (needed) => {
-          this.parts.remote.tasksNeedBridgeEvents = needed
-          this.parts.remote.syncBridgeEventsNeeded()
+          this.parts.remote.tasksNeedEvents(needed)
         },
       },
       log,
     })
-    this.core.taskHooks.current = this.tasks
-    this.autofix = new AutoFixService({
+    this.core.taskHooks.current = this._tasks
+    this._autofix = new AutoFixService({
       threads,
       git: () => this.parts.git.git,
       exec: this.core.execRunner.exec,
@@ -305,10 +320,10 @@ export class HostWorkflows {
       log,
     })
     const taskGit = createTaskGit(this.core.execRunner.exec)
-    this.workflowSuggestions = new WorkflowSuggestions({
+    this._workflowSuggestions = new WorkflowSuggestions({
       file: suggestionsFile(options.userDataPath, log),
       dir: path.join(options.userDataPath, 'workflow-cards'),
-      library: this.workflowLibrary,
+      library: this._workflowLibrary,
       market: {
         workflows: () => this.parts.market.marketCommunity.publicWorkflows(),
         text: (listingId, version) =>
@@ -323,9 +338,9 @@ export class HostWorkflows {
         install: (tool) => this.parts.market.installMarketTool(tool),
       },
       tasks: {
-        start: (params, from, given) => this.tasks.start(params, from, given),
-        pastRuns: (workflowId) => this.tasks.pastRuns(workflowId),
-        draftIds: () => this.tasks.draftIds(),
+        start: (params, from, given) => this._tasks.start(params, from, given),
+        pastRuns: (workflowId) => this._tasks.pastRuns(workflowId),
+        draftIds: () => this._tasks.draftIds(),
       },
       sessions: {
         agentOf: (sessionId) => this.core.sessions.sessionAgent(sessionId),
@@ -356,12 +371,12 @@ export class HostWorkflows {
       .filter((status) => status.disabled !== true && status.uninstalled !== true)
       .map((status) => {
         const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true
-        return { agentId: status.id, ...this.workflowLibrary.autoPick(status.id, apiKey) }
+        return { agentId: status.id, ...this._workflowLibrary.autoPick(status.id, apiKey) }
       })
     return {
-      suggest: this.workflowLibrary.suggest,
+      suggest: this._workflowLibrary.suggest,
       agents,
-      autoModelPool: this.workflowLibrary.autoModelPool(),
+      autoModelPool: this._workflowLibrary.autoModelPool(),
     }
   }
 
@@ -370,7 +385,7 @@ export class HostWorkflows {
     const from = view.from
     if (!from) return
     const writtenBy = written
-      ? (this.workflowSuggestions.draftAgent(view.workflowId) ??
+      ? (this._workflowSuggestions.draftAgent(view.workflowId) ??
         this.core.sessions.sessionAgent(from.sessionId))
       : null
     try {
@@ -433,9 +448,9 @@ export class HostWorkflows {
 
   /** Save as my workflow, on a task that ran on a workflow its agent wrote for it and ended done. */
   private async saveTaskWorkflow(taskId: string): Promise<WorkflowEntry> {
-    const draft = this.tasks.writtenDraft(taskId)
+    const draft = this._tasks.writtenDraft(taskId)
     if (!draft) throw new HostError('conflict', t('tasks.notWritten'))
-    return this.workflowSuggestions.saveDraft(draft)
+    return this._workflowSuggestions.saveDraft(draft)
   }
 
   /** Where a task's workflow is kept while it is published, as the Marketplace tools write it. */
@@ -449,9 +464,9 @@ export class HostWorkflows {
    * Marketplace tools, so it writes no file of its own.
    */
   private async publishTaskWorkflow(taskId: string): Promise<void> {
-    const draft = this.tasks.writtenDraft(taskId)
+    const draft = this._tasks.writtenDraft(taskId)
     if (!draft) throw new HostError('conflict', t('tasks.notWritten'))
-    const view = this.tasks.get(taskId)
+    const view = this._tasks.get(taskId)
     const sessionId = view.from?.sessionId
     if (!sessionId || !this.core.sessions.has(sessionId)) throw notFound(t('tasks.noOrigin'))
     // The agent's general version is kept when the user asks again.
@@ -459,7 +474,7 @@ export class HostWorkflows {
       path.join(this.taskPublishFolder(taskId), 'workflow.yaml'),
       'utf8',
     ).catch(() => null)
-    const own = await this.workflowSuggestions.draftText(draft)
+    const own = await this._workflowSuggestions.draftText(draft)
     const general = kept !== null && kept !== own
     await this.core.sessions.sendCardAnswer(
       sessionId,
@@ -472,17 +487,18 @@ export class HostWorkflows {
   handlers(): HandlersOf<`workflows.${string}` | `tasks.${string}` | `autofix.${string}`> {
     const { agents, sessions } = this.core
     return {
-      'workflows.list': () => this.workflowLibrary.list(),
-      'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
-      'workflows.add': (source) => this.workflowLibrary.add(source),
-      'workflows.save': (params) => this.workflowLibrary.saveUserWorkflow(params),
+      'workflows.list': () => this._workflowLibrary.list(),
+      'workflows.read': ({ workflowId }) => this._workflowLibrary.read(workflowId),
+      'workflows.add': (source) => this._workflowLibrary.add(source),
+      'workflows.save': (params) => this._workflowLibrary.saveUserWorkflow(params),
       'workflows.plan': (params) => this.parts.lightTasks.planWorkflow(params),
-      'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
-      'workflows.approve': ({ workflowId, hash }) => this.workflowLibrary.approve(workflowId, hash),
-      'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
-      'workflows.suggestions': ({ sessionId }) => this.workflowSuggestions.forSession(sessionId),
+      'workflows.update': ({ workflowId }) => this._workflowLibrary.update(workflowId),
+      'workflows.approve': ({ workflowId, hash }) =>
+        this._workflowLibrary.approve(workflowId, hash),
+      'workflows.remove': ({ workflowId }) => this._workflowLibrary.remove(workflowId),
+      'workflows.suggestions': ({ sessionId }) => this._workflowSuggestions.forSession(sessionId),
       'workflows.suggestionFile': async ({ id }) => ({
-        text: await this.workflowSuggestions.file(id),
+        text: await this._workflowSuggestions.file(id),
       }),
       'workflows.answerSuggestion': async (
         {
@@ -513,7 +529,7 @@ export class HostWorkflows {
               ...(worktree !== undefined ? { worktree } : {}),
               ...(language ? { language } : {}),
             }
-            const { view, done } = await this.workflowSuggestions.start(id, first, from)
+            const { view, done } = await this._workflowSuggestions.start(id, first, from)
             void done.catch((error: unknown) =>
               this.core.diagnostics.log(
                 'warn',
@@ -524,28 +540,28 @@ export class HostWorkflows {
           }
           case 'decline':
           case 'another':
-            return this.workflowSuggestions.decline(id, from, answer === 'another')
+            return this._workflowSuggestions.decline(id, from, answer === 'another')
           case 'reconsider':
-            return this.workflowSuggestions.reconsider(id)
+            return this._workflowSuggestions.reconsider(id)
           case 'save':
-            return this.workflowSuggestions.save(id, from)
+            return this._workflowSuggestions.save(id, from)
           case 'not_save':
-            return this.workflowSuggestions.notSave(id, from)
+            return this._workflowSuggestions.notSave(id, from)
           case 'revoke':
-            return this.workflowSuggestions.revoke(id, 'user', {
+            return this._workflowSuggestions.revoke(id, 'user', {
               ...(reason !== undefined ? { reason } : {}),
               device: from,
             })
         }
       },
       'workflows.pin': async ({ workflowId, stepId, pick }) => {
-        const entry = await this.workflowLibrary.setPin(workflowId, stepId, pick)
-        this.tasks.recheck()
+        const entry = await this._workflowLibrary.setPin(workflowId, stepId, pick)
+        this._tasks.recheck()
         return entry
       },
       'workflows.setEnabled': async ({ workflowId, enabled }) => {
-        const entry = await this.workflowLibrary.setEnabled(workflowId, enabled)
-        this.tasks.recheck()
+        const entry = await this._workflowLibrary.setEnabled(workflowId, enabled)
+        this._tasks.recheck()
         return entry
       },
       'workflows.settings': () => {
@@ -553,58 +569,58 @@ export class HostWorkflows {
         return this.workflowSettings()
       },
       'workflows.setSettings': (change) => {
-        const suggested = this.workflowLibrary.suggest
-        this.workflowLibrary.setSettings(change)
-        if (this.workflowLibrary.suggest !== suggested) void this.parts.market.ownSkillsChanged()
-        this.tasks.recheck()
+        const suggested = this._workflowLibrary.suggest
+        this._workflowLibrary.setSettings(change)
+        if (this._workflowLibrary.suggest !== suggested) void this.parts.market.ownSkillsChanged()
+        this._tasks.recheck()
         return this.workflowSettings()
       },
-      'tasks.list': () => this.tasks.list(),
-      'tasks.get': ({ taskId }) => this.tasks.get(taskId),
+      'tasks.list': () => this._tasks.list(),
+      'tasks.get': ({ taskId }) => this._tasks.get(taskId),
       'tasks.sessions': ({ taskId }) => {
         const ids = new Set(
-          this.tasks
+          this._tasks
             .get(taskId)
             .rounds.flatMap((round) => (!round.hostId && round.sessionId ? [round.sessionId] : [])),
         )
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
-      'tasks.start': ({ from, ...params }) => this.tasks.start(params, from),
+      'tasks.start': ({ from, ...params }) => this._tasks.start(params, from),
       'tasks.review': ({ taskId, roundId, approve, note }) =>
-        this.tasks.review(taskId, roundId, approve, note ?? null),
+        this._tasks.review(taskId, roundId, approve, note ?? null),
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>
-        this.tasks.answer(taskId, roundId, outcome, note ?? null),
-      'tasks.triggerInput': ({ taskId, ...rest }) => this.tasks.triggerInput(taskId, rest),
-      'tasks.completeStep': ({ taskId, ...rest }) => this.tasks.completeStep(taskId, rest),
-      'tasks.retriggerStep': ({ taskId, ...rest }) => this.tasks.retriggerStep(taskId, rest),
-      'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
-      'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
+        this._tasks.answer(taskId, roundId, outcome, note ?? null),
+      'tasks.triggerInput': ({ taskId, ...rest }) => this._tasks.triggerInput(taskId, rest),
+      'tasks.completeStep': ({ taskId, ...rest }) => this._tasks.completeStep(taskId, rest),
+      'tasks.retriggerStep': ({ taskId, ...rest }) => this._tasks.retriggerStep(taskId, rest),
+      'tasks.retry': ({ taskId, stepId, note }) => this._tasks.retry(taskId, stepId, note ?? null),
+      'tasks.clearAsking': ({ taskId, roundId }) => this._tasks.clearAsking(taskId, roundId),
       'tasks.reopenRound': ({ taskId, roundId, note }) =>
-        this.tasks.reopenRound(taskId, roundId, note ?? null),
-      'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
+        this._tasks.reopenRound(taskId, roundId, note ?? null),
+      'tasks.runLocal': ({ taskId, stepId }) => this._tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
-        this.tasks.extendSendBackLimit(taskId, stepId),
+        this._tasks.extendSendBackLimit(taskId, stepId),
       'tasks.extendCircuitBreaker': ({ taskId, addRounds, addDurationMinutes, unlimited, note }) =>
-        this.tasks.extendCircuitBreaker(taskId, {
+        this._tasks.extendCircuitBreaker(taskId, {
           ...(addRounds !== undefined ? { addRounds } : {}),
           ...(addDurationMinutes !== undefined ? { addDurationMinutes } : {}),
           ...(unlimited !== undefined ? { unlimited } : {}),
           ...(note !== undefined ? { note } : {}),
         }),
       'tasks.ignorePlanLimits': ({ taskId, stepId, note }) =>
-        this.tasks.ignorePlanLimits(taskId, stepId ?? null, note ?? null),
-      'tasks.setAutoPool': ({ taskId, pool }) => this.tasks.setAutoPool(taskId, pool),
+        this._tasks.ignorePlanLimits(taskId, stepId ?? null, note ?? null),
+      'tasks.setAutoPool': ({ taskId, pool }) => this._tasks.setAutoPool(taskId, pool),
       'tasks.allowSharedReview': ({ taskId, stepId }) =>
-        this.tasks.allowSharedReview(taskId, stepId),
-      'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
+        this._tasks.allowSharedReview(taskId, stepId),
+      'tasks.cancel': ({ taskId }) => this._tasks.cancel(taskId),
       'tasks.delete': async ({ taskId }) => {
-        await this.tasks.delete(taskId)
+        await this._tasks.delete(taskId)
         this.core.projects.refreshActivity()
       },
-      'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),
-      'tasks.pin': ({ taskId, stepId, pick }) => this.tasks.pinStep(taskId, stepId, pick),
+      'tasks.note': ({ taskId, text }) => this._tasks.note(taskId, text),
+      'tasks.pin': ({ taskId, stepId, pick }) => this._tasks.pinStep(taskId, stepId, pick),
       'tasks.update': async ({ taskId, ...change }) => {
-        const view = await this.tasks.update(taskId, change)
+        const view = await this._tasks.update(taskId, change)
         if (change.archived !== undefined) this.core.projects.refreshActivity()
         return view
       },
@@ -612,8 +628,8 @@ export class HostWorkflows {
       'tasks.publishWorkflow': ({ taskId }) => this.publishTaskWorkflow(taskId),
       'autofix.toggle': async ({ projectPath, pr, enabled }) => {
         await this.core.env.ready()
-        const existing = this.autofix.get(pr.url)
-        const wantEnable = enabled ?? !this.autofix.hasActiveWatch(pr.url)
+        const existing = this._autofix.get(pr.url)
+        const wantEnable = enabled ?? !this._autofix.hasActiveWatch(pr.url)
         const canonical = wantEnable
           ? await this.parts.git.gitProject(projectPath)
           : await this.parts.git.gitProject(projectPath).catch((error: unknown) => {
@@ -645,11 +661,11 @@ export class HostWorkflows {
             )
           }
         }
-        return this.autofix.toggle({ projectPath: canonical, pr, enabled: wantEnable })
+        return this._autofix.toggle({ projectPath: canonical, pr, enabled: wantEnable })
       },
       'autofix.retry': async ({ prUrl }) => {
         await this.core.env.ready()
-        const existing = this.autofix.get(prUrl)
+        const existing = this._autofix.get(prUrl)
         if (existing) {
           await this.parts.files.assertOpenFolder(existing.projectPath)
           const parsed = githubReferenceOf(prUrl)
@@ -668,12 +684,12 @@ export class HostWorkflows {
             }
           }
         }
-        return this.autofix.retry({ prUrl })
+        return this._autofix.retry({ prUrl })
       },
       'autofix.snapshot': async (params) => {
-        if (!params?.projectPath) return this.autofix.snapshot()
+        if (!params?.projectPath) return this._autofix.snapshot()
         const canonical = await this.parts.git.gitProject(params.projectPath)
-        return this.autofix.snapshot(canonical)
+        return this._autofix.snapshot(canonical)
       },
     }
   }

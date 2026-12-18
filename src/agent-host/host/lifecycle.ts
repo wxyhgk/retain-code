@@ -22,7 +22,7 @@ export class HostLifecycle {
   private updateResumePromise: Promise<void> = Promise.resolve()
   /** E2EE 云同步在 agent-host 侧的 5 域读写桥接协调器。 */
   private syncBridge!: AgentHostSyncBridge
-  stopping: Promise<void> | null = null
+  private _stopping: Promise<void> | null = null
   private stopStorageWatch!: () => void
 
   constructor(
@@ -59,6 +59,10 @@ export class HostLifecycle {
       | 'workflows'
     >,
   ) {}
+
+  get stopping(): Promise<void> | null {
+    return this._stopping
+  }
 
   /** Builds `stopStorageWatch`. */
   watchStorage(): void {
@@ -200,7 +204,7 @@ export class HostLifecycle {
       agentsDetected.catch(() => {}),
     ])
       .then(() => {
-        if (this.stopping) return
+        if (this._stopping) return
         return this.core.sessions.autoResumeInterrupted(interruptedIds)
       })
       .catch((error: unknown) => {
@@ -244,104 +248,26 @@ export class HostLifecycle {
 
   /** Main is gone: every call awaiting it fails with `timeout`, as its own limit would. */
   private failBrowserCalls(): void {
-    for (const resolve of this.parts.browser.browserCalls.values()) {
-      resolve({
-        error: { code: 'timeout', message: 'Main stopped before the browser answered.' },
-      })
-    }
-    this.parts.browser.browserCalls.clear()
-    for (const resolve of this.parts.surfaces.deviceCalls.values()) {
-      resolve({
-        error: { code: 'unavailable', message: 'Kettu stopped before the device answered.' },
-      })
-    }
-    this.parts.surfaces.deviceCalls.clear()
-    for (const resolve of this.parts.surfaces.terminalCalls.values()) {
-      resolve({
-        error: { code: 'unavailable', message: 'Kettu stopped before the terminal answered.' },
-      })
-    }
-    this.parts.surfaces.terminalCalls.clear()
-    for (const resolve of this.parts.remote.botRemoteCalls.values()) {
-      resolve({
-        ok: false,
-        code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
-      })
-    }
-    this.parts.remote.botRemoteCalls.clear()
-    for (const resolve of this.parts.remote.hostBridgeCalls.values()) {
-      resolve({
-        ok: false,
-        code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
-      })
-    }
-    this.parts.remote.hostBridgeCalls.clear()
-    for (const resolve of this.parts.plugins.pluginRemoteCalls.values()) {
-      resolve({
-        ok: false,
-        code: 'unavailable',
-        message: 'Kettu stopped before the remote host answered.',
-      })
-    }
-    this.parts.plugins.pluginRemoteCalls.clear()
-    for (const resolve of this.parts.market.marketCalls.values()) {
-      resolve({
-        error: { code: 'network', status: null, message: 'Kettu stopped before it answered.' },
-      })
-    }
-    this.parts.market.marketCalls.clear()
-    for (const resolve of this.parts.mcpLibrary.mcpInstallCalls.values())
-      resolve('The host stopped.')
-    this.parts.mcpLibrary.mcpInstallCalls.clear()
-    for (const resolve of this.parts.files.trashCalls.values())
-      resolve('Kettu stopped before it answered.')
-    this.parts.files.trashCalls.clear()
-    for (const resolve of this.parts.files.revealCalls.values()) resolve(false)
-    this.parts.files.revealCalls.clear()
-    for (const resolve of this.parts.mcpRouter.openBrowserCalls.values()) resolve(false)
-    this.parts.mcpRouter.openBrowserCalls.clear()
-    for (const resolve of this.parts.cards.decisionRenderCalls.values()) resolve(null)
-    this.parts.cards.decisionRenderCalls.clear()
-    for (const resolve of this.parts.fileAccess.fileAccessProbeCalls.values()) resolve('unknown')
-    this.parts.fileAccess.fileAccessProbeCalls.clear()
-    for (const resolve of this.parts.fileAccess.fileAccessPickCalls.values())
-      resolve({ cancelled: true })
-    this.parts.fileAccess.fileAccessPickCalls.clear()
-    for (const resolve of this.parts.fileAccess.fileAccessCopyProtectedCalls.values())
-      resolve({ copiedPath: null })
-    this.parts.fileAccess.fileAccessCopyProtectedCalls.clear()
-    for (const resolve of this.parts.fileAccess.fileAccessReopenCalls.values())
-      resolve({ ok: false })
-    this.parts.fileAccess.fileAccessReopenCalls.clear()
-    for (const resolve of this.core.proxyCalls.values()) resolve(null)
-    this.core.proxyCalls.clear()
-    for (const call of this.parts.providers.protocolBridgeCalls.values()) {
-      call.settle({ path: null, error: { code: 'unknown', message: 'Kettu stopped' } })
-    }
-    this.parts.providers.protocolBridgeCalls.clear()
-    for (const resolve of this.parts.plugins.pluginSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
-    this.parts.plugins.pluginSecretCalls.clear()
-    for (const resolve of this.parts.secrets.botChannelSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
-    this.parts.secrets.botChannelSecretCalls.clear()
-    for (const resolve of this.parts.secrets.botWebhookSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
-    this.parts.secrets.botWebhookSecretCalls.clear()
-    for (const resolve of this.parts.secrets.providerKeyCalls.values())
-      resolve('Kettu stopped before it answered.')
-    this.parts.secrets.providerKeyCalls.clear()
+    this.parts.browser.failCalls()
+    this.parts.surfaces.failCalls()
+    this.parts.remote.failCalls()
+    this.parts.plugins.failRemoteCalls()
+    this.parts.market.failCalls()
+    this.parts.mcpLibrary.failCalls()
+    this.parts.files.failCalls()
+    this.parts.mcpRouter.failCalls()
+    this.parts.cards.failCalls()
+    this.parts.fileAccess.failCalls()
+    this.core.failProxyCalls()
+    this.parts.providers.failCalls()
+    this.parts.plugins.failSecretCalls()
+    this.parts.secrets.failCalls()
   }
 
   /** Stops every agent with the documented sequence, flushes the state files, then reports. */
   shutdown(): Promise<void> {
-    if (this.parts.activity.activityTimer) {
-      clearTimeout(this.parts.activity.activityTimer)
-      this.parts.activity.activityTimer = null
-    }
-    this.stopping ??= (async () => {
+    this.parts.activity.cancelReport()
+    this._stopping ??= (async () => {
       this.parts.workflows.tasks.close()
       this.parts.workflows.autofix.beginShutdown()
       this.parts.routines.agentTimers.stop()
@@ -369,7 +295,7 @@ export class HostLifecycle {
       this.core.execRunner.killAll()
       this.parts.mcpLibrary.mcpDiscovery.stop()
       this.parts.files.fileWatches.stop()
-      for (const unsubscribe of this.parts.git.gitUnsubscribe) unsubscribe()
+      this.parts.git.unsubscribe()
       await Promise.all([
         this.core.agents.stopAll(),
         this.parts.providers.protocolBridge.stop(),
@@ -427,7 +353,7 @@ export class HostLifecycle {
       this.failBrowserCalls()
       this.options.send({ type: 'host:stopped' })
     })()
-    return this.stopping
+    return this._stopping
   }
 
   async collectDiagnostics(): Promise<DiagnosticsBundle> {

@@ -16,16 +16,12 @@ import type { HostOptions } from './options'
 import type { HostParts } from './parts'
 
 /** Whether the user referenced a surface in a message to `sessionId`, or to New session's. */
-function sharedWith(shared: Map<string, string | null>, id: string, sessionId: string): boolean {
-  const to = shared.get(id)
-  return to !== undefined && (to === null || to === sessionId)
-}
 
 export class HostService {
   /** The `kettu` MCP server, through which the sessions' agents reach the artifacts. */
-  artifactService!: ArtifactService
+  private _artifactService!: ArtifactService
   /** Validated artifact templates provided by enabled plugins. */
-  pluginTemplates!: PluginTemplates
+  private _pluginTemplates!: PluginTemplates
 
   constructor(
     private readonly options: HostOptions,
@@ -56,12 +52,20 @@ export class HostService {
     >,
   ) {}
 
+  get artifactService(): ArtifactService {
+    return this._artifactService
+  }
+
+  get pluginTemplates(): PluginTemplates {
+    return this._pluginTemplates
+  }
+
   /** Builds `artifactService` and `pluginTemplates`. */
   build(): void {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.artifactService = new ArtifactService({
+    this._artifactService = new ArtifactService({
       platform,
       workflow: {
         library: this.parts.workflows.workflowLibrary,
@@ -92,7 +96,7 @@ export class HostService {
       store: this.parts.artifacts.artifacts,
       writers: this.parts.artifacts.artifactWriters,
       types: this.parts.artifacts.artifactTypes,
-      templates: (this.pluginTemplates = new PluginTemplates({
+      templates: (this._pluginTemplates = new PluginTemplates({
         resources: () => this.parts.plugins.plugins.resources('templates'),
         log,
       })),
@@ -174,7 +178,7 @@ export class HostService {
             SURFACE_ACCESS_WAIT_MS,
           ),
         used: (sessionId, title) => this.core.sessions.surfaceUsed(sessionId, 'browser', title),
-        shared: (sessionId, tabId) => sharedWith(this.parts.surfaces.sharedTabs, tabId, sessionId),
+        shared: (sessionId, tabId) => this.parts.surfaces.tabSharedWith(tabId, sessionId),
       },
       browserSession: (sessionId) => this.core.sessions.browserSession(sessionId),
       devices: {
@@ -195,8 +199,7 @@ export class HostService {
             : this.core.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.core.sessions.relaxedSurfaceAccess(sessionId),
         used: (sessionId, name) => this.core.sessions.surfaceUsed(sessionId, 'device', name),
-        shared: (sessionId, deviceId) =>
-          sharedWith(this.parts.surfaces.sharedDevices, deviceId, sessionId),
+        shared: (sessionId, deviceId) => this.parts.surfaces.deviceSharedWith(deviceId, sessionId),
         allowAlways: (deviceId) => this.parts.stores.deviceAccess.add(deviceId),
         found: () => this.core.devicesFound !== false,
       },
@@ -224,7 +227,7 @@ export class HostService {
         used: (sessionId, terminal) =>
           this.core.sessions.surfaceUsed(sessionId, 'terminal', terminal.name ?? terminal.title),
         shared: (sessionId, terminalId) =>
-          sharedWith(this.parts.surfaces.sharedTerminals, terminalId, sessionId),
+          this.parts.surfaces.terminalSharedWith(terminalId, sessionId),
         passwords: () => this.core.settings.agentPasswords,
       },
       sessionProject: (sessionId) => this.core.sessions.sessionProject(sessionId),

@@ -44,25 +44,25 @@ import type { HandlersOf, HostParts } from './parts'
 export class HostMarket {
   private marketIcons!: MarketIcons
   /** The Marketplace's catalog of MCP servers, from the registry. */
-  marketCatalog!: MarketCatalogService
+  private _marketCatalog!: MarketCatalogService
   /** The plugins Claude Code and Codex agents have of their own, which Kettu only lists. */
   private ownPlugins!: OwnPluginsService
   /** The skills catalog, the skills Kettu keeps, and what each agent gets of them. */
-  marketSkills!: MarketSkillsService
+  private _marketSkills!: MarketSkillsService
   /** 按 Agent 可选开启的终端 CLI Skills 目录受管软链同步服务。 */
-  skillTerminal!: SkillTerminalService
+  private _skillTerminal!: SkillTerminalService
   /** The Kettu Marketplace's listings and the downloads of their files. */
-  marketCommunity!: MarketCommunityService
-  marketBundles!: MarketBundlesService
+  private _marketCommunity!: MarketCommunityService
+  private _marketBundles!: MarketBundlesService
   /** The host's Kettu account from main, while signed in with Kettu's services on. */
   private marketAccount: MarketAccount | null = null
   /** Marketplace API calls awaiting main's answer. */
-  readonly marketCalls = new Map<number, (answer: MarketCallAnswer) => void>()
+  private readonly marketCalls = new Map<number, (answer: MarketCallAnswer) => void>()
   private nextMarketCall = 1
   /** What was put off or refused, to publish later. */
-  publishDrafts!: PublishDrafts
+  private _publishDrafts!: PublishDrafts
   /** The Marketplace tools of Kettu's MCP service. */
-  marketTools!: MarketTools
+  private _marketTools!: MarketTools
   private pluginConverter!: PluginConverter
 
   constructor(
@@ -74,11 +74,39 @@ export class HostMarket {
     >,
   ) {}
 
+  get marketCatalog(): MarketCatalogService {
+    return this._marketCatalog
+  }
+
+  get marketSkills(): MarketSkillsService {
+    return this._marketSkills
+  }
+
+  get skillTerminal(): SkillTerminalService {
+    return this._skillTerminal
+  }
+
+  get marketCommunity(): MarketCommunityService {
+    return this._marketCommunity
+  }
+
+  get marketBundles(): MarketBundlesService {
+    return this._marketBundles
+  }
+
+  get publishDrafts(): PublishDrafts {
+    return this._publishDrafts
+  }
+
+  get marketTools(): MarketTools {
+    return this._marketTools
+  }
+
   /** Builds `publishDrafts`, `pluginConverter` and `marketTools`. */
   buildPublishing(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.publishDrafts = new PublishDrafts(options.userDataPath, log)
+    this._publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
       appVersion: options.appVersion,
@@ -90,7 +118,7 @@ export class HostMarket {
       log,
       call: (call) => this.marketCall(call),
     })
-    this.marketTools = new MarketTools({
+    this._marketTools = new MarketTools({
       account: () => this.marketAccount,
       call: (call) => this.marketCall(call),
       ask: (sessionId, ask) => this.core.sessions.marketAsked(sessionId, ask, MARKET_WAIT_MS),
@@ -101,7 +129,7 @@ export class HostMarket {
           log('warn', `Could not tell a session about its card: ${(error as Error).message}`)
         })
       },
-      drafts: this.publishDrafts,
+      drafts: this._publishDrafts,
       changed: () => this.core.hub.broadcast({ type: 'market.publishedChanged' }),
       agentOf: (sessionId) => this.core.sessions.sessionAgent(sessionId),
       sessionTitle: (sessionId) => this.core.sessions.title(sessionId),
@@ -135,7 +163,7 @@ export class HostMarket {
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const home = os.homedir()
     const { net } = this.core
-    this.marketCatalog = new MarketCatalogService({
+    this._marketCatalog = new MarketCatalogService({
       file: catalogFile(options.userDataPath, log),
       log,
       fetch: net,
@@ -146,7 +174,7 @@ export class HostMarket {
       program: (agentId) => this.core.agents.harnessProgram(agentId),
       appServer: (agentId) => this.parts.agents.appServer(agentId),
     })
-    this.marketCommunity = new MarketCommunityService({
+    this._marketCommunity = new MarketCommunityService({
       userDataPath: options.userDataPath,
       log,
       account: () => this.marketAccount,
@@ -164,15 +192,15 @@ export class HostMarket {
       icon: (icon) => this.marketIcons.waited(icon),
       themeImage: (image) => this.marketIcons.waitedPreview(image),
     })
-    this.marketBundles = new MarketBundlesService({
+    this._marketBundles = new MarketBundlesService({
       userDataPath: options.userDataPath,
       file: bundlesFile(options.userDataPath, log),
       log,
       platform,
       home,
       nodeVersion: process.versions.node,
-      listing: (id) => this.marketCommunity.listing(id),
-      download: (id, kind) => this.marketCommunity.download(id, kind),
+      listing: (id) => this._marketCommunity.listing(id),
+      download: (id, kind) => this._marketCommunity.download(id, kind),
       find: (command) =>
         findCommand(command, {
           platform,
@@ -182,8 +210,8 @@ export class HostMarket {
       servers: () => this.core.settings.marketplace.mcp,
       fetch: net,
     })
-    void this.marketBundles.sweep()
-    this.marketSkills = new MarketSkillsService({
+    void this._marketBundles.sweep()
+    this._marketSkills = new MarketSkillsService({
       userDataPath: options.userDataPath,
       file: skillsCatalogFile(options.userDataPath, log),
       log,
@@ -200,26 +228,26 @@ export class HostMarket {
           cwds: [home],
         })
       },
-      kettu: (id) => this.marketCommunity.download(id, 'skill'),
+      kettu: (id) => this._marketCommunity.download(id, 'skill'),
       kettuLatestVersion: async (listingId) => {
-        const result = await this.marketCommunity.listing(listingId)
+        const result = await this._marketCommunity.listing(listingId)
         return result.state === 'listed' ? result.listing.version : null
       },
       ownSkills: () => this.parts.service.artifactService.guideFlags,
       kettuOn: (agentId) => !this.core.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
     })
-    this.skillTerminal = new SkillTerminalService({
+    this._skillTerminal = new SkillTerminalService({
       log,
       ledger: skillTerminalLedgerFile(options.userDataPath, log),
       platform,
       home,
-      storeRoot: this.marketSkills.managedStoreRoot(),
+      storeRoot: this._marketSkills.managedStoreRoot(),
       agents: () =>
         this.core.agents.ids().filter((id) => !this.core.settings.disabledAgents.includes(id)),
       configFolder: (agentId) => this.core.agents.configFolder(agentId),
       skills: () => this.core.settings.marketplace.skills,
-      skillDir: (skill) => this.marketSkills.managedSkillDir(skill),
+      skillDir: (skill) => this._marketSkills.managedSkillDir(skill),
       changed: () => this.core.hub.broadcast({ type: 'market.skillTerminalChanged' }),
     })
   }
@@ -247,7 +275,7 @@ export class HostMarket {
    * plugins follow, and the prepared sessions, which started with the old ones, are replaced.
    */
   async ownSkillsChanged(): Promise<void> {
-    await this.marketSkills.sync()
+    await this._marketSkills.sync()
     this.core.sessions.libraryChanged(() => true)
   }
 
@@ -260,11 +288,11 @@ export class HostMarket {
     if (kind === 'mcp') {
       let server: CatalogServer | null
       if (listing) {
-        const found = await this.marketCommunity.listing(listing)
+        const found = await this._marketCommunity.listing(listing)
         server =
           found.state === 'listed' && found.listing.kind === 'mcp-server' ? found.server : null
       } else {
-        server = (await this.marketCatalog.search(ref)).items.find((s) => s.id === ref) ?? null
+        server = (await this._marketCatalog.search(ref)).items.find((s) => s.id === ref) ?? null
       }
       if (!server) return null
       const setup =
@@ -284,7 +312,7 @@ export class HostMarket {
       }
     }
     if (listing) {
-      const found = await this.marketCommunity.listing(listing)
+      const found = await this._marketCommunity.listing(listing)
       if (found.state !== 'listed' || found.listing.kind !== 'skill') return null
       return {
         kind,
@@ -296,7 +324,7 @@ export class HostMarket {
         setup: 'none',
       }
     }
-    const skill = (await this.marketSkills.skills()).catalog.find((s) => s.id === ref)
+    const skill = (await this._marketSkills.skills()).catalog.find((s) => s.id === ref)
     if (!skill) return null
     return {
       kind,
@@ -324,7 +352,7 @@ export class HostMarket {
         entry = { ...own, on: true }
       } else {
         if (!tool.skill) throw notFound(t('workflow.toolGone', { name: tool.title }))
-        entry = { ...(await this.marketSkills.add(tool.skill)), agents: 'all', on: true }
+        entry = { ...(await this._marketSkills.add(tool.skill)), agents: 'all', on: true }
       }
       await this.parts.settings.settingsCall({
         kind: 'change',
@@ -377,7 +405,7 @@ export class HostMarket {
     if (!HANDLE.test(handle))
       throw new HostError('invalid_params', t('marketPublish.handleInvalid'))
     try {
-      await this.marketTools.setPublisher(handle)
+      await this._marketTools.setPublisher(handle)
     } catch (error) {
       if (!(error instanceof MarketCallError)) throw error
       const { code, message } = error.failure
@@ -404,8 +432,8 @@ export class HostMarket {
    * of each agent whose skills differ are replaced.
    */
   async skillsChanged(before: HostSettings['marketplace']['skills']): Promise<void> {
-    await this.marketSkills.sync()
-    await this.skillTerminal.sync()
+    await this._marketSkills.sync()
+    await this._skillTerminal.sync()
     this.core.hub.broadcast({ type: 'market.skillTerminalChanged' })
     const now = this.core.settings.marketplace.skills
     const of = (skills: typeof now, agentId: AgentId): string =>
@@ -428,8 +456,8 @@ export class HostMarket {
     for (const kind of ['skills', 'mcp'] as const) {
       const was = versions(before[kind])
       for (const [id, version] of versions(after[kind])) {
-        if (!was.has(id)) void this.marketCommunity.count(id, version, 'install')
-        else if (was.get(id) !== version) void this.marketCommunity.count(id, version, 'update')
+        if (!was.has(id)) void this._marketCommunity.count(id, version, 'install')
+        else if (was.get(id) !== version) void this._marketCommunity.count(id, version, 'update')
       }
     }
   }
@@ -477,26 +505,27 @@ export class HostMarket {
   > {
     return {
       'market.catalog': ({ refresh, cached }) =>
-        this.marketCatalog.catalog(refresh === true, cached === true),
-      'market.search': ({ query }) => this.marketCatalog.search(query),
+        this._marketCatalog.catalog(refresh === true, cached === true),
+      'market.search': ({ query }) => this._marketCatalog.search(query),
       'market.ownPlugins': ({ refresh }) => this.ownPlugins.plugins(refresh === true),
       'market.skills': ({ refresh, cached }) =>
-        this.marketSkills.skills(refresh === true, cached === true),
+        this._marketSkills.skills(refresh === true, cached === true),
       'market.skillRepository': ({ id, refresh }) =>
-        this.marketSkills.repository(id, refresh === true),
-      'market.addSkill': ({ source }) => this.marketSkills.add(source),
-      'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
+        this._marketSkills.repository(id, refresh === true),
+      'market.addSkill': ({ source }) => this._marketSkills.add(source),
+      'market.skillFiles': (params) => this._marketSkills.skillFiles(params),
       'market.reloadSkill': async ({ id }) => {
-        const updated = await this.marketSkills.reloadSkill(id)
+        const updated = await this._marketSkills.reloadSkill(id)
         await this.parts.settings.settingsCall({
           kind: 'change',
           patch: { marketplace: { skillsEdit: { put: [updated] } } },
         })
         return updated
       },
-      'market.previewLocalSkill': ({ path: folder }) => this.marketSkills.previewLocalSkill(folder),
+      'market.previewLocalSkill': ({ path: folder }) =>
+        this._marketSkills.previewLocalSkill(folder),
       'market.importExternalSkill': async (params) => {
-        const result = await this.marketSkills.importExternalSkill(params)
+        const result = await this._marketSkills.importExternalSkill(params)
         if (result.status === 'imported') {
           await this.parts.settings.settingsCall({
             kind: 'change',
@@ -505,11 +534,11 @@ export class HostMarket {
         }
         return result
       },
-      'market.checkSkillUpdates': ({ ids }) => this.marketSkills.checkSkillUpdates(ids),
-      'market.builtinSkills': () => this.marketSkills.builtinSkills(),
-      'market.skillTerminal': () => this.skillTerminal.rows(),
+      'market.checkSkillUpdates': ({ ids }) => this._marketSkills.checkSkillUpdates(ids),
+      'market.builtinSkills': () => this._marketSkills.builtinSkills(),
+      'market.skillTerminal': () => this._skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {
-        const rows = await this.skillTerminal.setEnabled(agentId, on)
+        const rows = await this._skillTerminal.setEnabled(agentId, on)
         return rows
       },
       'market.commandsAndRoles': async () => {
@@ -533,53 +562,63 @@ export class HostMarket {
           fromDevice(device),
         ),
       'market.publishDrafts': async () => {
-        await this.publishDrafts.ready
-        return { drafts: this.publishDrafts.list() }
+        await this._publishDrafts.ready
+        return { drafts: this._publishDrafts.list() }
       },
       'market.discardPublishDraft': async ({ id }) => {
-        await this.publishDrafts.remove(id)
+        await this._publishDrafts.remove(id)
         this.core.hub.broadcast({ type: 'market.publishedChanged' })
       },
       'market.account': () => ({ account: this.marketAccount }),
       'market.published': async () => {
-        await this.publishDrafts.ready
-        return this.marketTools.published()
+        await this._publishDrafts.ready
+        return this._marketTools.published()
       },
-      'market.setPublisher': ({ handle }) => this.marketTools.renamePublisher(handle),
-      'market.updateListing': ({ id, change }) => this.marketTools.updateListing(id, change),
-      'market.withdrawVersion': ({ id, version }) => this.marketTools.withdrawVersion(id, version),
-      'market.deleteListing': ({ id }) => this.marketTools.deleteListing(id),
-      'market.versionFiles': ({ id, version }) => this.marketTools.versionFiles(id, version),
+      'market.setPublisher': ({ handle }) => this._marketTools.renamePublisher(handle),
+      'market.updateListing': ({ id, change }) => this._marketTools.updateListing(id, change),
+      'market.withdrawVersion': ({ id, version }) => this._marketTools.withdrawVersion(id, version),
+      'market.deleteListing': ({ id }) => this._marketTools.deleteListing(id),
+      'market.versionFiles': ({ id, version }) => this._marketTools.versionFiles(id, version),
       'market.checkFolder': async ({ path: folder, draftId }) => {
-        await this.publishDrafts.ready
-        return this.marketTools.checkFolder(folder, draftId ?? null)
+        await this._publishDrafts.ready
+        return this._marketTools.checkFolder(folder, draftId ?? null)
       },
       'market.convertFolder': ({ path: folder }) => this.pluginConverter.folder(folder),
       'market.convertListing': ({ id }) => this.pluginConverter.listing(id),
       'market.publishFolder': async ({ path: folder, draftId, visibility, notes, handle }) => {
-        await this.publishDrafts.ready
+        await this._publishDrafts.ready
         // A first publish sets the publisher name before anything is uploaded, as the card does.
         if (handle !== undefined) await this.setPublisher(handle)
-        return this.marketTools.publishFolder(folder, {
+        return this._marketTools.publishFolder(folder, {
           draftId: draftId ?? null,
           visibility: visibility ?? null,
           notes: notes ?? null,
         })
       },
       'market.community': ({ refresh, ...query }) =>
-        this.marketCommunity.directory(query, refresh === true),
-      'market.communityListing': ({ id }) => this.marketCommunity.listing(id),
-      'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
+        this._marketCommunity.directory(query, refresh === true),
+      'market.communityListing': ({ id }) => this._marketCommunity.listing(id),
+      'market.communityWorkflow': ({ id }) => this._marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
-        this.marketCommunity.installed(refresh === true),
+        this._marketCommunity.installed(refresh === true),
       'market.addCommunityWorkflow': ({ id, approve }) =>
-        this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
-      'market.reportCommunity': ({ id, message }) => this.marketCommunity.report(id, message),
-      'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
+        this._marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
+      'market.reportCommunity': ({ id, message }) => this._marketCommunity.report(id, message),
+      'market.bundlePrepare': ({ id }) => this._marketBundles.prepare(id),
       'market.bundlePrepareLocal': ({ path: filePath }) =>
-        this.marketBundles.prepareLocal(filePath),
-      'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
-      'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
+        this._marketBundles.prepareLocal(filePath),
+      'market.bundleCommit': ({ token, values }) => this._marketBundles.commit(token, values),
+      'market.bundleCancel': ({ token }) => this._marketBundles.cancel(token),
     }
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failCalls(): void {
+    for (const resolve of this.marketCalls.values()) {
+      resolve({
+        error: { code: 'network', status: null, message: 'Kettu stopped before it answered.' },
+      })
+    }
+    this.marketCalls.clear()
   }
 }

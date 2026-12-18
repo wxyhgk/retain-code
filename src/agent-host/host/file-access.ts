@@ -14,19 +14,22 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostFileAccess {
   /** Pending main-process macOS file access helper calls. */
-  readonly fileAccessProbeCalls = new Map<number, (status: FileAccessStatus) => void>()
-  readonly fileAccessPickCalls = new Map<
+  private readonly fileAccessProbeCalls = new Map<number, (status: FileAccessStatus) => void>()
+  private readonly fileAccessPickCalls = new Map<
     number,
     (res: { copied?: FileAccessCopiedFile; cancelled?: boolean; error?: string }) => void
   >()
-  readonly fileAccessCopyProtectedCalls = new Map<
+  private readonly fileAccessCopyProtectedCalls = new Map<
     number,
     (res: { copiedPath: string | null; error?: string }) => void
   >()
-  readonly fileAccessReopenCalls = new Map<number, (res: { ok: boolean; error?: string }) => void>()
+  private readonly fileAccessReopenCalls = new Map<
+    number,
+    (res: { ok: boolean; error?: string }) => void
+  >()
   private nextFileAccessCall = 1
   /** macOS file access (`request_file_access`) tool service. */
-  fileAccessTools!: FileAccessTools
+  private _fileAccessTools!: FileAccessTools
 
   constructor(
     private readonly options: HostOptions,
@@ -34,10 +37,14 @@ export class HostFileAccess {
     private readonly parts: Pick<HostParts, 'files'>,
   ) {}
 
+  get fileAccessTools(): FileAccessTools {
+    return this._fileAccessTools
+  }
+
   /** Builds `fileAccessTools`. */
   build(): void {
     const { options } = this
-    this.fileAccessTools = new FileAccessTools({
+    this._fileAccessTools = new FileAccessTools({
       platform: options.platform,
       isDesktopApp: options.isDesktopApp === true || options.hasMainBrowser === true,
       homeDir: options.homeDir ?? os.homedir(),
@@ -173,7 +180,7 @@ export class HostFileAccess {
     return {
       'fileAccess.decline': ({ sessionId, entryId }, { device }) => {
         const requestId = sessions.declineFileAccess(sessionId, entryId, fromDevice(device))
-        if (!this.fileAccessTools.decline(requestId)) {
+        if (!this._fileAccessTools.decline(requestId)) {
           throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
         }
       },
@@ -191,7 +198,7 @@ export class HostFileAccess {
         if (found.entry.source === 'tool') {
           if (
             found.requestId === null ||
-            !this.fileAccessTools.completeCopied(found.requestId, [res.copied])
+            !this._fileAccessTools.completeCopied(found.requestId, [res.copied])
           ) {
             throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
           }
@@ -206,7 +213,7 @@ export class HostFileAccess {
         return { cancelled: false, copiedPath: res.copied.copiedPath }
       },
       'fileAccess.probe': async () => {
-        const granted = await this.fileAccessTools.probeNow()
+        const granted = await this._fileAccessTools.probeNow()
         return { granted }
       },
       'fileAccess.reopen': async ({ sessionId, entryId }, { device }) => {
@@ -235,5 +242,17 @@ export class HostFileAccess {
         return { sent }
       },
     }
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failCalls(): void {
+    for (const resolve of this.fileAccessProbeCalls.values()) resolve('unknown')
+    this.fileAccessProbeCalls.clear()
+    for (const resolve of this.fileAccessPickCalls.values()) resolve({ cancelled: true })
+    this.fileAccessPickCalls.clear()
+    for (const resolve of this.fileAccessCopyProtectedCalls.values()) resolve({ copiedPath: null })
+    this.fileAccessCopyProtectedCalls.clear()
+    for (const resolve of this.fileAccessReopenCalls.values()) resolve({ ok: false })
+    this.fileAccessReopenCalls.clear()
   }
 }

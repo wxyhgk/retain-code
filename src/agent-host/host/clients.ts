@@ -135,7 +135,7 @@ export class HostClients {
 
   private portClosed(portId: string): void {
     this.parts.machine.load.portClosed(portId)
-    this.parts.mcpLibrary.mcpDrafts.delete(portId)
+    this.parts.mcpLibrary.portClosed(portId)
     this.parts.artifacts.runtimeRequests.portClosed(portId)
     this.parts.control.miniApps.portClosed(portId)
     this.parts.control.appPages.streams.portClosed(portId)

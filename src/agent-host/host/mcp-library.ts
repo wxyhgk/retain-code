@@ -18,6 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { findCommand, isExecutableFile, type Env } from '../../node/find-command'
 import type { AgentManager } from '../agents'
+import { backupKey } from '../config-backup'
 import { HostError } from '../errors'
 import {
   EXTENSION_WAIT_MS,
@@ -41,7 +42,6 @@ import {
 } from '../marketplace/mcp-terminal'
 import { installedTerminalApps } from '../marketplace/mcp-terminal-apps'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from '../marketplace/mcp-tools'
-import { keyState } from '../marketplace/servers'
 import type { RouterCaller } from '../mcp-router/router'
 import { fromDevice } from './common'
 import type { HostCore } from './core'
@@ -49,20 +49,20 @@ import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
 
 export class HostMcpLibrary {
-  mcpDiscovery!: McpDiscoveryService
-  readonly mcpDrafts = new Map<string, Map<string, ConfiguredMcp>>()
-  readonly mcpInstallCalls = new Map<number, (error: string | null) => void>()
+  private _mcpDiscovery!: McpDiscoveryService
+  private readonly mcpDrafts = new Map<string, Map<string, ConfiguredMcp>>()
+  private readonly mcpInstallCalls = new Map<number, (error: string | null) => void>()
   private nextMcpInstall = 1
-  mcpTerminal!: McpTerminal
+  private _mcpTerminal!: McpTerminal
   private appsSeen: { at: number; apps: Promise<McpTerminalApp[]> } | null = null
-  backupKey: Buffer | null = null
+  private backupKey: Buffer | null = null
   private readonly mcpBackupKeyCalls = new Map<number, (error: string | null) => void>()
   /** Who waits for the library to hold a change, checked as each settings change arrives. */
-  libraryWaiters = new Set<() => boolean>()
+  private libraryWaiters = new Set<() => boolean>()
   /** The MCP library tools of Kettu's MCP service. */
-  mcpTools!: McpTools
+  private _mcpTools!: McpTools
   /** Built-in Marketplace extension tools (Plugins, Skills, Themes). */
-  extensionTools!: ExtensionTools
+  private _extensionTools!: ExtensionTools
 
   constructor(
     private readonly options: HostOptions,
@@ -73,25 +73,39 @@ export class HostMcpLibrary {
     >,
   ) {}
 
+  get mcpDiscovery(): McpDiscoveryService {
+    return this._mcpDiscovery
+  }
+
+  get mcpTerminal(): McpTerminal {
+    return this._mcpTerminal
+  }
+
+  get mcpTools(): McpTools {
+    return this._mcpTools
+  }
+
+  get extensionTools(): ExtensionTools {
+    return this._extensionTools
+  }
+
   /** Builds `mcpTools` and `extensionTools`. */
   buildTools(): void {
-    this.mcpTools = new McpTools({
+    this._mcpTools = new McpTools({
       servers: () => this.core.settings.marketplace.mcp,
       insight: (serverId) => this.parts.mcpRouter.mcpInsight(serverId)[0] ?? null,
-      lastCheck: (serverId) => this.parts.mcpRouter.mcpCheckStates.get(serverId) ?? null,
+      lastCheck: (serverId) => this.parts.mcpRouter.lastCheck(serverId),
       check: (server, project) =>
         this.parts.mcpRouter.checkMcpServer(
           server,
-          this.parts.mcpRouter.marketKeys.get(server.id) ?? new Map(),
+          this.parts.mcpRouter.marketKeysOf(server.id),
           project,
         ),
       failedCalls: (serverId, limit) =>
         this.parts.mcpRouter.mcpCalls.list({ serverId, failed: true, limit }),
       logs: (serverId) => this.parts.mcpRouter.mcpLogs().filter((log) => log.serverId === serverId),
       mask: (serverId) => this.parts.mcpRouter.mcpMask(serverId),
-      keysSet: (serverId) =>
-        keyState(this.core.settings.marketplace.mcp, this.parts.mcpRouter.marketKeys)[serverId] ??
-        [],
+      keysSet: (serverId) => this.parts.mcpRouter.keysSet(serverId),
       agents: () => this.core.agents.statuses(),
       project: async (value) => {
         const found = this.core.projects.find(value)
@@ -123,7 +137,7 @@ export class HostMcpLibrary {
       settle: (sessionId, entryId, outcome, restore) =>
         this.core.sessions.mcpSettled(sessionId, entryId, outcome, restore),
     })
-    this.extensionTools = new ExtensionTools({
+    this._extensionTools = new ExtensionTools({
       searchCommunity: (query) => this.parts.market.marketCommunity.directory(query),
       getListing: (id) => this.parts.market.marketCommunity.listing(id),
       skillCatalog: async () => {
@@ -223,7 +237,7 @@ export class HostMcpLibrary {
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const home = os.homedir()
-    this.mcpDiscovery = new McpDiscoveryService({
+    this._mcpDiscovery = new McpDiscoveryService({
       seen: seenMcpFile(options.userDataPath, log),
       files: () =>
         mcpConfigPaths(
@@ -239,10 +253,10 @@ export class HostMcpLibrary {
       library: () => this.core.settings.marketplace.mcp,
       changed: () => {
         this.core.hub.broadcast({ type: 'market.discoveryChanged' })
-        void this.mcpTerminal.rows().catch(() => {})
+        void this._mcpTerminal.rows().catch(() => {})
       },
     })
-    this.mcpTerminal = new McpTerminal({
+    this._mcpTerminal = new McpTerminal({
       dataPath: options.userDataPath,
       log,
       ledger: terminalLedgerFile(options.userDataPath, log),
@@ -302,7 +316,7 @@ export class HostMcpLibrary {
   private async undoMcp(sessionId: string, entryId: string): Promise<void> {
     const restore = this.core.sessions.mcpChange(sessionId, entryId)
     try {
-      await this.mcpTools.undo(restore)
+      await this._mcpTools.undo(restore)
     } catch (error) {
       if (error instanceof McpStaleUndo) {
         this.core.sessions.mcpSettled(sessionId, entryId, { kind: 'done', stale: true })
@@ -317,7 +331,7 @@ export class HostMcpLibrary {
   private async undoExtension(sessionId: string, entryId: string): Promise<void> {
     const restore = this.core.sessions.extensionChange(sessionId, entryId)
     try {
-      await this.extensionTools.undo(restore)
+      await this._extensionTools.undo(restore)
     } catch (error) {
       if (error instanceof ExtensionStaleUndo) {
         this.core.sessions.extensionSettled(sessionId, entryId, { kind: 'done', stale: true })
@@ -460,7 +474,7 @@ export class HostMcpLibrary {
     target: McpTerminalTarget,
     items: readonly { source: McpConfigSource; name: string }[],
   ): Promise<void> {
-    const discovery = await this.mcpDiscovery.scan()
+    const discovery = await this._mcpDiscovery.scan()
     const choices: McpImportChoice[] = items.map(({ source, name }) => {
       for (const row of discovery.servers) {
         const found = row.sources.find(
@@ -478,7 +492,7 @@ export class HostMcpLibrary {
       }
       throw new McpTerminalStale(`${source.entryName ?? name} changed. Review it again.`)
     })
-    const ids = await this.installMcp(this.mcpDiscovery.prepare(choices))
+    const ids = await this.installMcp(this._mcpDiscovery.prepare(choices))
     await this.waitForLibrary(() =>
       ids.every((id) => this.core.settings.marketplace.mcp.some((server) => server.id === id)),
     )
@@ -510,7 +524,7 @@ export class HostMcpLibrary {
    * folder it runs in, with the servers that agent gets there. Null answers it with no tools.
    */
   terminalCaller(agent: string | null, cwd: string): RouterCaller | null {
-    if (!agent || !isTerminalTarget(agent) || !this.mcpTerminal.isOn(agent)) return null
+    if (!agent || !isTerminalTarget(agent) || !this._mcpTerminal.isOn(agent)) return null
     const app = terminalApp(agent)
     const folder = path.isAbsolute(cwd) ? path.resolve(cwd) : (this.options.homeDir ?? os.homedir())
     const project = this.core.projects
@@ -560,30 +574,30 @@ export class HostMcpLibrary {
     | 'market.undoExtensionChange'
   > {
     return {
-      'market.discoverMcp': () => this.mcpDiscovery.scan(),
-      'market.dismissMcpNotice': ({ id }) => this.mcpDiscovery.dismiss(id),
-      'market.importMcp': ({ choices }) => this.installMcp(this.mcpDiscovery.prepare(choices)),
-      'market.mcpTerminal': () => this.mcpTerminal.rows(),
+      'market.discoverMcp': () => this._mcpDiscovery.scan(),
+      'market.dismissMcpNotice': ({ id }) => this._mcpDiscovery.dismiss(id),
+      'market.importMcp': ({ choices }) => this.installMcp(this._mcpDiscovery.prepare(choices)),
+      'market.mcpTerminal': () => this._mcpTerminal.rows(),
       'market.mcpTerminalPlan': async ({ target }) => {
         await this.ensureBackupKey()
-        return this.mcpTerminalCall(() => this.mcpTerminal.plan(target))
+        return this.mcpTerminalCall(() => this._mcpTerminal.plan(target))
       },
       'market.mcpTerminalOn': async ({ target, planId }) => {
         await this.ensureBackupKey()
-        await this.mcpTerminalCall(() => this.mcpTerminal.turnOn(target, planId))
+        await this.mcpTerminalCall(() => this._mcpTerminal.turnOn(target, planId))
       },
       'market.mcpTerminalOffPlan': ({ target }) =>
-        this.mcpTerminalCall(() => this.mcpTerminal.offPlan(target)),
+        this.mcpTerminalCall(() => this._mcpTerminal.offPlan(target)),
       'market.mcpTerminalOff': ({ target }) =>
-        this.mcpTerminalCall(() => this.mcpTerminal.turnOff(target)),
+        this.mcpTerminalCall(() => this._mcpTerminal.turnOff(target)),
       'market.mcpTerminalDrift': ({ target }) =>
-        this.mcpTerminalCall(() => this.mcpTerminal.drifts(target)),
+        this.mcpTerminalCall(() => this._mcpTerminal.drifts(target)),
       'market.mcpTerminalResolve': ({ target, choices }) =>
-        this.mcpTerminalCall(() => this.mcpTerminal.resolve(target, choices)),
+        this.mcpTerminalCall(() => this._mcpTerminal.resolve(target, choices)),
       'market.mcpTerminalBackups': ({ target }) =>
-        this.mcpTerminalCall(() => this.mcpTerminal.backups(target)),
+        this.mcpTerminalCall(() => this._mcpTerminal.backups(target)),
       'market.mcpTerminalRestore': ({ target, backupId }) =>
-        this.mcpTerminalCall(() => this.mcpTerminal.restore(target, backupId)),
+        this.mcpTerminalCall(() => this._mcpTerminal.restore(target, backupId)),
       'market.previewMcp': ({ text }, { portId }) => this.previewMcp(text, portId),
       'market.addMcp': ({ choices }, { portId }) => this.addMcp(choices, portId),
       'market.answerMcpChange': ({ sessionId, entryId, decision }, { device }) =>
@@ -594,5 +608,31 @@ export class HostMcpLibrary {
       'market.undoExtensionChange': ({ sessionId, entryId }) =>
         this.undoExtension(sessionId, entryId),
     }
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failCalls(): void {
+    for (const resolve of this.mcpInstallCalls.values()) resolve('The host stopped.')
+    this.mcpInstallCalls.clear()
+  }
+
+  /** Main's backup key for the MCP library's config backups. */
+  backupKeyPushed(sealKey: unknown): void {
+    this.backupKey = backupKey(sealKey)
+  }
+
+  /** The backup key main sent, if any. */
+  heldBackupKey(): Buffer | null {
+    return this.backupKey
+  }
+
+  /** The library changed: wakes the waiters it now satisfies. */
+  libraryChanged(): void {
+    for (const waiter of [...this.libraryWaiters]) if (waiter()) this.libraryWaiters.delete(waiter)
+  }
+
+  /** A client's port closed: its unsaved drafts go. */
+  portClosed(portId: string): void {
+    this.mcpDrafts.delete(portId)
   }
 }

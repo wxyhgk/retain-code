@@ -9,8 +9,8 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostSsh {
   /** Managed SSH Servers tool group, pool, and lease manager. */
-  sshTools!: SshTools
-  sshVault: SshVaultSnapshot = {
+  private _sshTools!: SshTools
+  private _sshVault: SshVaultSnapshot = {
     enabled: false,
     servers: [],
     credentials: [],
@@ -24,13 +24,21 @@ export class HostSsh {
     private readonly parts: Pick<HostParts, 'bots' | 'settings'>,
   ) {}
 
+  get sshTools(): SshTools {
+    return this._sshTools
+  }
+
+  get sshVault(): SshVaultSnapshot {
+    return this._sshVault
+  }
+
   /** Builds `sshTools`. */
   build(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.sshTools = new SshTools({
+    this._sshTools = new SshTools({
       hostName: () => this.parts.settings.localHostName() || 'This computer',
-      vault: () => this.sshVault,
+      vault: () => this._sshVault,
       secrets: () => this.sshSecrets,
       sessionMode: (sessionId) => this.core.sessions.sshSessionMode(sessionId),
       askAccess: (sessionId, draft) => this.core.sessions.sshAccessAsked(sessionId, draft),
@@ -77,10 +85,10 @@ export class HostSsh {
 
   /** Updates the host-local Managed SSH vault snapshot; turning off immediately disconnects all sessions. */
   setSshVault(vault: SshVaultSnapshot): void {
-    const prev = this.sshVault
-    this.sshVault = vault
+    const prev = this._sshVault
+    this._sshVault = vault
     if (prev.enabled && !vault.enabled) {
-      this.sshTools.disconnectAll()
+      this._sshTools.disconnectAll()
       return
     }
     // Tear down active connections and tunnels when a server is removed or its endpoint, sign-in,
@@ -105,7 +113,7 @@ export class HostSsh {
       }
     }
     if (invalidated.length > 0) {
-      this.sshTools.onVaultServersInvalidated(invalidated)
+      this._sshTools.onVaultServersInvalidated(invalidated)
     }
   }
 
@@ -116,22 +124,22 @@ export class HostSsh {
 
   handlers(): HandlersOf<`ssh.${string}`> {
     return {
-      'ssh.listLeases': (params) => this.sshTools.leases.listActive(params?.sessionId),
+      'ssh.listLeases': (params) => this._sshTools.leases.listActive(params?.sessionId),
       'ssh.revokeLease': ({ leaseId, all }) => {
-        if (all) return { revoked: this.sshTools.leases.revokeAll().length }
+        if (all) return { revoked: this._sshTools.leases.revokeAll().length }
         if (!leaseId) return { revoked: 0 }
-        return { revoked: this.sshTools.leases.revoke(leaseId) ? 1 : 0 }
+        return { revoked: this._sshTools.leases.revoke(leaseId) ? 1 : 0 }
       },
-      'ssh.listForwards': (params) => this.sshTools.portForwards.list(params?.sessionId),
+      'ssh.listForwards': (params) => this._sshTools.portForwards.list(params?.sessionId),
       'ssh.stopForward': ({ id, sessionId, all }) => ({
-        stopped: this.sshTools.stopForwardsFromUi({ id, sessionId, all }),
+        stopped: this._sshTools.stopForwardsFromUi({ id, sessionId, all }),
       }),
       'ssh.probeServers': async ({ serverIds }) => {
-        const snap = this.sshVault
+        const snap = this._sshVault
         const targets = serverIds
           .map((id) => snap.servers.find((s) => s.id === id))
           .filter((s): s is NonNullable<typeof s> => Boolean(s))
-        const results = await this.sshTools.pool.probeServers(
+        const results = await this._sshTools.pool.probeServers(
           targets,
           snap.servers,
           snap.credentials,

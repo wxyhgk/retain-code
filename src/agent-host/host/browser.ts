@@ -35,19 +35,19 @@ function browserApp(ctx: RequestContext): void {
 
 export class HostBrowser {
   /** Browser calls awaiting main's answer, by the id the call was given. */
-  readonly browserCalls = new Map<number, (answer: BrowserCallAnswer) => void>()
+  private readonly browserCalls = new Map<number, (answer: BrowserCallAnswer) => void>()
   /** Browser calls sent to the desktop apps that sent their turns. */
-  deviceBrowser!: DeviceBrowserCalls
+  private _deviceBrowser!: DeviceBrowserCalls
   /** The running turns that use each session's page, whose end ends the page's agent state. */
-  readonly browserTurns = new BrowserTurns()
+  private readonly _browserTurns = new BrowserTurns()
   /** Each session's open browser tabs reported by main or paired desktop apps. */
-  readonly browserTabs = new SessionBrowserTabs()
+  private readonly _browserTabs = new SessionBrowserTabs()
   /** The site each session's page last showed, from its calls' answers, which an asked step names. */
-  readonly browserSites = new Map<string, string>()
+  private readonly browserSites = new Map<string, string>()
   /** In-flight `browser_ask_user` calls per page session, to detect idle-gap answers. */
-  readonly browserAsksInFlight = new Map<string, number>()
+  private readonly browserAsksInFlight = new Map<string, number>()
   /** Pages whose ask was answered while no `browser_ask_user` waited, awaiting next ask or move-on. */
-  readonly browserAskAnsweredPending = new Set<string>()
+  private readonly browserAskAnsweredPending = new Set<string>()
 
   constructor(
     private readonly options: HostOptions,
@@ -55,9 +55,21 @@ export class HostBrowser {
     private readonly parts: Pick<HostParts, 'service'>,
   ) {}
 
+  get deviceBrowser(): DeviceBrowserCalls {
+    return this._deviceBrowser
+  }
+
+  get browserTurns(): BrowserTurns {
+    return this._browserTurns
+  }
+
+  get browserTabs(): SessionBrowserTabs {
+    return this._browserTabs
+  }
+
   /** Builds `deviceBrowser`. */
   build(): void {
-    this.deviceBrowser = new DeviceBrowserCalls({
+    this._deviceBrowser = new DeviceBrowserCalls({
       send: (portId, event) => this.core.hub.send([portId], event),
       servicePort: () => this.parts.service.artifactService.listeningPort,
     })
@@ -81,7 +93,7 @@ export class HostBrowser {
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
-    const left = this.browserTurns.used(caller, page, target)
+    const left = this._browserTurns.used(caller, page, target)
     if (left) this.tellTurnEnded(page, left)
     const asking = request.tool === 'browser_ask_user'
     const consumingAnswered = asking && this.browserAskAnsweredPending.delete(page)
@@ -110,7 +122,7 @@ export class HostBrowser {
     try {
       answer =
         target.kind === 'device'
-          ? await this.deviceBrowser.call(target.portId, enrichedRequest)
+          ? await this._deviceBrowser.call(target.portId, enrichedRequest)
           : await this.mainBrowserCall(enrichedRequest)
     } finally {
       if (asking) {
@@ -171,7 +183,7 @@ export class HostBrowser {
 
   /** A session's turn ended: the pages no running turn uses now are nobody's. */
   browserTurnEnded(sessionId: string): void {
-    for (const { page, target } of this.browserTurns.turnEnded(sessionId)) {
+    for (const { page, target } of this._browserTurns.turnEnded(sessionId)) {
       this.tellTurnEnded(page, target)
     }
   }
@@ -208,7 +220,7 @@ export class HostBrowser {
       if (!page) continue
       filtered[page] = tabs
     }
-    for (const { sessionId, tabs } of this.browserTabs.syncSource(
+    for (const { sessionId, tabs } of this._browserTabs.syncSource(
       MAIN_BROWSER_SOURCE,
       filtered,
       (id) => this.browserTabSource(id),
@@ -232,7 +244,7 @@ export class HostBrowser {
     const page = this.core.sessions.browserSession(sessionId)
     if (tabs.length > 0 && !page) return
     const targetId = page ?? sessionId
-    const next = this.browserTabs.report(source, targetId, tabs, (id) => this.browserTabSource(id))
+    const next = this._browserTabs.report(source, targetId, tabs, (id) => this.browserTabSource(id))
     if (next !== null) this.emitBrowserTabs(targetId, next)
   }
 
@@ -282,13 +294,13 @@ export class HostBrowser {
     return {
       'browser.answer': ({ callId, answer }, ctx) => {
         browserApp(ctx)
-        if (!this.deviceBrowser.answer(ctx.portId, callId, answer)) {
+        if (!this._deviceBrowser.answer(ctx.portId, callId, answer)) {
           throw new HostError('not_found', 'This port was sent no such browser call')
         }
       },
       'browser.waiting': ({ callId, waiting }, ctx) => {
         browserApp(ctx)
-        if (this.deviceBrowser.owns(ctx.portId, callId)) {
+        if (this._deviceBrowser.owns(ctx.portId, callId)) {
           this.parts.service.artifactService.browserWaiting(callId, waiting)
         }
       },
@@ -311,7 +323,7 @@ export class HostBrowser {
       },
       'browser.handedBack': ({ sessionId, durationMs }, ctx) => {
         browserApp(ctx)
-        const target = this.browserTurns.targetOf(sessionId)
+        const target = this._browserTurns.targetOf(sessionId)
         if (target?.kind !== 'device' || target.portId !== ctx.portId) {
           throw new HostError('forbidden', 'This port does not drive the session’s browser')
         }
@@ -319,7 +331,7 @@ export class HostBrowser {
       },
       'browser.askSettled': ({ sessionId, outcome }, ctx) => {
         browserApp(ctx)
-        const target = this.browserTurns.targetOf(sessionId)
+        const target = this._browserTurns.targetOf(sessionId)
         if (target?.kind !== 'device' || target.portId !== ctx.portId) {
           throw new HostError('forbidden', 'This port does not drive the session’s browser')
         }
@@ -328,7 +340,7 @@ export class HostBrowser {
       'browser.tabs': ({ sessionId }) => {
         const page = sessions.browserSession(sessionId)
         return {
-          tabs: page ? this.browserTabs.list(page, this.browserTabSource(page)) : [],
+          tabs: page ? this._browserTabs.list(page, this.browserTabSource(page)) : [],
         }
       },
       'browser.reportTabs': ({ sessionId, tabs }, ctx) => {
@@ -341,7 +353,7 @@ export class HostBrowser {
         if ((this.browserAsksInFlight.get(sessionId) ?? 0) === 0) {
           this.browserAskAnsweredPending.add(sessionId)
         }
-        const target = this.browserTurns.targetOf(sessionId)
+        const target = this._browserTurns.targetOf(sessionId)
         if (!target || target.kind === 'main') {
           this.options.send({ type: 'host:browser-ask-answer', sessionId, outcome })
         } else {
@@ -367,5 +379,32 @@ export class HostBrowser {
         }
       },
     }
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failCalls(): void {
+    for (const resolve of this.browserCalls.values()) {
+      resolve({
+        error: { code: 'timeout', message: 'Main stopped before the browser answered.' },
+      })
+    }
+    this.browserCalls.clear()
+  }
+
+  /** A session left its connection: its browser and the asks it had open go. */
+  sessionDetached(sessionId: string): void {
+    this.browserSites.delete(sessionId)
+    this.browserAsksInFlight.delete(sessionId)
+    this.browserAskAnsweredPending.delete(sessionId)
+  }
+
+  /** Whether a session has used a browser since it connected. */
+  usesBrowser(sessionId: string): boolean {
+    return this.browserSites.has(sessionId)
+  }
+
+  /** Forgets a session's browser. */
+  forgetBrowser(sessionId: string): void {
+    this.browserSites.delete(sessionId)
   }
 }

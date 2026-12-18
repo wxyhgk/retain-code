@@ -45,19 +45,19 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostArtifacts {
   /** Every session's thread, read a page at a time, in a worker of its own. */
-  threads!: ThreadStore | null
+  private _threads!: ThreadStore | null
   /** Every project's artifacts, kept in the thread database and the data folder. */
-  artifacts!: ArtifactStore
+  private _artifacts!: ArtifactStore
   /** The artifacts' own data, which their pages and the agents read and write. */
-  artifactData!: ArtifactData
-  artifactWriters!: ArtifactWriters
+  private _artifactData!: ArtifactData
+  private _artifactWriters!: ArtifactWriters
   /** What the user allowed the artifacts' pages, and the questions asking for it. */
-  consents!: ArtifactConsents
+  private _consents!: ArtifactConsents
   /** The page runtime's requests in flight, from main and from devices' remote hosts. */
-  runtimeRequests!: RuntimeRequests
+  private _runtimeRequests!: RuntimeRequests
   /** The types artifacts are made from: their formats, guidance and exports. */
-  readonly artifactTypes = new ArtifactTypes()
-  artifactProjectFiles!: ArtifactProjectFiles
+  private readonly _artifactTypes = new ArtifactTypes()
+  private _artifactProjectFiles!: ArtifactProjectFiles
 
   constructor(
     private readonly options: HostOptions,
@@ -65,12 +65,44 @@ export class HostArtifacts {
     private readonly parts: Pick<HostParts, 'files' | 'lightTasks' | 'stores'>,
   ) {}
 
+  get threads(): ThreadStore | null {
+    return this._threads
+  }
+
+  get artifacts(): ArtifactStore {
+    return this._artifacts
+  }
+
+  get artifactData(): ArtifactData {
+    return this._artifactData
+  }
+
+  get artifactWriters(): ArtifactWriters {
+    return this._artifactWriters
+  }
+
+  get consents(): ArtifactConsents {
+    return this._consents
+  }
+
+  get runtimeRequests(): RuntimeRequests {
+    return this._runtimeRequests
+  }
+
+  get artifactTypes(): ArtifactTypes {
+    return this._artifactTypes
+  }
+
+  get artifactProjectFiles(): ArtifactProjectFiles {
+    return this._artifactProjectFiles
+  }
+
   /** Builds `threads`, `artifacts`, `artifactData`, `artifactProjectFiles` and `artifactWriters`. */
   build(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const contentDir = path.join(options.userDataPath, 'artifacts', 'content')
-    this.threads = options.threadWorker
+    this._threads = options.threadWorker
       ? new ThreadStore({
           file: path.join(options.userDataPath, 'state', 'threads.db'),
           contentDir,
@@ -79,8 +111,8 @@ export class HostArtifacts {
           readerOnDemand: true,
         })
       : null
-    this.artifacts = new ArtifactStore({
-      threads: this.threads,
+    this._artifacts = new ArtifactStore({
+      threads: this._threads,
       contentDir,
       log,
       initialAccountId: options.accountId ?? null,
@@ -89,12 +121,12 @@ export class HostArtifacts {
         this.options.send({ type: 'host:artifacts-changed' })
       },
       accountChanged: () => {
-        this.runtimeRequests.abortAll()
+        this._runtimeRequests.abortAll()
         this.core.hub.broadcast({ type: 'artifacts.consentsChanged' })
       },
       version: (portIds, id, version) =>
         this.core.hub.send(portIds, { type: 'artifacts.version', id, version }),
-      versioned: (id, version) => void this.artifactProjectFiles.versioned(id, version),
+      versioned: (id, version) => void this._artifactProjectFiles.versioned(id, version),
       // Each port hears of the other clients showing the artifact, named as it knows them.
       activity: (portIds, activity) => {
         const showing = [...portIds]
@@ -121,16 +153,16 @@ export class HostArtifacts {
       writing: (id, writing) => this.core.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) =>
         this.core.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
-      unwatched: (id) => this.consents.unwatched(id),
+      unwatched: (id) => this._consents.unwatched(id),
     })
-    this.artifactData = new ArtifactData({ store: this.artifacts })
-    this.artifactProjectFiles = new ArtifactProjectFiles({
+    this._artifactData = new ArtifactData({ store: this._artifacts })
+    this._artifactProjectFiles = new ArtifactProjectFiles({
       userDataPath: options.userDataPath,
       log,
-      read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
-      markdown: (found) => exportVersion(this.artifacts, found, 'md'),
+      read: (id, version) => this._artifacts.read(id, version === undefined ? {} : { version }),
+      markdown: (found) => exportVersion(this._artifacts, found, 'md'),
       office: async (found, format) =>
-        (await exportVersion(this.artifacts, found, format))[0]!.bytes,
+        (await exportVersion(this._artifacts, found, format))[0]!.bytes,
       write: (project, relative, bytes, replace, expectedStamp) =>
         this.parts.files.filesCall(project, (root) =>
           this.parts.files.files.save(root, relative, bytes, replace, expectedStamp),
@@ -147,8 +179,8 @@ export class HostArtifacts {
       syncStopped: (id, file) =>
         this.core.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file }),
     })
-    this.artifactWriters = new ArtifactWriters({
-      store: this.artifacts,
+    this._artifactWriters = new ArtifactWriters({
+      store: this._artifacts,
       log,
       turn: (sessionId) => {
         const turn = this.core.sessions.runningTurn(sessionId)
@@ -160,7 +192,7 @@ export class HostArtifacts {
             }
       },
     })
-    registerContentCapability({ store: this.artifacts, types: this.artifactTypes })
+    registerContentCapability({ store: this._artifacts, types: this._artifactTypes })
   }
 
   /** Builds `consents` and `runtimeRequests`. */
@@ -168,15 +200,15 @@ export class HostArtifacts {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.consents = new ArtifactConsents({
-      store: this.artifacts,
+    this._consents = new ArtifactConsents({
+      store: this._artifacts,
       isDevice: (portId) => this.core.hub.deviceOf(portId) !== null,
       send: (portIds, event) => this.core.hub.send(portIds, event),
       broadcast: (event) => this.core.hub.broadcast(event),
       agentName: async (folder) =>
         (await this.parts.lightTasks.sampleAgent(this.projectOf(folder)))?.name ?? null,
     })
-    registerCapability(dbCapability(this.artifactData))
+    registerCapability(dbCapability(this._artifactData))
     registerCapability(filesCapability(platform))
     registerCapability(
       sampleCapability({
@@ -184,13 +216,13 @@ export class HostArtifacts {
         answer: (agent, question) => this.parts.lightTasks.answerQuestion(agent, question),
       }),
     )
-    this.runtimeRequests = new RuntimeRequests(
+    this._runtimeRequests = new RuntimeRequests(
       new RuntimeDispatcher({
         artifact: (id) => this.declaredArtifact(id),
         project: (folder) => this.projectOf(folder),
-        allowed: (id, capability) => this.consents.allowed(id, capability),
+        allowed: (id, capability) => this._consents.allowed(id, capability),
         ask: (artifact, capability, client, waitMs) =>
-          this.consents.ask(artifact, capability, client, waitMs),
+          this._consents.ask(artifact, capability, client, waitMs),
         log,
       }),
     )
@@ -204,12 +236,12 @@ export class HostArtifacts {
   ): Promise<WrittenDocument> {
     let found
     try {
-      found = await this.artifacts.get(artifactId)
+      found = await this._artifacts.get(artifactId)
     } catch {
       return { ok: false, why: 'not_found' }
     }
     if (found.type?.name !== 'document') return { ok: false, why: 'not_document' }
-    const versions = await this.artifacts.versions(artifactId)
+    const versions = await this._artifacts.versions(artifactId)
     const own = versions.find((v) => v.author === sessionId && v.createdAt >= since)
     if (!own) return { ok: false, why: 'not_written' }
     return { ok: true, version: found.version.version, title: found.artifact.title }
@@ -217,7 +249,7 @@ export class HostArtifacts {
 
   /** `host:artifact-claim-owner`: binds Kettu account ownership onto an unowned local artifact. */
   claimArtifactOwner(id: string, accountId: string): void {
-    void this.artifacts.claimOwner(id, accountId).catch((error: unknown) => {
+    void this._artifacts.claimOwner(id, accountId).catch((error: unknown) => {
       this.core.diagnostics.log(
         'warn',
         `Could not record owner for artifact ${id}: ${(error as Error).message}`,
@@ -229,7 +261,7 @@ export class HostArtifacts {
   async artifactContent(requestId: number, id: string, version: number | null): Promise<void> {
     let result: ArtifactContentResult
     try {
-      result = { kind: 'found', ...(await this.artifacts.content(id, version ?? undefined)) }
+      result = { kind: 'found', ...(await this._artifacts.content(id, version ?? undefined)) }
     } catch (error) {
       if (error instanceof ArtifactError) {
         result = { kind: 'not_found' }
@@ -246,14 +278,14 @@ export class HostArtifacts {
 
   /** `host:artifact-runtime`: a page's message main relayed from an artifact origin it serves. */
   artifactRuntime(requestId: number, artifactId: string, message: unknown): void {
-    this.runtimeRequests.fromMain(requestId, artifactId, message, (answer: RuntimeAnswer) =>
+    this._runtimeRequests.fromMain(requestId, artifactId, message, (answer: RuntimeAnswer) =>
       this.options.send({ type: 'host:artifact-runtime-answer', requestId, answer }),
     )
   }
 
   /** `host:artifact-runtime-cancel`: the page closed its request, which ends a stream. */
   artifactRuntimeCancel(requestId: number): void {
-    this.runtimeRequests.cancelMain(requestId)
+    this._runtimeRequests.cancelMain(requestId)
   }
 
   /** The artifact's folder as a project, or null for a scratch folder, which is No project. */
@@ -267,11 +299,11 @@ export class HostArtifacts {
    */
   private async declaredArtifact(id: string): Promise<DeclaredArtifact | null> {
     const [declared, found] = await Promise.all([
-      this.artifacts.runtime('declaration', { id, project: null, version: null }),
-      this.artifacts.get(id),
+      this._artifacts.runtime('declaration', { id, project: null, version: null }),
+      this._artifacts.get(id),
     ]).catch(() => [null, null] as const)
     if (!declared || !found?.type) return declared
-    const implied = this.artifactTypes.capabilities(found.type.name)
+    const implied = this._artifactTypes.capabilities(found.type.name)
     return { ...declared, capabilities: [...new Set([...declared.capabilities, ...implied])] }
   }
 
@@ -281,7 +313,7 @@ export class HostArtifacts {
     try {
       result = {
         kind: 'listed',
-        artifacts: await this.artifacts.briefs(),
+        artifacts: await this._artifacts.briefs(),
       }
     } catch (error) {
       this.core.diagnostics.log('warn', `Could not list the artifacts: ${(error as Error).message}`)
@@ -301,8 +333,8 @@ export class HostArtifacts {
   ): Promise<void> {
     let result: ArtifactExportResult
     try {
-      const found = await this.artifacts.get(id, { version })
-      const files = await exportVersion(this.artifacts, found, format, sheet, results)
+      const found = await this._artifacts.get(id, { version })
+      const files = await exportVersion(this._artifacts, found, format, sheet, results)
       result = { kind: 'exported', title: found.artifact.title, files }
     } catch (error) {
       if (error instanceof ArtifactError && error.reason === 'not_found') {
@@ -334,7 +366,7 @@ export class HostArtifacts {
       } else {
         // Made only now, so a file that cannot be read leaves no empty folder behind.
         folder ??= await this.core.scratch.create()
-        const { id } = await this.artifacts.create({
+        const { id } = await this._artifacts.create({
           project: folder,
           sessionId: NO_SESSION,
           title: read.title,
@@ -342,7 +374,7 @@ export class HostArtifacts {
           pages: read.pages,
           note: read.note ?? null,
           ...(read.type && {
-            type: { name: read.type, format: this.artifactTypes.current(read.type) },
+            type: { name: read.type, format: this._artifactTypes.current(read.type) },
           }),
         })
         result = { id }
@@ -381,7 +413,7 @@ export class HostArtifacts {
           : t('artifacts.officeUnreadable', { path: file }),
       )
     }
-    const { id } = await this.artifacts.create({
+    const { id } = await this._artifacts.create({
       project: root,
       sessionId: NO_SESSION,
       title: read.title,
@@ -389,10 +421,10 @@ export class HostArtifacts {
       pages: read.pages,
       note: read.note ?? t('artifacts.importedFrom', { file: path.posix.basename(file) }),
       ...(read.type && {
-        type: { name: read.type, format: this.artifactTypes.current(read.type) },
+        type: { name: read.type, format: this._artifactTypes.current(read.type) },
       }),
     })
-    await this.artifactProjectFiles.link(
+    await this._artifactProjectFiles.link(
       id,
       file,
       sync,
@@ -420,8 +452,8 @@ export class HostArtifacts {
       'artifacts.list': async ({ deleted }) => {
         const [list, synced, office] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
-          this.artifactProjectFiles.all(),
-          this.artifactProjectFiles.allOffice(),
+          this._artifactProjectFiles.all(),
+          this._artifactProjectFiles.allOffice(),
         ])
         return list.map((artifact) => ({
           ...artifact,
@@ -478,11 +510,11 @@ export class HostArtifacts {
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
       'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({
-        path: await this.artifactProjectFiles.save({ id, version, file, sync, replace }),
+        path: await this._artifactProjectFiles.save({ id, version, file, sync, replace }),
       }),
       'artifacts.stopSync': async ({ id }) => {
         await artifacts.reaches(id)
-        await this.artifactProjectFiles.stop(id)
+        await this._artifactProjectFiles.stop(id)
       },
       'artifacts.openOfficeFile': ({ projectPath, path: file, sync }) =>
         this.openOfficeFile(projectPath, file, sync),
@@ -491,7 +523,7 @@ export class HostArtifacts {
       'artifacts.saveBack': async ({ id, version, sync, ask, replace }) => {
         await artifacts.reaches(id)
         return {
-          path: await this.artifactProjectFiles.saveBack({
+          path: await this._artifactProjectFiles.saveBack({
             id,
             version,
             ...(sync !== undefined && { sync }),
@@ -510,7 +542,7 @@ export class HostArtifacts {
       'artifacts.watch': async ({ id }, { portId }) => {
         await artifacts.watch(id, portId)
         // Opening a typed artifact moves its content to a newer format, as a new version.
-        void upgradeContent(artifacts, this.artifactTypes, id, (level, message) =>
+        void upgradeContent(artifacts, this._artifactTypes, id, (level, message) =>
           this.core.diagnostics.log(level, message),
         ).catch(() => {})
       },
@@ -571,16 +603,16 @@ export class HostArtifacts {
         if (!device) {
           throw new HostError('forbidden', 'Only a paired device may call "artifacts.runtime"')
         }
-        return this.runtimeRequests.fromPort(portId, artifactId, message, stream, (answer) => {
+        return this._runtimeRequests.fromPort(portId, artifactId, message, stream, (answer) => {
           if (stream !== undefined) {
             this.core.hub.send([portId], { type: 'artifacts.runtime', stream, answer })
           }
         })
       },
       'artifacts.consent': ({ requestId, allow }, { portId }) =>
-        this.consents.answer(requestId, allow, portId),
-      'artifacts.consents': () => this.consents.list(),
-      'artifacts.revokeConsent': ({ id }) => this.consents.revoke(id),
+        this._consents.answer(requestId, allow, portId),
+      'artifacts.consents': () => this._consents.list(),
+      'artifacts.revokeConsent': ({ id }) => this._consents.revoke(id),
     }
   }
 }

@@ -19,6 +19,7 @@ import path from 'node:path'
 import { CommandsService } from '../commands/service'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { parseMarketKeys } from '../marketplace/servers'
 import { PluginChannels } from '../plugin-runtime/channels'
 import { PluginHostClient } from '../plugin-runtime/client'
 import { PluginFiles } from '../plugin-runtime/files'
@@ -49,31 +50,31 @@ const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
 
 export class HostPlugins {
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
-  readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
+  private readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
   private nextPluginRemoteCall = 1
   private lastPluginStateJson = ''
-  enabledPluginIds = new Set<string>()
+  private enabledPluginIds = new Set<string>()
   /** The secrets the plugins declare, by plugin then key, as main's key store holds them. */
-  pluginSecrets: Record<string, Record<string, string>> = {}
+  private pluginSecrets: Record<string, Record<string, string>> = {}
   /** Plugin secret changes awaiting main's answer: null once the store holds it, else why not. */
-  readonly pluginSecretCalls = new Map<number, (error: string | null) => void>()
+  private readonly pluginSecretCalls = new Map<number, (error: string | null) => void>()
   private nextPluginSecretCall = 1
-  plugins!: PluginsService
+  private _plugins!: PluginsService
   /** Kettu's own slash commands: the plugins' and the user's own. */
-  commands!: CommandsService
+  private _commands!: CommandsService
   /** Kettu's own roles: the plugins' and the user's own. */
-  roles!: RolesService
+  private _roles!: RolesService
   /** What each plugin's script keeps for itself, in its own folder. */
   private readonly pluginStorage = new PluginStorage(
-    (pluginId) => this.plugins.folderOf(pluginId),
+    (pluginId) => this._plugins.folderOf(pluginId),
     (level, message) => writeLog(level, 'plugins', message),
   )
   /** The themes the plugins that are on bring, listed where main or the daemon reads them. */
-  pluginThemes!: PluginThemeIndex
+  private _pluginThemes!: PluginThemeIndex
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
-  readonly pluginFiles = new PluginFiles()
+  private readonly _pluginFiles = new PluginFiles()
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
-  readonly pluginHost = new PluginHostClient({
+  private readonly _pluginHost = new PluginHostClient({
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       locale: () => this.core.settings.locale,
@@ -101,19 +102,19 @@ export class HostPlugins {
         platform: () => this.options.platform,
       },
       own: {
-        setting: (pluginId, key) => this.plugins.settingValue(pluginId, key),
+        setting: (pluginId, key) => this._plugins.settingValue(pluginId, key),
         secret: (pluginId, key) => this.pluginSecret(pluginId, key),
         storage: this.pluginStorage,
-        setStatus: (pluginId, value) => this.plugins.setStatus(pluginId, value),
+        setStatus: (pluginId, value) => this._plugins.setStatus(pluginId, value),
       },
       channels: {
         answer: (pluginId, request, decision, from) =>
-          this.pluginChannels.answer(pluginId, request, decision, from),
+          this._pluginChannels.answer(pluginId, request, decision, from),
       },
       transport: (request) => this.parts.web.pluginTransport(request),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
       customTransport: (request) => this.parts.web.pluginCustomTransport(request),
-      files: this.pluginFiles,
+      files: this._pluginFiles,
       binaryTransport: (request) => this.parts.web.pluginBinaryTransport(request),
       customBinaryTransport: (request) => this.parts.web.pluginCustomBinaryTransport(request),
       ws: new Proxy({} as PluginWebSockets, {
@@ -160,50 +161,50 @@ export class HostPlugins {
           active.add(st.id)
         } else {
           this.parts.web.pluginWebSockets.closeAll(st.id)
-          this.pluginFiles.clear(st.id)
+          this._pluginFiles.clear(st.id)
         }
       }
       for (const id of dropped) {
         if (active.has(id)) continue
         this.parts.web.pluginWebSockets.closeAll(id)
-        this.pluginFiles.clear(id)
+        this._pluginFiles.clear(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
-      if (!this.pluginScripts.syncing) {
+      if (!this._pluginScripts.syncing) {
         this.parts.memory.memory.invalidateOverviewCache()
         this.core.hub.broadcast({ type: 'plugins.changed' })
       }
     },
     log: (level, message) => writeLog(level, 'plugins', message),
   })
-  readonly pluginScripts = new InstalledScripts(this.pluginHost, (pluginId, error) =>
+  private readonly _pluginScripts = new InstalledScripts(this._pluginHost, (pluginId, error) =>
     writeLog('warn', 'plugins', `Could not unload ${pluginId}: ${(error as Error).message}`),
   )
   /** Waits for any queued script sync to settle before waking a plugin script. */
-  readonly readyPluginHost = {
+  private readonly _readyPluginHost = {
     activate: async (pluginId: string, trigger: string): Promise<void> => {
-      await this.pluginScripts.whenReady()
-      return this.pluginHost.activate(pluginId, trigger)
+      await this._pluginScripts.whenReady()
+      return this._pluginHost.activate(pluginId, trigger)
     },
     call: (pluginId: string, name: string, args: unknown[]) =>
-      this.pluginHost.call(pluginId, name, args),
+      this._pluginHost.call(pluginId, name, args),
     hookReply: (pluginId: string, name: string, payload: unknown, deadline?: PluginDeadline) =>
-      this.pluginHost.hookReply(pluginId, name, payload, deadline),
+      this._pluginHost.hookReply(pluginId, name, payload, deadline),
   }
   /** The tools of the plugins that are on, which Kettu's MCP service lists. */
-  readonly pluginTools = new PluginTools({
-    installed: () => this.plugins.tools(),
+  private readonly _pluginTools = new PluginTools({
+    installed: () => this._plugins.tools(),
     agentOf: (sessionId) => this.core.sessions.sessionAgent(sessionId),
-    client: this.readyPluginHost,
+    client: this._readyPluginHost,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** What a plugin's mention sources and links ask of its script, and what it answers. */
   private readonly pluginRefs = new PluginRefs({
-    client: this.readyPluginHost,
-    source: (pluginId) => this.plugins.refSources().find((s) => s.pluginId === pluginId) ?? null,
-    permissions: (pluginId) => this.plugins.permissionsOf(pluginId),
-    customOrigins: (pluginId) => this.plugins.customOrigins(pluginId),
+    client: this._readyPluginHost,
+    source: (pluginId) => this._plugins.refSources().find((s) => s.pluginId === pluginId) ?? null,
+    permissions: (pluginId) => this._plugins.permissionsOf(pluginId),
+    customOrigins: (pluginId) => this._plugins.customOrigins(pluginId),
     images: { resolve: (raw, auth) => this.parts.web.cardImages.resolve(raw, auth) },
     locale: () => this.core.settings.locale,
     log: (level, message) => writeLog(level, 'plugins', message),
@@ -211,24 +212,24 @@ export class HostPlugins {
   /** The window's color mode, from main; null under the daemon, which has no window. */
   private colorMode: ColorMode | null = null
   private pluginSyncSeq = 0
-  lastPluginTools = ''
-  pluginSecretsLoaded = false
-  readonly pendingPluginSecrets = new Map<string, number>()
+  private lastPluginTools = ''
+  private pluginSecretsLoaded = false
+  private readonly pendingPluginSecrets = new Map<string, number>()
   /** Kettu's own events as the plugins that name them hear of them. */
-  readonly pluginHooks = new PluginHooks({
-    client: this.pluginHost,
+  private readonly _pluginHooks = new PluginHooks({
+    client: this._pluginHost,
     refs: this.pluginRefs,
-    title: (pluginId) => this.plugins.titleOf(pluginId),
+    title: (pluginId) => this._plugins.titleOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** Kettu's notices as the channels of plugins hear of them, and the answers relayed from there. */
-  readonly pluginChannels = new PluginChannels({
-    routes: () => this.plugins.channelRoutes(),
+  private readonly _pluginChannels = new PluginChannels({
+    routes: () => this._plugins.channelRoutes(),
     deliver: (pluginId, channel, notice) =>
-      this.pluginHooks.tell(pluginId, channelTrigger(channel), PLUGIN_CHANNEL_EVENT, notice),
+      this._pluginHooks.tell(pluginId, channelTrigger(channel), PLUGIN_CHANNEL_EVENT, notice),
     relay: (sessionId, requestId, optionId, relay) =>
       this.core.sessions.relayPermission(sessionId, requestId, optionId, relay),
-    title: (pluginId) => this.plugins.titleOf(pluginId),
+    title: (pluginId) => this._plugins.titleOf(pluginId),
     plain: (kind) =>
       ({
         permission: t('plugins.channelTitle.permission'),
@@ -240,22 +241,22 @@ export class HostPlugins {
   })
   /** What a plugin's views are asked of its script, and what it answers. */
   private readonly pluginViews = new PluginViews({
-    client: this.readyPluginHost,
-    views: (pluginId) => this.plugins.views(pluginId),
-    actions: (pluginId) => this.plugins.actions(pluginId),
+    client: this._readyPluginHost,
+    views: (pluginId) => this._plugins.views(pluginId),
+    actions: (pluginId) => this._plugins.actions(pluginId),
     locale: () => this.core.settings.locale,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** 第三方插件提供的可插拔 E2EE 云同步存储后端调度器。 */
   private readonly pluginSyncBackends = new PluginSyncBackendDispatcher({
-    client: this.readyPluginHost,
-    syncBackendOf: (pluginId) => this.plugins.syncBackendOf(pluginId),
+    client: this._readyPluginHost,
+    syncBackendOf: (pluginId) => this._plugins.syncBackendOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** Dispatcher for pluggable `memoryBackend` plugins. */
-  readonly pluginMemoryBackends = new PluginMemoryBackendDispatcher({
-    client: this.readyPluginHost,
-    memoryBackendOf: (pluginId) => this.plugins.memoryBackendOf(pluginId),
+  private readonly _pluginMemoryBackends = new PluginMemoryBackendDispatcher({
+    client: this._readyPluginHost,
+    memoryBackendOf: (pluginId) => this._plugins.memoryBackendOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
 
@@ -268,19 +269,67 @@ export class HostPlugins {
     >,
   ) {}
 
+  get plugins(): PluginsService {
+    return this._plugins
+  }
+
+  get commands(): CommandsService {
+    return this._commands
+  }
+
+  get roles(): RolesService {
+    return this._roles
+  }
+
+  get pluginThemes(): PluginThemeIndex {
+    return this._pluginThemes
+  }
+
+  get pluginFiles(): PluginFiles {
+    return this._pluginFiles
+  }
+
+  get pluginHost(): PluginHostClient {
+    return this._pluginHost
+  }
+
+  get pluginScripts(): InstalledScripts {
+    return this._pluginScripts
+  }
+
+  get readyPluginHost(): typeof this._readyPluginHost {
+    return this._readyPluginHost
+  }
+
+  get pluginTools(): PluginTools {
+    return this._pluginTools
+  }
+
+  get pluginHooks(): PluginHooks {
+    return this._pluginHooks
+  }
+
+  get pluginChannels(): PluginChannels {
+    return this._pluginChannels
+  }
+
+  get pluginMemoryBackends(): PluginMemoryBackendDispatcher {
+    return this._pluginMemoryBackends
+  }
+
   /** Builds `pluginThemes`, `plugins`, `roles` and `commands`. */
   build(): void {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const { net } = this.core
-    this.pluginThemes = new PluginThemeIndex({
+    this._pluginThemes = new PluginThemeIndex({
       file: path.join(options.userDataPath, PLUGIN_THEMES_FILE),
-      resources: () => this.plugins.resources('themes'),
+      resources: () => this._plugins.resources('themes'),
       changed: () => options.send({ type: 'host:plugin-themes' }),
       log: (level, message) => writeLog(level, 'plugins', message),
     })
-    this.plugins = new PluginsService({
+    this._plugins = new PluginsService({
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       log,
@@ -314,7 +363,7 @@ export class HostPlugins {
       count: (id, version, reason) =>
         void this.parts.market.marketCommunity.count(id, version, reason),
       scriptState: (pluginId) =>
-        this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
+        this._pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId) => this.pluginRemoved(pluginId),
       activeMemoryLayers: (pluginId) => this.parts.memory.memory.activeLayersForPlugin(pluginId),
@@ -325,23 +374,23 @@ export class HostPlugins {
       autoUpdateSafeExtensions: () => this.core.settings.autoUpdateSafeExtensions !== false,
       changed: () => {
         this.syncPluginsChanged()
-        void this.pluginThemes.sync()
+        void this._pluginThemes.sync()
         void this.parts.bots.bots.syncChannels()
       },
       fetch: net,
     })
-    this.roles = new RolesService({
+    this._roles = new RolesService({
       userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('roles'),
+      plugins: () => this._plugins.resources('roles'),
       kept: () => ({
         skills: this.core.settings.marketplace.skills,
         mcp: this.core.settings.marketplace.mcp,
       }),
       log,
     })
-    this.commands = new CommandsService({
+    this._commands = new CommandsService({
       userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('commands'),
+      plugins: () => this._plugins.resources('commands'),
       kept: () => ({
         skills: this.core.settings.marketplace.skills,
         mcp: this.core.settings.marketplace.mcp,
@@ -359,9 +408,9 @@ export class HostPlugins {
 
   /** Tells every plugin whose script is loaded; one that is not loaded reads the value when it is. */
   pluginEvent(name: (typeof PLUGIN_EVENTS)[number], payload: unknown): void {
-    for (const plugin of this.pluginHost.status()) {
+    for (const plugin of this._pluginHost.status()) {
       if (plugin.state !== 'active') continue
-      this.pluginHost.deliverEvent(plugin.id, name, payload).catch((error: unknown) => {
+      this._pluginHost.deliverEvent(plugin.id, name, payload).catch((error: unknown) => {
         writeLog(
           'warn',
           'plugins',
@@ -373,7 +422,7 @@ export class HostPlugins {
 
   /** A secret a plugin's script reads; null while it is not set. */
   private pluginSecret(pluginId: string, key: string): string | null {
-    if (!this.plugins.declaresSecret(pluginId, key)) {
+    if (!this._plugins.declaresSecret(pluginId, key)) {
       throw new Error(t('plugins.noSecret', { key: key.slice(0, 100) }))
     }
     return this.pluginSecrets[pluginId]?.[key] ?? null
@@ -385,7 +434,9 @@ export class HostPlugins {
    */
   private syncPluginsChanged(): void {
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
-    const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
+    const currentEnabled = new Set(
+      Object.keys(this._plugins.pluginPermissionSnapshot().permissions),
+    )
     for (const prevId of this.enabledPluginIds) {
       if (!currentEnabled.has(prevId)) {
         this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })
@@ -395,11 +446,11 @@ export class HostPlugins {
 
     const seq = ++this.pluginSyncSeq
     this.parts.memory.memory.invalidateOverviewCache()
-    void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
+    void this._pluginScripts.sync(this._plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
       this.pushPluginState()
       this.core.hub.broadcast({ type: 'plugins.changed' })
-      const nextTools = JSON.stringify(this.plugins.tools())
+      const nextTools = JSON.stringify(this._plugins.tools())
       if (nextTools !== this.lastPluginTools) {
         this.lastPluginTools = nextTools
         void this.parts.service.artifactService.notifyToolsChanged()
@@ -409,8 +460,8 @@ export class HostPlugins {
 
   /** 向主进程上报当前已启用插件的同步后端列表与权限快照（带序列化去重）。 */
   pushPluginState(): void {
-    const syncBackends = this.plugins.syncBackends(this.core.settings.locale)
-    const { permissions, titles } = this.plugins.pluginPermissionSnapshot()
+    const syncBackends = this._plugins.syncBackends(this.core.settings.locale)
+    const { permissions, titles } = this._plugins.pluginPermissionSnapshot()
     const payload = { syncBackends, permissions, titles }
     const serialized = JSON.stringify(payload)
     if (serialized === this.lastPluginStateJson) return
@@ -424,7 +475,7 @@ export class HostPlugins {
     key: string,
     value: string | null,
   ): Promise<InstalledKettuPlugin> {
-    if (!this.plugins.declaresSecret(pluginId, key)) {
+    if (!this._plugins.declaresSecret(pluginId, key)) {
       throw new HostError('invalid_params', t('plugins.noSecret', { key }))
     }
     const before = this.pluginSecrets[pluginId]?.[key] ?? null
@@ -438,11 +489,11 @@ export class HostPlugins {
     }
     if (before !== value) {
       await this.pluginSettingEvent(pluginId, key, true)
-      const updated = await this.plugins.secretChanged(pluginId)
+      const updated = await this._plugins.secretChanged(pluginId)
       void this.parts.bots.bots.syncChannels()
       if (updated) return updated
     }
-    return this.plugins.view(pluginId)
+    return this._plugins.view(pluginId)
   }
 
   /**
@@ -452,7 +503,7 @@ export class HostPlugins {
   pluginNetworkOrigins(pluginId: string): string[] {
     return [
       ...new Set([
-        ...this.plugins.customOrigins(pluginId),
+        ...this._plugins.customOrigins(pluginId),
         ...this.parts.bots.bots.channels.connectionOrigins(pluginId),
       ]),
     ]
@@ -461,9 +512,9 @@ export class HostPlugins {
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
   private async pluginRemoved(pluginId: string): Promise<void> {
     this.pluginStorage.forget(pluginId)
-    this.pluginChannels.forget(pluginId)
+    this._pluginChannels.forget(pluginId)
     this.parts.web.pluginWebSockets.closeAll(pluginId)
-    this.pluginFiles.clear(pluginId)
+    this._pluginFiles.clear(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
     await this.parts.memory.memory
       .onPluginUninstalled(pluginId)
@@ -503,11 +554,11 @@ export class HostPlugins {
 
   /** Tells a plugin whose script is loaded that one of its settings changed; a secret only by key. */
   private async pluginSettingEvent(pluginId: string, key: string, secret: boolean): Promise<void> {
-    if (this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state !== 'active') {
+    if (this._pluginHost.status().find((plugin) => plugin.id === pluginId)?.state !== 'active') {
       return
     }
-    const value = secret ? null : this.plugins.settingValue(pluginId, key)
-    await this.pluginHost
+    const value = secret ? null : this._plugins.settingValue(pluginId, key)
+    await this._pluginHost
       .deliverEvent(pluginId, 'settings.changed', { key, secret, value })
       .catch((error: unknown) =>
         writeLog(
@@ -565,9 +616,9 @@ export class HostPlugins {
     channel: string,
     payload: unknown,
   ): void {
-    if (!this.plugins.on(pluginId)) return
-    if (!this.plugins.permissionsOf(pluginId).includes('remote.stream')) return
-    this.pluginHooks.tell(pluginId, PLUGIN_REMOTE_MESSAGE_EVENT, PLUGIN_REMOTE_MESSAGE_EVENT, {
+    if (!this._plugins.on(pluginId)) return
+    if (!this._plugins.permissionsOf(pluginId).includes('remote.stream')) return
+    this._pluginHooks.tell(pluginId, PLUGIN_REMOTE_MESSAGE_EVENT, PLUGIN_REMOTE_MESSAGE_EVENT, {
       fromHostId,
       channel,
       payload,
@@ -576,67 +627,68 @@ export class HostPlugins {
 
   /** `host:plugin-port`: the plugin host is ready and this is its port. */
   connectPluginHost(port: PortChannel<AgentToPluginHost>): void {
-    this.pluginHost.attach(port)
+    this._pluginHost.attach(port)
   }
 
   handlers(): HandlersOf<`plugins.${string}` | `commands.${string}` | `roles.${string}`> {
     return {
-      'plugins.list': async () => ({ plugins: await this.plugins.list() }),
-      'plugins.inspect': ({ source }) => this.plugins.inspect(source),
+      'plugins.list': async () => ({ plugins: await this._plugins.list() }),
+      'plugins.inspect': ({ source }) => this._plugins.inspect(source),
       'plugins.install': async ({ token }) => {
-        const plugin = await this.plugins.install(token)
-        await this.pluginScripts.whenReady()
+        const plugin = await this._plugins.install(token)
+        await this._pluginScripts.whenReady()
         return plugin
       },
-      'plugins.discard': ({ token }) => this.plugins.discard(token),
+      'plugins.discard': ({ token }) => this._plugins.discard(token),
       'plugins.uninstall': async ({ pluginId }) => {
-        await this.plugins.uninstall(pluginId)
-        await this.pluginScripts.whenReady()
+        await this._plugins.uninstall(pluginId)
+        await this._pluginScripts.whenReady()
       },
       'plugins.setEnabled': async ({ pluginId, enabled }) => {
-        const plugin = await this.plugins.setEnabled(pluginId, enabled)
-        await this.pluginScripts.whenReady()
+        const plugin = await this._plugins.setEnabled(pluginId, enabled)
+        await this._pluginScripts.whenReady()
         return plugin
       },
       'plugins.setSetting': ({ pluginId, key, value }) =>
-        this.plugins.setSetting(pluginId, key, value),
+        this._plugins.setSetting(pluginId, key, value),
       'plugins.setSecret': ({ pluginId, key, value }) => this.setPluginSecret(pluginId, key, value),
       'plugins.setChannelKinds': ({ pluginId, channel, kinds }) =>
-        this.plugins.setChannelKinds(pluginId, channel, kinds),
+        this._plugins.setChannelKinds(pluginId, channel, kinds),
       'plugins.setToolAgents': ({ pluginId, agents }) =>
-        this.plugins.setToolAgents(pluginId, agents),
+        this._plugins.setToolAgents(pluginId, agents),
       'plugins.reload': async ({ pluginId }) => {
-        const plugin = await this.plugins.reload(pluginId)
-        await this.pluginScripts.whenReady()
+        const plugin = await this._plugins.reload(pluginId)
+        await this._pluginScripts.whenReady()
         return plugin
       },
       'plugins.checkUpdates': async ({ pluginId }) => {
-        const plugins = await this.plugins.checkUpdates(pluginId)
-        await this.pluginScripts.whenReady()
+        const plugins = await this._plugins.checkUpdates(pluginId)
+        await this._pluginScripts.whenReady()
         return { plugins }
       },
       'plugins.applyUpdate': async ({ pluginId }) => {
-        const plugin = await this.plugins.applyUpdate(pluginId)
-        await this.pluginScripts.whenReady()
+        const plugin = await this._plugins.applyUpdate(pluginId)
+        await this._pluginScripts.whenReady()
         return plugin
       },
-      'plugins.declineUpdate': ({ pluginId }) => this.plugins.declineUpdate(pluginId),
+      'plugins.declineUpdate': ({ pluginId }) => this._plugins.declineUpdate(pluginId),
       'plugins.rollBack': async ({ pluginId }) => {
-        const plugin = await this.plugins.rollBack(pluginId)
-        await this.pluginScripts.whenReady()
+        const plugin = await this._plugins.rollBack(pluginId)
+        await this._pluginScripts.whenReady()
         return plugin
       },
       'plugins.viewData': ({ pluginId, viewId, params }) =>
         this.pluginViews.data(pluginId, viewId, params ?? {}),
       'plugins.viewAction': ({ pluginId, viewId, params, ...input }) =>
         this.pluginViews.act(pluginId, viewId, params ?? {}, input),
-      'plugins.editorPage': ({ pluginId, editorId }) => this.plugins.editorPage(pluginId, editorId),
+      'plugins.editorPage': ({ pluginId, editorId }) =>
+        this._plugins.editorPage(pluginId, editorId),
       'plugins.actionRun': ({ pluginId, actionId }) => this.pluginViews.run(pluginId, actionId),
-      'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
+      'plugins.refs': () => ({ plugins: this._plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),
       'plugins.linkCard': ({ pluginId, link, url }) => this.pluginRefs.card(pluginId, link, url),
-      'plugins.resources': async ({ kind }) => ({ items: await this.plugins.resources(kind) }),
+      'plugins.resources': async ({ kind }) => ({ items: await this._plugins.resources(kind) }),
       'plugins.templates': async () => ({
         templates: (await this.parts.service.pluginTemplates.list()).map((template) => ({
           id: template.id,
@@ -648,16 +700,89 @@ export class HostPlugins {
           files: template.files.map((file) => file.path),
         })),
       }),
-      'commands.list': async () => ({ commands: await this.commands.list() }),
-      'roles.list': async () => ({ roles: await this.roles.list() }),
+      'commands.list': async () => ({ commands: await this._commands.list() }),
+      'roles.list': async () => ({ roles: await this._roles.list() }),
       'roles.listEditable': async () => ({
-        roles: await this.roles.listEditable(),
-        rolesDir: this.roles.userDir,
+        roles: await this._roles.listEditable(),
+        rolesDir: this._roles.userDir,
       }),
-      'roles.save': async (params) => ({ role: await this.roles.save(params) }),
+      'roles.save': async (params) => ({ role: await this._roles.save(params) }),
       'roles.delete': async ({ slug }) => {
-        await this.roles.delete(slug)
+        await this._roles.delete(slug)
       },
     }
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failRemoteCalls(): void {
+    for (const resolve of this.pluginRemoteCalls.values()) {
+      resolve({
+        ok: false,
+        code: 'unavailable',
+        message: 'Kettu stopped before the remote host answered.',
+      })
+    }
+    this.pluginRemoteCalls.clear()
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failSecretCalls(): void {
+    for (const resolve of this.pluginSecretCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.pluginSecretCalls.clear()
+  }
+
+  /** Whether main has sent the plugins' secrets yet. */
+  secretsLoaded(): boolean {
+    return this.pluginSecretsLoaded
+  }
+
+  /** The secrets main holds for a plugin. */
+  secretsOf(pluginId: string): Record<string, string> {
+    return this.pluginSecrets[pluginId] ?? {}
+  }
+
+  /** Whether main holds a value for a plugin's secret. */
+  hasSecret(pluginId: string, key: string): boolean {
+    return Boolean(this.pluginSecrets[pluginId]?.[key])
+  }
+
+  /** Main's copy of the plugins' secrets. */
+  secretsPushed(raw: unknown): void {
+    const secrets = parseMarketKeys(raw ?? {})
+    if (secrets) {
+      const held = Object.fromEntries(
+        [...secrets].map(([id, inputs]) => [id, Object.fromEntries(inputs)]),
+      )
+      const firstLoad = !this.pluginSecretsLoaded
+      this.pluginSecretsLoaded = true
+      const changedIds = [
+        ...new Set([...Object.keys(this.pluginSecrets), ...Object.keys(held)]),
+      ].filter(
+        (id) => JSON.stringify(this.pluginSecrets[id] ?? {}) !== JSON.stringify(held[id] ?? {}),
+      )
+      if (changedIds.length > 0) {
+        this.pluginSecrets = held
+        const external = changedIds.filter((id) => !this.pendingPluginSecrets.has(id))
+        if (firstLoad) {
+          this.parts.memory.memory.invalidateOverviewCache()
+          this.core.hub.broadcast({ type: 'plugins.changed' })
+        } else if (external.length > 0) {
+          for (const id of external) void this._plugins.secretChanged(id)
+        }
+      }
+    }
+  }
+
+  /** Remembers the plugins' tools as they started, to tell later when they change. */
+  recordTools(): void {
+    this.lastPluginTools = JSON.stringify(this._plugins.tools())
+  }
+
+  /** Remembers which plugins are on as they started, to tell later when that changes. */
+  recordEnabled(): void {
+    this.enabledPluginIds = new Set(
+      Object.keys(this._plugins.pluginPermissionSnapshot().permissions),
+    )
   }
 }

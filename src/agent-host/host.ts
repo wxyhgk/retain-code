@@ -299,7 +299,7 @@ export class AgentHost {
       host.parts.cards.agentInbox.load(),
       host.parts.control.miniApps.load(),
     ])
-    host.parts.providers.agentProvidersData = loadedAgentProviders
+    host.parts.providers.agentProvidersLoaded(loadedAgentProviders)
     // Reconcile persisted open inbox items whose sessions were already archived or deleted.
     const openInboxSessions = host.parts.cards.agentInbox.openSessionIds()
     if (openInboxSessions.length > 0) {
@@ -381,11 +381,9 @@ export class AgentHost {
     host.parts.routines.routines.start()
     void host.parts.market.marketSkills.sync()
     host.parts.plugins.plugins.start()
-    host.parts.plugins.lastPluginTools = JSON.stringify(host.parts.plugins.plugins.tools())
+    host.parts.plugins.recordTools()
     await host.parts.plugins.pluginScripts.sync(host.parts.plugins.plugins.scripts())
-    host.parts.plugins.enabledPluginIds = new Set(
-      Object.keys(host.parts.plugins.plugins.pluginPermissionSnapshot().permissions),
-    )
+    host.parts.plugins.recordEnabled()
     host.parts.plugins.pushPluginState()
     void host.parts.plugins.pluginThemes.sync()
     host.parts.activity.sendFolders()

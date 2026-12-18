@@ -36,19 +36,19 @@ const OPTIONS_FRESH_MS = 5 * 60_000
 
 export class HostAgents {
   /** What each ACP session sent and received since the host started, for the Requests pane. */
-  readonly acpMessages = new AcpMessages()
+  private readonly _acpMessages = new AcpMessages()
   /** What the agents last reported about their accounts and plans, kept across runs. */
-  remembered!: JsonFile<AgentsFile>
+  private _remembered!: JsonFile<AgentsFile>
   /** What the last update check found, so a found update shows after a restart. */
-  updates!: JsonFile<AgentUpdatesFile>
-  registryListing!: JsonFile<RegistryListingFile>
-  harnessManifest!: JsonFile<HarnessManifestFile>
+  private _updates!: JsonFile<AgentUpdatesFile>
+  private _registryListing!: JsonFile<RegistryListingFile>
+  private _harnessManifest!: JsonFile<HarnessManifestFile>
   /** Each agent's config options from its last new session, for New session. */
-  agentOptions!: AgentOptionsStore
+  private _agentOptions!: AgentOptionsStore
   /** New session's prepared sessions not yet adopted or removed, for the host after a crash. */
-  preparedRecords!: PreparedRecords
+  private _preparedRecords!: PreparedRecords
   /** The agent processes and what they leave behind, until seen gone. */
-  trees!: AgentTrees
+  private _trees!: AgentTrees
 
   constructor(
     private readonly options: HostOptions,
@@ -56,14 +56,46 @@ export class HostAgents {
     private readonly parts: Pick<HostParts, 'git' | 'lightTasks'>,
   ) {}
 
+  get acpMessages(): AcpMessages {
+    return this._acpMessages
+  }
+
+  get remembered(): JsonFile<AgentsFile> {
+    return this._remembered
+  }
+
+  get updates(): JsonFile<AgentUpdatesFile> {
+    return this._updates
+  }
+
+  get registryListing(): JsonFile<RegistryListingFile> {
+    return this._registryListing
+  }
+
+  get harnessManifest(): JsonFile<HarnessManifestFile> {
+    return this._harnessManifest
+  }
+
+  get agentOptions(): AgentOptionsStore {
+    return this._agentOptions
+  }
+
+  get preparedRecords(): PreparedRecords {
+    return this._preparedRecords
+  }
+
+  get trees(): AgentTrees {
+    return this._trees
+  }
+
   /** Builds `remembered`, `updates`, `registryListing` and `harnessManifest`. */
   buildRecords(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.remembered = agentsFile(options.userDataPath, log)
-    this.updates = agentUpdatesFile(options.userDataPath, log)
-    this.registryListing = registryListingFile(options.userDataPath, log)
-    this.harnessManifest = harnessManifestFile(options.userDataPath, log)
+    this._remembered = agentsFile(options.userDataPath, log)
+    this._updates = agentUpdatesFile(options.userDataPath, log)
+    this._registryListing = registryListingFile(options.userDataPath, log)
+    this._harnessManifest = harnessManifestFile(options.userDataPath, log)
   }
 
   /** Builds `agentOptions`, `preparedRecords` and `trees`. */
@@ -71,13 +103,13 @@ export class HostAgents {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.agentOptions = new AgentOptionsStore({
+    this._agentOptions = new AgentOptionsStore({
       file: agentOptionsFile(options.userDataPath, log),
       changed: (changed) =>
         this.core.hub.broadcast({ type: 'agent.options', options: this.withStartMode(changed) }),
     })
-    this.preparedRecords = new PreparedRecords(preparedFile(options.userDataPath, log))
-    this.trees = new AgentTrees({
+    this._preparedRecords = new PreparedRecords(preparedFile(options.userDataPath, log))
+    this._trees = new AgentTrees({
       file: agentProcessesFile(options.userDataPath, log),
       control: options.processControl ?? processControl(platform),
       graceMs: STOP_TIMINGS.termMs,
@@ -130,8 +162,8 @@ export class HostAgents {
     for (const agentId of agentIds as Set<AgentId>) {
       if (startModeIn(previous, agentId) === startModeIn(next, agentId)) continue
       this.core.sessions.startModeChanged(agentId)
-      const forgot = this.agentOptions.forgetMode(agentId)
-      const entry = this.agentOptions.get(agentId)
+      const forgot = this._agentOptions.forgetMode(agentId)
+      const entry = this._agentOptions.get(agentId)
       if (entry && !forgot) {
         this.core.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
       }
@@ -145,15 +177,15 @@ export class HostAgents {
   piPermissionModesChanged(enabled: boolean): void {
     this.core.sessions.piPermissionModesChanged(enabled)
     if (!enabled) {
-      const dropped = this.agentOptions.dropModeOption('pi')
-      const entry = this.agentOptions.get('pi')
+      const dropped = this._agentOptions.dropModeOption('pi')
+      const entry = this._agentOptions.get('pi')
       if (entry && !dropped) {
         this.core.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
       }
       return
     }
-    const forgot = this.agentOptions.forgetMode('pi')
-    const entry = this.agentOptions.get('pi')
+    const forgot = this._agentOptions.forgetMode('pi')
+    const entry = this._agentOptions.get('pi')
     if (entry && !forgot) {
       this.core.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
     }
@@ -215,7 +247,7 @@ export class HostAgents {
       'agents.installOffer': ({ agentId }) => agents.installOffer(agentId),
       'agents.cancelTask': ({ agentId }) => agents.cancelTask(agentId),
       'agents.readOptions': async ({ agentId, projectPath }) => {
-        const entry = this.agentOptions.get(agentId)
+        const entry = this._agentOptions.get(agentId)
         const folder =
           projectPath === null
             ? null
@@ -232,7 +264,7 @@ export class HostAgents {
         await agents.readOptions(agentId, folder ?? undefined)
       },
       'agents.readFirstOptions': async ({ agentId }) => {
-        if (this.agentOptions.known(agentId) && !(await agents.hasStaleConfigOptions(agentId))) {
+        if (this._agentOptions.known(agentId) && !(await agents.hasStaleConfigOptions(agentId))) {
           return
         }
         await agents.readFirstOptions(agentId)
@@ -242,10 +274,10 @@ export class HostAgents {
         agents.spendReset(agentId, creditId, requestId),
       'agents.details': ({ agentId }) => agents.details(agentId),
       'agents.claudeSettings': ({ agentId }) =>
-        agents.claudeSettings(agentId, listedModels(this.agentOptions.get(agentId)?.config)),
+        agents.claudeSettings(agentId, listedModels(this._agentOptions.get(agentId)?.config)),
       'agents.setClaudeSetting': ({ agentId, change }) => agents.setClaudeSetting(agentId, change),
       'agents.autoCompact': ({ agentId }) =>
-        agents.autoCompact(agentId, this.agentOptions.get(agentId)?.config, () =>
+        agents.autoCompact(agentId, this._agentOptions.get(agentId)?.config, () =>
           this.appServer(agentId),
         ),
       'agents.setAutoCompact': ({ agentId, change }) =>
@@ -256,12 +288,12 @@ export class HostAgents {
         agents.refreshAccount(agentId, { force, afterSignIn }),
       'agents.options': () => {
         void agents.refreshStaleConfigOptions()
-        return this.agentOptions.list().map((o) => this.withStartMode(o))
+        return this._agentOptions.list().map((o) => this.withStartMode(o))
       },
       'agents.pinModel': ({ agentId, model, pinned }) =>
-        this.agentOptions.pin(agentId, model, pinned),
+        this._agentOptions.pin(agentId, model, pinned),
       'agents.setPinnedModels': ({ agentId, models }) =>
-        this.agentOptions.setPinned(agentId, models),
+        this._agentOptions.setPinned(agentId, models),
       'agents.lightAgents': () => ({ agents: this.core.sessions.lightAgents() }),
       'agents.draftReport': (params) => this.parts.lightTasks.draftReport(params),
       'agents.listSessions': ({ agentId, projectPath, cursor, allFolders }) =>

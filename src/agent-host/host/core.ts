@@ -44,7 +44,7 @@ export class HostCore {
   readonly net: typeof fetch
   readonly publicNet: typeof fetch
   /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
-  readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
+  private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
   private nextProxyCall = 1
   readonly catalog: readonly AgentDefinition[]
 
@@ -153,5 +153,11 @@ export class HostCore {
     if (!resolve) return
     this.proxyCalls.delete(callId)
     resolve(proxy)
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failProxyCalls(): void {
+    for (const resolve of this.proxyCalls.values()) resolve(null)
+    this.proxyCalls.clear()
   }
 }

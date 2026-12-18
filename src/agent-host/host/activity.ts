@@ -9,10 +9,10 @@ import type { HostParts } from './parts'
 
 export class HostActivity {
   /** Whether the computer runs on battery, as main says on Windows; null until it has. */
-  onBattery: boolean | null = null
+  private _onBattery: boolean | null = null
   private lastProcesses = '[]'
   private sentFolders: string | null = null
-  activityTimer: NodeJS.Timeout | null = null
+  private activityTimer: NodeJS.Timeout | null = null
   private lastActivityJson = ''
   private liveActivityEnabled: boolean
 
@@ -22,6 +22,10 @@ export class HostActivity {
     private readonly parts: Pick<HostParts, 'lifecycle' | 'workflows'>,
   ) {
     this.liveActivityEnabled = options.liveActivityEnabled ?? true
+  }
+
+  get onBattery(): boolean | null {
+    return this._onBattery
   }
 
   /**
@@ -45,7 +49,7 @@ export class HostActivity {
 
   /** `host:battery`: whether the computer runs on battery, which main reads on Windows. */
   battery(onBattery: boolean): void {
-    this.onBattery = onBattery
+    this._onBattery = onBattery
   }
 
   /** Enables or disables periodic `host:live-activity` snapshot builds based on parent demand. */
@@ -89,5 +93,13 @@ export class HostActivity {
     if (json === this.lastActivityJson) return
     this.lastActivityJson = json
     this.options.send({ type: 'host:live-activity', activity })
+  }
+
+  /** Drops the activity report waiting to be sent. */
+  cancelReport(): void {
+    if (this.activityTimer) {
+      clearTimeout(this.activityTimer)
+      this.activityTimer = null
+    }
   }
 }

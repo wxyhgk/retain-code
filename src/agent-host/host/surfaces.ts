@@ -29,20 +29,25 @@ const REPLY_RUN_ERRORS: Record<TerminalCallErrorCode, PortErrorCode> = {
   failed: 'conflict',
 }
 
+function sharedWith(shared: Map<string, string | null>, id: string, sessionId: string): boolean {
+  const to = shared.get(id)
+  return to !== undefined && (to === null || to === sessionId)
+}
+
 export class HostSurfaces {
-  readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
-  readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
+  private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
+  private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private nextTerminalCall = 1
   // Sessions whose running turn used a terminal, told to the terminal host when the turn ends.
-  readonly terminalTurns = new Set<string>()
+  private readonly terminalTurns = new Set<string>()
   // Terminals the user referenced in a message, by id, with the session it went to; null for New
   // session's, whose terminals go to the session it creates. Each allows that session's agent.
-  readonly sharedTerminals = new Map<string, string | null>()
+  private readonly sharedTerminals = new Map<string, string | null>()
   // Browser tabs and devices the user referenced the same way.
-  readonly sharedTabs = new Map<string, string | null>()
-  readonly sharedDevices = new Map<string, string | null>()
+  private readonly sharedTabs = new Map<string, string | null>()
+  private readonly sharedDevices = new Map<string, string | null>()
   /** Sessions whose running turn acted on a device, which the device host hears the end of. */
-  readonly deviceTurns = new Set<string>()
+  private readonly deviceTurns = new Set<string>()
   private nextDeviceCall = 1
 
   constructor(
@@ -246,5 +251,46 @@ export class HostSurfaces {
       },
       'devices.forget': ({ deviceId }) => this.parts.stores.deviceAccess.remove(deviceId),
     }
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failCalls(): void {
+    for (const resolve of this.deviceCalls.values()) {
+      resolve({
+        error: { code: 'unavailable', message: 'Kettu stopped before the device answered.' },
+      })
+    }
+    this.deviceCalls.clear()
+    for (const resolve of this.terminalCalls.values()) {
+      resolve({
+        error: { code: 'unavailable', message: 'Kettu stopped before the terminal answered.' },
+      })
+    }
+    this.terminalCalls.clear()
+  }
+
+  /** A session's turn ended: main hears which of its device and terminal turns closed. */
+  turnEnded(sessionId: string): void {
+    if (this.deviceTurns.delete(sessionId)) {
+      this.options.send({ type: 'host:device-turn-ended', sessionId })
+    }
+    if (this.terminalTurns.delete(sessionId)) {
+      this.options.send({ type: 'host:terminal-turn-ended', sessionId })
+    }
+  }
+
+  /** Whether a user shared a browser tab with the session. */
+  tabSharedWith(tabId: string, sessionId: string): boolean {
+    return sharedWith(this.sharedTabs, tabId, sessionId)
+  }
+
+  /** Whether a user shared a device with the session. */
+  deviceSharedWith(deviceId: string, sessionId: string): boolean {
+    return sharedWith(this.sharedDevices, deviceId, sessionId)
+  }
+
+  /** Whether a user shared a terminal with the session. */
+  terminalSharedWith(terminalId: string, sessionId: string): boolean {
+    return sharedWith(this.sharedTerminals, terminalId, sessionId)
   }
 }

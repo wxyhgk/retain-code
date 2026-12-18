@@ -22,14 +22,14 @@ import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
 
 export class HostMachine {
-  worktrees!: WorktreeManager
+  private _worktrees!: WorktreeManager
   /** When idle Claude Code sessions let their agent go, by the setting and the system's memory. */
-  idleRelease!: IdleRelease
+  private _idleRelease!: IdleRelease
   /** The computer's load, read only while a client watches it. */
-  load!: LoadMonitor
-  system!: SystemReader
+  private _load!: LoadMonitor
+  private _system!: SystemReader
   /** Kettu's record and the agents' logs, in a worker of its own. */
-  usage!: UsageManager
+  private _usage!: UsageManager
 
   constructor(
     private readonly options: HostOptions,
@@ -48,6 +48,26 @@ export class HostMachine {
     >,
   ) {}
 
+  get worktrees(): WorktreeManager {
+    return this._worktrees
+  }
+
+  get idleRelease(): IdleRelease {
+    return this._idleRelease
+  }
+
+  get load(): LoadMonitor {
+    return this._load
+  }
+
+  get system(): SystemReader {
+    return this._system
+  }
+
+  get usage(): UsageManager {
+    return this._usage
+  }
+
   /** Builds `usage`, `agents`, `worktrees`, `idleRelease`, `system` and `load`. */
   build(): void {
     const { options } = this
@@ -59,12 +79,12 @@ export class HostMachine {
           file: path.join(options.userDataPath, 'state', 'usage.db'),
           createWorker: options.usageWorker,
           log,
-          onChanged: () => this.usage.rowsChanged(),
-          onProgress: (progress) => this.usage.progressed(progress),
-          onStatus: (status) => this.usage.storeStatus(status),
+          onChanged: () => this._usage.rowsChanged(),
+          onProgress: (progress) => this._usage.progressed(progress),
+          onStatus: (status) => this._usage.storeStatus(status),
         })
       : null
-    this.usage = new UsageManager({
+    this._usage = new UsageManager({
       store: usageStore,
       readers: options.usageReaders ?? LOG_READERS,
       addedAgents: options.settings.addedAgents.map((agent) => agent.id),
@@ -128,18 +148,17 @@ export class HostMachine {
       ...(options.userAgent ? { userAgent: options.userAgent } : {}),
       launchEnv: (agentId, env) => {
         const withSkills = this.parts.market.marketSkills.launchEnv(agentId, env)
-        const withEnvKeys = { ...withSkills, ...(this.parts.secrets.agentEnvKeys[agentId] ?? {}) }
+        const withEnvKeys = { ...withSkills, ...this.parts.secrets.agentEnvOf(agentId) }
         const launchEnv = this.parts.providers.agentProviders
           ? this.parts.providers.agentProviders.launchEnv(agentId, withEnvKeys)
           : withEnvKeys
         return this.core.settings.blockAgentPush === true ? withoutPush(launchEnv) : launchEnv
       },
-      envKeyIsSet: (agentId, variable) =>
-        typeof this.parts.secrets.agentEnvKeys[agentId]?.[variable] === 'string',
+      envKeyIsSet: (agentId, variable) => this.parts.secrets.hasAgentEnvKey(agentId, variable),
       isOfficialDisabled: (agentId) =>
         this.parts.providers.agentProviders?.isOfficialDisabled(agentId) ?? false,
     })
-    this.worktrees = new WorktreeManager({
+    this._worktrees = new WorktreeManager({
       git: createWorktreeGit({
         exec: this.core.execRunner.exec,
         platform,
@@ -170,16 +189,16 @@ export class HostMachine {
         this.parts.git.git?.branchPullRequests(projectPath).has(branch) ?? false,
       log,
     })
-    this.idleRelease = new IdleRelease({
+    this._idleRelease = new IdleRelease({
       platform,
       settings: () => this.core.settings.idleSessions,
       log: (level, message) => this.core.diagnostics.log(level, message),
       changed: () => {
         this.core.sessions.idleRulesChanged()
-        this.core.hub.broadcast({ type: 'idleRelease.changed', state: this.idleRelease.state() })
+        this.core.hub.broadcast({ type: 'idleRelease.changed', state: this._idleRelease.state() })
       },
     })
-    this.system = new SystemReader({
+    this._system = new SystemReader({
       platform,
       // The volumes that hold a project, the worktrees or Kettu's data.
       folders: () => [
@@ -190,11 +209,11 @@ export class HostMachine {
       onBattery: () => this.parts.activity.onBattery,
       log: (level, message) => this.core.diagnostics.log(level, message),
     })
-    this.load = new LoadMonitor({
+    this._load = new LoadMonitor({
       source: {
-        sample: () => this.system.sample(),
-        read: (from, to) => this.system.read(from, to),
-        forget: () => this.system.forget(),
+        sample: () => this._system.sample(),
+        read: (from, to) => this._system.read(from, to),
+        forget: () => this._system.forget(),
       },
       send: (portIds, event) => this.core.hub.send(portIds, event),
       log: (level, message) => this.core.diagnostics.log(level, message),
@@ -203,10 +222,10 @@ export class HostMachine {
 
   handlers(): HandlersOf<`host.${string}` | `usage.${string}`> {
     return {
-      'host.load.watch': (_, { portId }) => this.load.watch(portId),
-      'host.load.unwatch': (_, { portId }) => this.load.unwatch(portId),
+      'host.load.watch': (_, { portId }) => this._load.watch(portId),
+      'host.load.unwatch': (_, { portId }) => this._load.unwatch(portId),
       'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }) =>
-        this.usage.summary(
+        this._usage.summary(
           dayStarts,
           from,
           to,
@@ -214,11 +233,11 @@ export class HostMachine {
           clock,
           model === undefined && project === undefined ? undefined : { model, project },
         ),
-      'usage.total': ({ from, to }) => this.usage.total(from, to),
-      'usage.status': () => this.usage.status(),
-      'usage.sync': () => this.usage.sync(),
-      'usage.reimport': ({ agentId }) => this.usage.reimport(agentId),
-      'usage.clearRecord': () => this.usage.clearRecord(),
+      'usage.total': ({ from, to }) => this._usage.total(from, to),
+      'usage.status': () => this._usage.status(),
+      'usage.sync': () => this._usage.sync(),
+      'usage.reimport': ({ agentId }) => this._usage.reimport(agentId),
+      'usage.clearRecord': () => this._usage.clearRecord(),
     }
   }
 }

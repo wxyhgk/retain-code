@@ -20,24 +20,48 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostWeb {
   /** The transport behind plugin scripts' `network.fetch`, through the agents' current proxy. */
-  pluginTransport!: HttpTransport
+  private _pluginTransport!: HttpTransport
   /** The transport behind `network.custom` origins explicitly entered in a plugin's URL settings. */
-  pluginCustomTransport!: HttpTransport
+  private _pluginCustomTransport!: HttpTransport
   /** The same two for bodies read as bytes: link card images and `network.download`. */
-  pluginBinaryTransport!: BinaryHttpTransport
-  pluginCustomBinaryTransport!: BinaryHttpTransport
+  private _pluginBinaryTransport!: BinaryHttpTransport
+  private _pluginCustomBinaryTransport!: BinaryHttpTransport
   /** Safe image validator/proxy shared by plugin link cards and default web link previews. */
-  cardImages!: CardImageProxy
+  private _cardImages!: CardImageProxy
   /** Automatic Open Graph / meta preview service for ordinary public web links. */
   private webPreviews!: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
-  pluginWebSockets!: PluginWebSockets
+  private _pluginWebSockets!: PluginWebSockets
 
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
     private readonly parts: Pick<HostParts, 'plugins'>,
   ) {}
+
+  get pluginTransport(): HttpTransport {
+    return this._pluginTransport
+  }
+
+  get pluginCustomTransport(): HttpTransport {
+    return this._pluginCustomTransport
+  }
+
+  get pluginBinaryTransport(): BinaryHttpTransport {
+    return this._pluginBinaryTransport
+  }
+
+  get pluginCustomBinaryTransport(): BinaryHttpTransport {
+    return this._pluginCustomBinaryTransport
+  }
+
+  get cardImages(): CardImageProxy {
+    return this._cardImages
+  }
+
+  get pluginWebSockets(): PluginWebSockets {
+    return this._pluginWebSockets
+  }
 
   /** Builds `pluginTransport`, `pluginCustomTransport`, `pluginBinaryTransport`, `pluginCustomBinaryTransport`, `cardImages`, `webPreviews` and `pluginWebSockets`. */
   build(): void {
@@ -47,12 +71,12 @@ export class HostWeb {
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.core.resolveSystemProxy(url)
         : undefined
-    this.pluginTransport = createHttpsTransport({
+    this._pluginTransport = createHttpsTransport({
       env: () => this.core.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
-    this.pluginCustomTransport = createCustomHttpTransport({
+    this._pluginCustomTransport = createCustomHttpTransport({
       env: () => this.core.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
@@ -62,30 +86,30 @@ export class HostWeb {
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
-    this.pluginBinaryTransport = pluginBinaryTransport
+    this._pluginBinaryTransport = pluginBinaryTransport
     const pluginCustomBinaryTransport = createCustomBinaryTransport({
       env: () => this.core.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
-    this.pluginCustomBinaryTransport = pluginCustomBinaryTransport
+    this._pluginCustomBinaryTransport = pluginCustomBinaryTransport
     const publicWebTransport = createBinaryHttpsTransport({
       env: () => this.core.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
       allowHttp: true,
     })
-    this.cardImages = new CardImageProxy({
+    this._cardImages = new CardImageProxy({
       transport: pluginBinaryTransport,
       customTransport: pluginCustomBinaryTransport,
       publicTransport: publicWebTransport,
     })
     this.webPreviews = new WebPreviewService({
       transport: publicWebTransport,
-      images: this.cardImages,
+      images: this._cardImages,
       log: (level, message) => writeLog(level, 'host', message),
     })
-    this.pluginWebSockets = new PluginWebSockets({
+    this._pluginWebSockets = new PluginWebSockets({
       deliver: (pluginId, event, payload) => {
         if (
           this.parts.plugins.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active'

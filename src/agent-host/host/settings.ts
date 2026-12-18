@@ -52,7 +52,7 @@ export class HostSettingsAccess {
   private readonly themeCalls = new Map<number, (answer: ThemeCallAnswer) => void>()
   private nextThemeCall = 1
   /** The settings tools of Kettu's MCP service. */
-  settingsTools!: SettingsTools
+  private _settingsTools!: SettingsTools
 
   constructor(
     private readonly options: HostOptions,
@@ -78,11 +78,15 @@ export class HostSettingsAccess {
     >,
   ) {}
 
+  get settingsTools(): SettingsTools {
+    return this._settingsTools
+  }
+
   /** Builds `settingsTools`. */
   build(): void {
     const { options } = this
     const { platform } = options
-    this.settingsTools = new SettingsTools({
+    this._settingsTools = new SettingsTools({
       platform,
       read: () => this.settingsCall({ kind: 'read' }),
       apply: (patch) => this.settingsCall({ kind: 'change', patch }),
@@ -251,11 +255,10 @@ export class HostSettingsAccess {
     if (JSON.stringify(previous.marketplace) !== JSON.stringify(next.marketplace)) {
       this.parts.workflows.tasks.recheck()
     }
-    this.parts.mcpRouter.marketChanged(previous.marketplace.mcp, this.parts.mcpRouter.marketKeys)
+    this.parts.mcpRouter.marketSettingsChanged(previous.marketplace.mcp)
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
       void this.parts.market.marketBundles.sweep()
-      for (const waiter of [...this.parts.mcpLibrary.libraryWaiters])
-        if (waiter()) this.parts.mcpLibrary.libraryWaiters.delete(waiter)
+      this.parts.mcpLibrary.libraryChanged()
       void this.parts.mcpLibrary.mcpTerminal.sync()
     }
     if (JSON.stringify(previous.marketplace.skills) !== JSON.stringify(next.marketplace.skills)) {
@@ -278,8 +281,7 @@ export class HostSettingsAccess {
     }
     this.parts.market.countCommunity(previous.marketplace, next.marketplace)
     if (JSON.stringify(previous.webhookRoute) !== JSON.stringify(next.webhookRoute)) {
-      this.parts.bots.webhookRoute = next.webhookRoute
-      this.parts.bots.syncWebhookRoute()
+      this.parts.bots.webhookRouteChanged(next.webhookRoute)
       void this.parts.bots.bots.refreshViews().catch((error: unknown) => {
         writeLog(
           'warn',
@@ -492,7 +494,7 @@ export class HostSettingsAccess {
   private async undoSettings(sessionId: string, entryId: string): Promise<void> {
     const items = this.core.sessions.settingsChange(sessionId, entryId)
     try {
-      await this.settingsTools.undo(sessionId, items)
+      await this._settingsTools.undo(sessionId, items)
     } catch (error) {
       if (error instanceof StaleUndo) {
         this.core.sessions.settingsSettled(sessionId, entryId, { kind: 'changed', stale: true })

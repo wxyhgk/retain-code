@@ -20,9 +20,9 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostComputer {
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
-  computer!: ComputerUse | null
+  private _computer!: ComputerUse | null
   /** Routes `computer_*` calls locally or across HostBridge when targeting a paired host. */
-  computerRouter!: ComputerToolsRouter
+  private _computerRouter!: ComputerToolsRouter
   private localComputerHold: ComputerHold | null = null
   private remoteComputerHold: ComputerHold | null = null
 
@@ -32,13 +32,21 @@ export class HostComputer {
     private readonly parts: Pick<HostParts, 'remote' | 'settings'>,
   ) {}
 
+  get computer(): ComputerUse | null {
+    return this._computer
+  }
+
+  get computerRouter(): ComputerToolsRouter {
+    return this._computerRouter
+  }
+
   /** Builds `computer`. */
   build(): void {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
     const computer = options.computer ?? null
-    this.computer = computer
+    this._computer = computer
       ? new ComputerUse({
           platform,
           driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
@@ -84,8 +92,8 @@ export class HostComputer {
   buildRouter(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.computerRouter = new ComputerToolsRouter({
-      local: this.computer,
+    this._computerRouter = new ComputerToolsRouter({
+      local: this._computer,
       enabled: () => this.core.settings.computerUse.enabled,
       resolveHost: (hostRef) => this.parts.remote.dispatcher.resolveHost(hostRef),
       bridge: (call) => this.parts.remote.hostBridgeCall(call),
@@ -111,16 +119,16 @@ export class HostComputer {
 
   /** The floating label's buttons and the stop shortcut, from main. */
   computerControl(sessionId: string, action: ComputerControlAction): void {
-    this.computer?.control(sessionId, action)
-    this.computerRouter.control(sessionId, action)
+    this._computer?.control(sessionId, action)
+    this._computerRouter.control(sessionId, action)
   }
 
   /** `host:computer-frame-request`: where the window the holding session uses is now. */
   computerFrame(requestId: number): void {
     const answer = (frame: ComputerFrame | null) =>
       this.options.send({ type: 'host:computer-frame', requestId, frame })
-    if (!this.computer) return answer(null)
-    this.computer.frame().then(answer, (error: unknown) => {
+    if (!this._computer) return answer(null)
+    this._computer.frame().then(answer, (error: unknown) => {
       this.core.diagnostics.log('info', `Computer use could not find its window: ${String(error)}`)
       answer(null)
     })
@@ -136,33 +144,33 @@ export class HostComputer {
           decision,
           fromDevice(device),
         )
-        if (!this.computer?.answer(requestId, decision)) {
+        if (!this._computer?.answer(requestId, decision)) {
           throw new HostError('not_found', t('session.waiting.app.gone'))
         }
       },
       'computer.stop': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
-        this.computer?.stop(sessionId)
-        this.computerRouter.control(sessionId, 'stop')
+        this._computer?.stop(sessionId)
+        this._computerRouter.control(sessionId, 'stop')
       },
       'computer.takeOver': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
-        this.computer?.takeOver(sessionId)
-        this.computerRouter.control(sessionId, 'take-over')
+        this._computer?.takeOver(sessionId)
+        this._computerRouter.control(sessionId, 'take-over')
       },
       'computer.handBack': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
-        this.computer?.handBack(sessionId)
-        this.computerRouter.control(sessionId, 'hand-back')
+        this._computer?.handBack(sessionId)
+        this._computerRouter.control(sessionId, 'hand-back')
       },
       'computer.show': async ({ sessionId }, { device }) => {
         // The window comes forward on this computer, for someone in front of it.
         if (device) throw new HostError('forbidden', t('hostError.showHere'))
-        await this.computer?.show(sessionId)
+        await this._computer?.show(sessionId)
       },
       'computer.declineSetup': ({ sessionId, entryId }, { device }) => {
         const requestId = sessions.declineComputerSetup(sessionId, entryId, fromDevice(device))
-        if (!this.computer?.declineSetup(requestId)) {
+        if (!this._computer?.declineSetup(requestId)) {
           throw new HostError('not_found', t('session.waiting.setup.gone'))
         }
       },
@@ -194,7 +202,7 @@ export class HostComputer {
           }
           return answer.data as RemoteComputerCallResult
         }
-        if (!this.computer) {
+        if (!this._computer) {
           const message = `Computer use is not available on “${this.parts.settings.localHostName()}”: it runs only in the Kettu desktop app.`
           return {
             content: [{ type: 'text' as const, text: message }],
@@ -203,7 +211,7 @@ export class HostComputer {
             hold: null,
           }
         }
-        return this.computer.callRemote(device.id, caller, tool, input)
+        return this._computer.callRemote(device.id, caller, tool, input)
       },
       'computer.remoteControl': async ({ sourceSessionId, action }, { device }) => {
         if (!device) {
@@ -212,7 +220,7 @@ export class HostComputer {
             'computer.remoteControl is only available to paired computers.',
           )
         }
-        const windowHold = this.computer?.controlRemote(device.id, sourceSessionId, action) ?? null
+        const windowHold = this._computer?.controlRemote(device.id, sourceSessionId, action) ?? null
         const screenAnswer = await this.parts.remote
           .hostBridgeCall({
             kind: 'remote_desktop_agent_control',

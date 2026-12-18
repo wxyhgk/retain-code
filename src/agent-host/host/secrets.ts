@@ -2,7 +2,6 @@
 // environment keys, the Bot channels' and webhooks' credentials, and the provider keys.
 
 import type { AgentId } from '@shared/thread'
-import { backupKey } from '../config-backup'
 import { HostError } from '../errors'
 import { parseSignIns } from '../marketplace/oauth'
 import { parseMarketKeys } from '../marketplace/servers'
@@ -11,17 +10,17 @@ import type { HostOptions } from './options'
 import type { HostParts } from './parts'
 
 export class HostSecrets {
-  agentEnvKeys: Record<string, Record<string, string>> = {}
+  private agentEnvKeys: Record<string, Record<string, string>> = {}
   /** The secrets of the Bots' webhook entries, by entry id, as main's key store holds them. */
-  botWebhookSecrets: Record<string, string> = {}
-  readonly botWebhookSecretCalls = new Map<number, (error: string | null) => void>()
+  private botWebhookSecrets: Record<string, string> = {}
+  private readonly botWebhookSecretCalls = new Map<number, (error: string | null) => void>()
   private nextBotWebhookSecretCall = 1
   /** Each Bot channel connection's credentials, by connection id, as main's key store holds them. */
-  botChannelSecrets: Record<string, Record<string, string>> = {}
-  botChannelSecretsLoaded = false
-  readonly botChannelSecretCalls = new Map<number, (error: string | null) => void>()
+  private botChannelSecrets: Record<string, Record<string, string>> = {}
+  private botChannelSecretsLoaded = false
+  private readonly botChannelSecretCalls = new Map<number, (error: string | null) => void>()
   private nextBotChannelSecretCall = 1
-  readonly providerKeyCalls = new Map<number, (error: string | null) => void>()
+  private readonly providerKeyCalls = new Map<number, (error: string | null) => void>()
   private nextProviderKeyCall = 1
 
   constructor(
@@ -29,7 +28,7 @@ export class HostSecrets {
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
-      'bots' | 'mcpLibrary' | 'mcpRouter' | 'memory' | 'plugins' | 'providers'
+      'bots' | 'mcpLibrary' | 'mcpRouter' | 'plugins' | 'providers'
     >,
   ) {}
 
@@ -48,7 +47,7 @@ export class HostSecrets {
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
   ): void {
-    if (sealKey !== undefined) this.parts.mcpLibrary.backupKey = backupKey(sealKey)
+    if (sealKey !== undefined) this.parts.mcpLibrary.backupKeyPushed(sealKey)
     if (providerKeys !== undefined) {
       const clean =
         typeof providerKeys === 'object' && providerKeys !== null && !Array.isArray(providerKeys)
@@ -82,8 +81,7 @@ export class HostSecrets {
       this.core.diagnostics.log('warn', 'host:market-keys was not a map of values; ignored')
       return
     }
-    const previous = this.parts.mcpRouter.marketKeys
-    this.parts.mcpRouter.marketKeys = keys
+    const previous = this.parts.mcpRouter.replaceMarketKeys(keys)
     const previousAgentEnv = this.agentEnvKeys
     if (typeof agentEnv === 'object' && agentEnv !== null && !Array.isArray(agentEnv)) {
       this.agentEnvKeys = Object.fromEntries(
@@ -122,31 +120,7 @@ export class HostSecrets {
     this.parts.mcpRouter.marketChanged(this.core.settings.marketplace.mcp, previous)
     if (signIns) this.parts.mcpRouter.signInsPushed(signIns)
     this.core.hub.broadcast({ type: 'market.keysChanged' })
-    const secrets = parseMarketKeys(pluginSecrets ?? {})
-    if (secrets) {
-      const held = Object.fromEntries(
-        [...secrets].map(([id, inputs]) => [id, Object.fromEntries(inputs)]),
-      )
-      const firstLoad = !this.parts.plugins.pluginSecretsLoaded
-      this.parts.plugins.pluginSecretsLoaded = true
-      const changedIds = [
-        ...new Set([...Object.keys(this.parts.plugins.pluginSecrets), ...Object.keys(held)]),
-      ].filter(
-        (id) =>
-          JSON.stringify(this.parts.plugins.pluginSecrets[id] ?? {}) !==
-          JSON.stringify(held[id] ?? {}),
-      )
-      if (changedIds.length > 0) {
-        this.parts.plugins.pluginSecrets = held
-        const external = changedIds.filter((id) => !this.parts.plugins.pendingPluginSecrets.has(id))
-        if (firstLoad) {
-          this.parts.memory.memory.invalidateOverviewCache()
-          this.core.hub.broadcast({ type: 'plugins.changed' })
-        } else if (external.length > 0) {
-          for (const id of external) void this.parts.plugins.plugins.secretChanged(id)
-        }
-      }
-    }
+    this.parts.plugins.secretsPushed(pluginSecrets)
   }
 
   /** Main's copy of the Bot channel credentials; left out when there are none. */
@@ -234,5 +208,45 @@ export class HostSecrets {
     if (!resolve) return
     this.botWebhookSecretCalls.delete(callId)
     resolve(error)
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failCalls(): void {
+    for (const resolve of this.botChannelSecretCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.botChannelSecretCalls.clear()
+    for (const resolve of this.botWebhookSecretCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.botWebhookSecretCalls.clear()
+    for (const resolve of this.providerKeyCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.providerKeyCalls.clear()
+  }
+
+  /** Whether main has sent the Bot channel credentials yet. */
+  channelSecretsLoaded(): boolean {
+    return this.botChannelSecretsLoaded
+  }
+
+  /** A Bot channel connection's credentials, or null when main holds none. */
+  channelSecret(connectionId: string): Record<string, string> | null {
+    return Object.hasOwn(this.botChannelSecrets, connectionId)
+      ? this.botChannelSecrets[connectionId]!
+      : null
+  }
+
+  /** A Bot webhook's secret, or null when main holds none. */
+  webhookSecret(entryId: string): string | null {
+    return Object.hasOwn(this.botWebhookSecrets, entryId) ? this.botWebhookSecrets[entryId]! : null
+  }
+
+  /** The environment keys main holds for an agent. */
+  agentEnvOf(agentId: string): Record<string, string> {
+    return this.agentEnvKeys[agentId] ?? {}
+  }
+
+  /** Whether main holds a value for one of an agent's environment keys. */
+  hasAgentEnvKey(agentId: string, variable: string): boolean {
+    return typeof this.agentEnvKeys[agentId]?.[variable] === 'string'
   }
 }

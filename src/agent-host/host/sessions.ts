@@ -361,7 +361,7 @@ export class HostSessions {
           this.parts.service.artifactService.directToolsForSession(sessionId),
         library: async (sessionId, record, connection, transports, taken, project = []) => {
           const handed = new Map<string, McpHanded>()
-          this.parts.mcpRouter.sessionMcp.set(sessionId, handed)
+          this.parts.mcpRouter.sessionMcpHanded(sessionId, handed)
           const folder =
             record.worktree && record.worktree.removed !== 'branch'
               ? (record.worktree.cwd ?? record.worktree.path)
@@ -479,9 +479,7 @@ export class HostSessions {
           this.parts.computer.computer?.forget(sessionId)
           this.parts.computer.computerRouter.forget(sessionId)
           this.parts.fileAccess.fileAccessTools.sessionLeft(sessionId)
-          this.parts.browser.browserSites.delete(sessionId)
-          this.parts.browser.browserAsksInFlight.delete(sessionId)
-          this.parts.browser.browserAskAnsweredPending.delete(sessionId)
+          this.parts.browser.sessionDetached(sessionId)
         },
         toolsChanged: (sessionId) => {
           void this.parts.service.artifactService.notifySessionToolsChanged(sessionId)
@@ -514,12 +512,7 @@ export class HostSessions {
           this.parts.cards.decisionTools.turnEnded(sessionId)
           this.parts.fileAccess.fileAccessTools.turnEnded(sessionId)
           this.parts.ssh.sshTools.abortTurn(sessionId)
-          if (this.parts.surfaces.deviceTurns.delete(sessionId)) {
-            this.options.send({ type: 'host:device-turn-ended', sessionId })
-          }
-          if (this.parts.surfaces.terminalTurns.delete(sessionId)) {
-            this.options.send({ type: 'host:terminal-turn-ended', sessionId })
-          }
+          this.parts.surfaces.turnEnded(sessionId)
         },
       },
       skills: (record, kettu) =>

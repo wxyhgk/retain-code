@@ -22,9 +22,9 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostControl {
   /** Kettu's own features as a tree of paths; `controlTree.tree.mount` adds a part. */
-  controlTree!: ControlTreeService
-  miniApps!: MiniApps
-  appPages!: AppPages
+  private _controlTree!: ControlTreeService
+  private _miniApps!: MiniApps
+  private _appPages!: AppPages
 
   constructor(
     private readonly options: HostOptions,
@@ -35,11 +35,23 @@ export class HostControl {
     >,
   ) {}
 
+  get controlTree(): ControlTreeService {
+    return this._controlTree
+  }
+
+  get miniApps(): MiniApps {
+    return this._miniApps
+  }
+
+  get appPages(): AppPages {
+    return this._appPages
+  }
+
   /** Builds `controlTree`. */
   buildTree(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.controlTree = new ControlTreeService({
+    this._controlTree = new ControlTreeService({
       userDataPath: options.userDataPath,
       log,
       enabled: () => this.parts.service.artifactService.toolOn(CONTROL_LIST),
@@ -65,7 +77,7 @@ export class HostControl {
         ? (url) => this.core.resolveSystemProxy(url)
         : undefined
     let appRunner!: AppRunner
-    this.miniApps = new MiniApps({
+    this._miniApps = new MiniApps({
       root: options.userDataPath,
       platform,
       env: async () => appEnvironment(await this.core.env.agentEnv(), platform),
@@ -82,7 +94,7 @@ export class HostControl {
           node: options.nodeRuntime,
           changed: (id) => {
             hooks.changed(id)
-            this.appPages.runChanged(id)
+            this._appPages.runChanged(id)
           },
           log,
         })
@@ -103,19 +115,19 @@ export class HostControl {
       changed: () => this.core.hub.broadcast({ type: 'apps.changed' }),
       log,
     })
-    this.appPages = new AppPages({
+    this._appPages = new AppPages({
       app: async (id) =>
-        (await this.miniApps.read(id)) ? this.miniApps.summary(id).catch(() => null) : null,
+        (await this._miniApps.read(id)) ? this._miniApps.summary(id).catch(() => null) : null,
       runner: appRunner,
-      written: (id) => this.miniApps.written(id),
-      buildFailed: (id, message) => this.miniApps.buildFailed(id, message),
+      written: (id) => this._miniApps.written(id),
+      buildFailed: (id, message) => this._miniApps.buildFailed(id, message),
       log,
     })
   }
 
   /** Builds its wiring. */
   mount(): void {
-    mountControlProviders(this.controlTree.tree, {
+    mountControlProviders(this._controlTree.tree, {
       tools: this.parts.service.artifactService.controlCalls,
       settings: this.parts.settings.settingsTools,
       plugins: this.parts.plugins.plugins,
@@ -124,35 +136,35 @@ export class HostControl {
       settingsOn: () => this.parts.service.artifactService.toolOn(CHANGE_SETTINGS),
       pluginsOn: () => this.parts.service.artifactService.toolOn(SWITCH_EXTENSION),
     })
-    this.controlTree.tree.mount(
+    this._controlTree.tree.mount(
       'mini-apps',
       'apps',
-      appControls(this.miniApps, (code, message) => new ControlError(code, message)),
+      appControls(this._miniApps, (code, message) => new ControlError(code, message)),
     )
   }
 
   handlers(): HandlersOf<`apps.${string}` | `controlTree.${string}`> {
     return {
-      ...appHandlers(this.miniApps, (portId, stream, answer) =>
+      ...appHandlers(this._miniApps, (portId, stream, answer) =>
         this.core.hub.send([portId], { type: 'apps.runtime', stream, answer }),
       ),
-      ...appPageHandlers(this.appPages),
-      'controlTree.state': () => this.controlTree.state(),
-      'controlTree.setRoot': ({ root, enabled }) => this.controlTree.setRoot(root, enabled),
+      ...appPageHandlers(this._appPages),
+      'controlTree.state': () => this._controlTree.state(),
+      'controlTree.setRoot': ({ root, enabled }) => this._controlTree.setRoot(root, enabled),
       'controlTree.grant': ({ prefix, for: holder, minutes }, { device }) => {
         // What a computer's agents may do here is never up to that computer.
         if (device && 'computer' in holder) {
           throw new HostError('forbidden', t('controlTree.grantHere'))
         }
-        return this.controlTree.grant(prefix, holder, minutes)
+        return this._controlTree.grant(prefix, holder, minutes)
       },
-      'controlTree.endGrant': ({ id }) => this.controlTree.endGrant(id),
-      'controlTree.audit': (params) => this.controlTree.records(params),
+      'controlTree.endGrant': ({ id }) => this._controlTree.endGrant(id),
+      'controlTree.audit': (params) => this._controlTree.records(params),
       'controlTree.remote': (call, { device }) => {
         if (!device) {
           throw new HostError('forbidden', 'controlTree.remote is only for paired computers.')
         }
-        return this.controlTree.remote(device.id, call)
+        return this._controlTree.remote(device.id, call)
       },
     }
   }

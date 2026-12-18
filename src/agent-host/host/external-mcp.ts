@@ -23,21 +23,33 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostExternalMcp {
   /** The connect file's key, which a terminal's bridge brings; new at each start of the service. */
-  terminalKey: string | null = null
+  private _terminalKey: string | null = null
   /** 外部 MCP 本地 HTTP 端点的独立 Bearer Token 内存缓存。 */
   private externalMcpToken: string | null = null
   /** 串行追踪最新一次外部 MCP 配置同步，确保状态查询总能读到落稳结果。 */
   private externalMcpSyncChain: Promise<void> = Promise.resolve()
   /** The bridge program, once it is found where main said; null without one. */
-  mcpBridge: string | null = null
+  private _mcpBridge: string | null = null
   /** The daemon's `kettu`, which its entries in agents' files run in place of the bridge. */
-  mcpCommand: string | null = null
+  private _mcpCommand: string | null = null
 
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
     private readonly parts: Pick<HostParts, 'browser' | 'service' | 'surfaces'>,
   ) {}
+
+  get terminalKey(): string | null {
+    return this._terminalKey
+  }
+
+  get mcpBridge(): string | null {
+    return this._mcpBridge
+  }
+
+  get mcpCommand(): string | null {
+    return this._mcpCommand
+  }
 
   /** 通知主进程当前内置 MCP 端口与外部 HTTP MCP 端口，防止浏览器页面访问本机服务端点。 */
   sendServicePorts(): void {
@@ -149,9 +161,9 @@ export class HostExternalMcp {
         })
         .catch(() => {}),
     )
-    if (this.parts.browser.browserSites.has(connId)) {
+    if (this.parts.browser.usesBrowser(connId)) {
       this.parts.browser.browserTurnEnded(connId)
-      this.parts.browser.browserSites.delete(connId)
+      this.parts.browser.forgetBrowser(connId)
       if (this.options.hasMainBrowser === true) {
         tasks.push(
           this.parts.browser
@@ -194,10 +206,10 @@ export class HostExternalMcp {
     } else if (this.externalMcpToken === null) {
       this.externalMcpToken = await readExternalMcpToken(this.options.userDataPath)
     }
-    if (this.mcpCommand === null && this.mcpBridge === null) {
+    if (this._mcpCommand === null && this._mcpBridge === null) {
       await this.findBridge(this.options.mcpBridgePath ?? null)
     }
-    const command = this.mcpCommand ?? this.mcpBridge
+    const command = this._mcpCommand ?? this._mcpBridge
     const dataArg = bridgeDataArg(
       this.options.platform ?? process.platform,
       this.options.homeDir ?? os.homedir(),
@@ -229,9 +241,9 @@ export class HostExternalMcp {
   async writeConnect(): Promise<void> {
     const url = this.parts.service.artifactService.url
     if (!url) return
-    this.terminalKey ??= newTerminalKey()
+    this._terminalKey ??= newTerminalKey()
     try {
-      await writeConnectFile(this.options.userDataPath, new URL(url).origin, this.terminalKey)
+      await writeConnectFile(this.options.userDataPath, new URL(url).origin, this._terminalKey)
     } catch (error) {
       this.core.diagnostics.log(
         'warn',
@@ -247,10 +259,10 @@ export class HostExternalMcp {
   async findBridge(file: string | null): Promise<void> {
     const command = this.options.mcpCommandPath
     if (command && (await isExecutableFile(command, this.options.platform))) {
-      this.mcpCommand = command
+      this._mcpCommand = command
     }
     if (file && (await isExecutableFile(file, this.options.platform))) {
-      this.mcpBridge = file
+      this._mcpBridge = file
       return
     }
     this.core.diagnostics.log(

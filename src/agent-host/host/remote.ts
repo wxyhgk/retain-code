@@ -16,15 +16,15 @@ const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
 const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
 
 export class HostRemote {
-  readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
+  private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
   private nextBotRemoteCall = 1
-  readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
+  private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
   private dispatcherNeedsBridgeEvents = false
-  tasksNeedBridgeEvents = false
+  private tasksNeedBridgeEvents = false
   private bridgeEventsNeeded = false
   /** 统一跨会话与跨主机调度内核。 */
-  dispatcher!: SessionDispatcher
+  private _dispatcher!: SessionDispatcher
 
   constructor(
     private readonly options: HostOptions,
@@ -32,12 +32,16 @@ export class HostRemote {
     private readonly parts: Pick<HostParts, 'agents' | 'plugins' | 'settings' | 'workflows'>,
   ) {}
 
+  get dispatcher(): SessionDispatcher {
+    return this._dispatcher
+  }
+
   /** Builds `dispatcher`. */
   build(): void {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.dispatcher = new SessionDispatcher({
+    this._dispatcher = new SessionDispatcher({
       userDataPath: options.userDataPath,
       platform,
       hostId: () => os.hostname(),
@@ -134,7 +138,7 @@ export class HostRemote {
   }
 
   /** 合并 SessionDispatcher 与 TaskEngine 的跨机事件监听需求，避免彼此关闭事件流。 */
-  syncBridgeEventsNeeded(): void {
+  private syncBridgeEventsNeeded(): void {
     const needed = this.dispatcherNeedsBridgeEvents || this.tasksNeedBridgeEvents
     if (needed === this.bridgeEventsNeeded) return
     this.bridgeEventsNeeded = needed
@@ -143,7 +147,33 @@ export class HostRemote {
 
   /** `host:bridge-event`: 接收主进程转发的跨机主机上下线与远端会话事件。 */
   hostBridgeEvent(event: HostBridgeEvent): void {
-    void this.dispatcher.onHostBridgeEvent(event)
+    void this._dispatcher.onHostBridgeEvent(event)
     this.parts.workflows.tasks.onRemoteEvent(event)
+  }
+
+  /** Main is gone: every call awaiting it fails, as its own limit would. */
+  failCalls(): void {
+    for (const resolve of this.botRemoteCalls.values()) {
+      resolve({
+        ok: false,
+        code: 'offline',
+        message: 'Kettu stopped before the remote host answered.',
+      })
+    }
+    this.botRemoteCalls.clear()
+    for (const resolve of this.hostBridgeCalls.values()) {
+      resolve({
+        ok: false,
+        code: 'offline',
+        message: 'Kettu stopped before the remote host answered.',
+      })
+    }
+    this.hostBridgeCalls.clear()
+  }
+
+  /** Whether the tasks need the paired hosts' bridge events. */
+  tasksNeedEvents(needed: boolean): void {
+    this.tasksNeedBridgeEvents = needed
+    this.syncBridgeEventsNeeded()
   }
 }

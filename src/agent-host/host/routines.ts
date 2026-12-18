@@ -15,10 +15,10 @@ import type { HandlersOf, HostParts } from './parts'
 
 export class HostRoutines {
   /** The saved routines and the lifecycle of their runs. */
-  routines!: RoutinesManager
-  routineTools!: RoutineTools
+  private _routines!: RoutinesManager
+  private _routineTools!: RoutineTools
   /** Timers agents set to be woken in their own sessions. */
-  agentTimers!: AgentTimers
+  private _agentTimers!: AgentTimers
 
   constructor(
     private readonly options: HostOptions,
@@ -29,11 +29,23 @@ export class HostRoutines {
     >,
   ) {}
 
+  get routines(): RoutinesManager {
+    return this._routines
+  }
+
+  get routineTools(): RoutineTools {
+    return this._routineTools
+  }
+
+  get agentTimers(): AgentTimers {
+    return this._agentTimers
+  }
+
   /** Builds `agentTimers`. */
   buildTimers(): void {
     const { options } = this
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.agentTimers = new AgentTimers({
+    this._agentTimers = new AgentTimers({
       file: agentTimersFile(options.userDataPath, log),
       open: (sessionId) => this.core.sessions.takesTimers(sessionId),
       allowed: (sessionId) => {
@@ -58,12 +70,12 @@ export class HostRoutines {
 
   /** Builds `routineTools`. */
   buildTools(): void {
-    this.routineTools = new RoutineTools({
-      list: () => this.routines.list(),
-      create: (draft) => this.routines.create(draft),
-      update: (routineId, changes) => this.routines.update(routineId, changes),
-      delete: (routineId) => this.routines.delete(routineId),
-      runNow: (routineId) => this.routines.runNow(routineId),
+    this._routineTools = new RoutineTools({
+      list: () => this._routines.list(),
+      create: (draft) => this._routines.create(draft),
+      update: (routineId, changes) => this._routines.update(routineId, changes),
+      delete: (routineId) => this._routines.delete(routineId),
+      runNow: (routineId) => this._routines.runNow(routineId),
       agents: () => this.core.agents.statuses(),
       agentOptions: (agentId) => this.parts.agents.agentOptions.get(agentId),
       optionsStale: (agentId) => this.core.agents.hasStaleConfigOptions(agentId),
@@ -94,7 +106,7 @@ export class HostRoutines {
     const { options } = this
     const { platform } = options
     const log = this.core.diagnostics.log.bind(this.core.diagnostics)
-    this.routines = new RoutinesManager({
+    this._routines = new RoutinesManager({
       userDataPath: options.userDataPath,
       file: routinesFile(options.userDataPath, log),
       threads: this.parts.artifacts.threads,
@@ -156,13 +168,13 @@ export class HostRoutines {
           }),
       },
     })
-    this.core.routineHooks.current = this.routines.hooks
+    this.core.routineHooks.current = this._routines.hooks
   }
 
   /** The computer slept or woke, so the routines' timer starts over from the wall clock. */
   power(state: 'suspend' | 'resume'): void {
-    this.routines.power(state)
-    if (state === 'resume') this.agentTimers.resumed()
+    this._routines.power(state)
+    if (state === 'resume') this._agentTimers.resumed()
     void this.parts.bots.bots.power(state).catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
     })
@@ -181,9 +193,9 @@ export class HostRoutines {
       'routines.cancelRun': ({ runId }) => routines.cancelRun(runId),
       'routines.runs': ({ routineId, before }) => routines.runsOf(routineId, before),
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
-      'timers.list': ({ sessionId }) => this.agentTimers.list(sessionId),
+      'timers.list': ({ sessionId }) => this._agentTimers.list(sessionId),
       'timers.cancel': ({ sessionId, id }) => ({
-        cancelled: this.agentTimers.cancel(sessionId, id),
+        cancelled: this._agentTimers.cancel(sessionId, id),
       }),
     }
   }
