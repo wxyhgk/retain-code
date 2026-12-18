@@ -52,8 +52,11 @@ const DEFERRED_LIMITS_LOG_INTERVAL_MS = 15 * 60_000
 
 export class AntigravityAccounts {
   /** 待在微任务中补刷配额的 Antigravity 目录映射，记录是否需在空闲后主动跟进刷新。 */
-  readonly deferredLimitsHomes = new Map<string, { triggerFresh: boolean; becameIdle: boolean }>()
-  readonly agyLogin = new AntigravityLoginManager()
+  private readonly deferredLimitsHomes = new Map<
+    string,
+    { triggerFresh: boolean; becameIdle: boolean }
+  >()
+  private readonly agyLogin = new AntigravityLoginManager()
 
   constructor(
     private readonly deps: Pick<
@@ -443,6 +446,13 @@ export class AntigravityAccounts {
   /** Whether reading Antigravity limits right now must be deferred due to busy sessions. */
   shouldDeferAntigravityUsage(slot: Slot): boolean {
     return this.antigravityUsageBusy(slot) && !this.canReadAntigravityOverAcp(slot)
+  }
+
+  /** Ends the sign-in windows and forgets the reads that waited for an idle agent, at quit. */
+  shutdown(): void {
+    this.agyLogin.dispose()
+    this.deferredLimitsHomes.clear()
+    for (const slot of this.core.slots.values()) this.clearAntigravityLimitsDeferred(slot)
   }
 
   clearAntigravityLimitsDeferred(slot: Slot): void {

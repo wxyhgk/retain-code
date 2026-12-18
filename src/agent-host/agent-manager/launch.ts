@@ -591,7 +591,7 @@ export class AgentLaunch {
 
   private async findCliAgain(slot: Slot, spec: LaunchSpec, gone: string): Promise<string> {
     const { h } = slot
-    this.parts.detection.cliVersions.clear()
+    this.parts.detection.forgetCliVersions()
     await this.parts.detection.detect(h)
     const detection = h.detection
     let reason: string
@@ -704,8 +704,7 @@ export class AgentLaunch {
     this.deps.diagnostics.event(agentId, 'exit', describeExit(info))
     void this.parts.processes.reapTree(slot, launched)
     connection.close()
-    if (this.parts.processes.givenUp.delete(launched)) {
-      this.parts.processes.emitProcesses()
+    if (this.parts.processes.forgetGivenUp(launched)) {
       // Only while the agent runs, since launchSpec also matches a start that failed initialize.
       if (!this.core.stopped && !this.parts.processes.givenUpRuns(slot) && slot.runtime)
         this.parts.adapters.cleanUpVersions(slot)

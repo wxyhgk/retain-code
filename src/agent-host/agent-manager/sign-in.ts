@@ -409,7 +409,7 @@ export class AgentSignIn {
     const slot = this.core.registeredSlot(agentId)
     const ownHome = slot.def.id === 'antigravity' ? this.core.ownHome(slot) : null
     if (ownHome) {
-      this.parts.antigravity.agyLogin.cancel(agentId)
+      this.parts.antigravity.cancelAntigravityLogin(agentId)
       if (slot.runtime?.init.capabilities.logout) {
         await slot.runtime.connection.logout().catch(() => {})
       }

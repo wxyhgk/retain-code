@@ -25,7 +25,7 @@ import type { AgentParts } from './parts'
 
 export class AgentInstalls {
   /** npm's configuration for the install window, by the keys asked, until the next redetect. */
-  readonly npmConfigs = new Map<string, Promise<NpmConfig | null>>()
+  private readonly npmConfigs = new Map<string, Promise<NpmConfig | null>>()
 
   constructor(
     private readonly deps: Pick<
@@ -305,6 +305,11 @@ export class AgentInstalls {
     })
   }
 
+  /** Forgets npm's configuration, which a redetect may have changed. */
+  forgetNpmConfigs(): void {
+    this.npmConfigs.clear()
+  }
+
   /** `npm config get` of these keys, asked once until the next redetect; null when npm fails. */
   private npmConfig(
     h: Harness,
@@ -540,7 +545,7 @@ export class AgentInstalls {
             fetch: this.core.net,
             onOutput,
           })
-          this.parts.detection.cliVersions.clear()
+          this.parts.detection.forgetCliVersions()
           await Promise.all(
             [...this.core.harnesses.values()].map((other) => this.parts.detection.detect(other)),
           )
@@ -593,7 +598,7 @@ export class AgentInstalls {
         if (failure) throw new Error(failure)
         // The script adds its folder to PATH in shell startup files, which a new login shell reads.
         await this.deps.env.reload()
-        this.parts.detection.cliVersions.clear()
+        this.parts.detection.forgetCliVersions()
         await Promise.all(
           [...this.core.harnesses.values()].map((other) => this.parts.detection.detect(other)),
         )

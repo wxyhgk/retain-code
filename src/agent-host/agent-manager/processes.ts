@@ -29,7 +29,7 @@ function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
 
 export class AgentProcesses {
   /** Processes their stop did not end, kept listed and reaped at quit until they exit. */
-  readonly givenUp = new Map<AgentRun, Slot>()
+  private readonly givenUp = new Map<AgentRun, Slot>()
 
   constructor(
     private readonly deps: Pick<AgentManagerDeps, 'diagnostics' | 'processes' | 'trees'>,
@@ -140,6 +140,13 @@ export class AgentProcesses {
     }
   }
 
+  /** Forgets a process its stop gave up on, now that it exited; whether it was one. */
+  forgetGivenUp(launched: AgentRun): boolean {
+    if (!this.givenUp.delete(launched)) return false
+    this.emitProcesses()
+    return true
+  }
+
   /** Whether a process of the agent that its stop gave up still runs. */
   givenUpRuns(slot: Slot): boolean {
     return [...this.givenUp].some(([launched, owner]) => owner === slot && !launched.hasExited)
@@ -195,47 +202,13 @@ export class AgentProcesses {
   }
 
   /**
-   * Stops every agent in parallel, with the documented sequence, and every task and check, for a
-   * quit. After `quitStopMs` it kills what still runs instead, so that the host still writes its
-   * state before main kills it; what that misses stays in the process record for the next host.
+   * Stops every agent at quit and reaps the processes their stops gave up on, waiting for them and
+   * `others` at most `quitStopMs` before it kills what still runs.
    */
-  async stopAll(): Promise<void> {
-    this.core.stopped = true
-    this.parts.antigravity.agyLogin.dispose()
-    this.parts.updateChecks.updateChecksScheduled = false
-    if (this.parts.updateChecks.updateTimer) clearTimeout(this.parts.updateChecks.updateTimer)
-    this.parts.updateChecks.updateTimer = null
-    if (this.parts.versions.registryTimer) clearTimeout(this.parts.versions.registryTimer)
-    this.parts.versions.registryTimer = null
-    if (this.parts.limits.limitsTimer) clearInterval(this.parts.limits.limitsTimer)
-    this.parts.limits.limitsTimer = null
-    this.parts.externalConfig.openCodeWatchEnabled = false
-    for (const unwatch of this.parts.externalConfig.openCodeWatchers.values()) unwatch()
-    this.parts.externalConfig.openCodeWatchers.clear()
-    this.parts.antigravity.deferredLimitsHomes.clear()
-    for (const slot of this.core.slots.values()) {
-      this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
-      slot.openCodeRestartPending = false
-      slot.openCodeOptionsDirty = false
-      slot.openCodeProbedFingerprint = null
-      slot.codexRestartPending = false
-      slot.codexOptionsDirty = false
-      slot.codexProbedFingerprint = null
-      slot.claudeRefreshPending = false
-      slot.claudeRestartPending = false
-      slot.claudeOptionsDirty = false
-      slot.claudeProbedFingerprint = null
-      if (slot.resetsRetry) clearTimeout(slot.resetsRetry)
-      slot.resetsRetry = null
-    }
-    this.parts.updateChecks.updateAbort?.abort(QUIT_REASON)
+  async stopAll(others: readonly unknown[]): Promise<void> {
     const slots = [...this.core.slots.values()]
-    const harnesses = [...this.core.harnesses.values()]
-    for (const h of harnesses) h.taskAbort?.abort(QUIT_REASON)
     const stops = Promise.all([
-      this.parts.updateChecks.updateCheck,
-      ...harnesses.map((h) => this.parts.autoUpdates.stopAutoUpdate(h, QUIT_REASON)),
-      ...harnesses.map((h) => h.taskRun?.catch(() => {})),
+      ...others,
       ...slots.map((slot) => this.stop(slot.id)),
       ...[...this.givenUp].map(([launched, slot]) => this.reapTree(slot, launched)),
     ]).then(() => true)

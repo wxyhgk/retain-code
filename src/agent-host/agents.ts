@@ -245,8 +245,22 @@ export class AgentManager {
     return this.parts.processes.stop(agentId)
   }
 
-  stopAll(): Promise<void> {
-    return this.parts.processes.stopAll()
+  /**
+   * Stops every agent in parallel, with the documented sequence, and every task and check, for a
+   * quit. After `quitStopMs` it kills what still runs instead, so that the host still writes its
+   * state before main kills it; what that misses stays in the process record for the next host.
+   */
+  async stopAll(): Promise<void> {
+    this.core.stopped = true
+    this.parts.antigravity.shutdown()
+    const checking = this.parts.updateChecks.shutdown()
+    this.parts.versions.shutdown()
+    this.parts.limits.shutdown()
+    this.parts.externalConfig.shutdown()
+    this.parts.limitReads.shutdown()
+    const tasks = this.parts.tasks.shutdown()
+    const updates = this.parts.autoUpdates.shutdown()
+    await this.parts.processes.stopAll([checking, ...updates, ...tasks])
   }
 
   terminalConfigChanged(agentId: AgentId, cleared?: boolean): Promise<void> {

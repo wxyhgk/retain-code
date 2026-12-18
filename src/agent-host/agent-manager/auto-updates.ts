@@ -18,6 +18,7 @@ import { installArchive, listArchiveInstalls, programPath } from '../archive-ins
 import { HostError, invalidParams } from '../errors'
 import { installsOwn, listedRelease, type TargetRelease } from '../harness-versions'
 import { t } from '../i18n'
+import { QUIT_REASON } from '../process-tree'
 import { followsRegistry } from '../registry'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from '../uvx-install'
 import type { AgentManagerDeps } from './deps'
@@ -113,8 +114,9 @@ export class AutoUpdates {
           h.failed = null
         }
         const before = this.parts.versions.ownVersion(h)
-        if (before && this.parts.versions.listing && followsRegistry(h.def)) {
-          const listed = listedRelease(h.def, this.parts.versions.listing, platform, process.arch)
+        const listing = this.parts.versions.registryListing()
+        if (before && listing && followsRegistry(h.def)) {
+          const listed = listedRelease(h.def, listing, platform, process.arch)
           if ('reason' in listed) {
             diagnostics.log(
               'info',
@@ -189,6 +191,11 @@ export class AutoUpdates {
       h.autoAbort = null
       this.parts.status.emit(this.core.home(h))
     }
+  }
+
+  /** Stops every harness's automatic update at quit, and gives what the quit waits for. */
+  shutdown(): Promise<void>[] {
+    return [...this.core.harnesses.values()].map((h) => this.stopAutoUpdate(h, QUIT_REASON))
   }
 
   /** Stops an automatic update that runs, before something else changes the harness's installs. */

@@ -89,7 +89,7 @@ function limitsErrorActionOf(error: unknown): LimitsErrorAction | null {
 }
 
 export class AgentLimits {
-  limitsTimer: ReturnType<typeof setInterval> | null = null
+  private limitsTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(
     private readonly deps: Pick<
@@ -110,6 +110,12 @@ export class AgentLimits {
       | 'status'
     >,
   ) {}
+
+  /** Stops the background reads at quit. */
+  shutdown(): void {
+    if (this.limitsTimer) clearInterval(this.limitsTimer)
+    this.limitsTimer = null
+  }
 
   /**
    * Keeps the plan limits current while agents are in use, since rate-limit events rarely carry

@@ -91,7 +91,7 @@ async function isLocalNpmWrapper(
 
 export class AgentDetection {
   private detected: Promise<void> | null = null
-  readonly cliVersions: CliVersions
+  private readonly cliVersions: CliVersions
 
   constructor(
     private readonly deps: Pick<
@@ -333,6 +333,11 @@ export class AgentDetection {
     return installs?.npm ?? (launch.kind === 'package' ? launch.package : null)
   }
 
+  /** Forgets the programs' versions, which an install or a moved program changed. */
+  forgetCliVersions(): void {
+    this.cliVersions.clear()
+  }
+
   /** A program's `--version` answer: the test's probe, or the cache the CLIs are asked through. */
   askVersion(program: string, env: Env, words?: readonly string[]): Promise<CliVersion> {
     return this.deps.probeCli
@@ -401,17 +406,12 @@ export class AgentDetection {
 
   /** Detects every harness again in the environment as it is now. */
   async redetect(): Promise<AgentStatus[]> {
-    this.parts.installs.npmConfigs.clear()
+    this.parts.installs.forgetNpmConfigs()
     await this.refreshHarnesses([...this.core.harnesses.values()], true)
     // A recovered login shell or reloaded environment may reveal checkable harnesses that were
     // absent at startup, so re-evaluate the update check timer when background checks are active.
-    if (this.parts.updateChecks.updateChecksScheduled && !this.core.stopped) {
-      if (this.parts.updateChecks.updateTimer) clearTimeout(this.parts.updateChecks.updateTimer)
-      this.parts.updateChecks.updateTimer = null
-      this.parts.updateChecks.scheduleUpdateChecks()
-    }
-    if (this.parts.externalConfig.openCodeWatchEnabled && !this.core.stopped)
-      this.parts.externalConfig.syncOpenCodeWatchers()
+    this.parts.updateChecks.rescheduleUpdateChecks()
+    this.parts.externalConfig.resyncOpenCodeWatchers()
     return this.parts.status.statuses()
   }
 
@@ -439,7 +439,7 @@ export class AgentDetection {
     }
     await Promise.all(
       removed.map(async (agentId) => {
-        this.parts.antigravity.agyLogin.cancel(agentId)
+        this.parts.antigravity.cancelAntigravityLogin(agentId)
         const slot = previousSlots.get(agentId)
         if (slot) await this.parts.processes.stopProcess(slot)
       }),
@@ -523,8 +523,7 @@ export class AgentDetection {
     // A rename or a switch for Kettu's server shows in the status; the switch changes what a
     // start gets, and waits for the next one.
     for (const slot of this.core.slots.values()) this.parts.status.emit(slot)
-    if (this.parts.externalConfig.openCodeWatchEnabled && !this.core.stopped)
-      this.parts.externalConfig.syncOpenCodeWatchers()
+    this.parts.externalConfig.resyncOpenCodeWatchers()
     return removed
   }
 }

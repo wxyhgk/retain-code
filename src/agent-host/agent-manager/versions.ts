@@ -51,9 +51,9 @@ export function unhashed(target: TargetRelease): boolean {
 }
 
 export class AgentVersions {
-  registryTimer: ReturnType<typeof setTimeout> | null = null
+  private registryTimer: ReturnType<typeof setTimeout> | null = null
   /** The Registry's listing as last read, live or from disk; null until one is. */
-  listing: RegistryAgents | null = null
+  private listing: RegistryAgents | null = null
   private listingRead: Promise<string | null> | null = null
   private listingReadAt: number | null = null
   private readonly bundled: BundledVersions
@@ -419,6 +419,17 @@ export class AgentVersions {
     const detection = h.detection
     if (!this.targeted(h) || detection?.state !== 'available') return null
     return detection.release ?? null
+  }
+
+  /** The Registry's listing as last read, live or from disk; null until one is. */
+  registryListing(): RegistryAgents | null {
+    return this.listing
+  }
+
+  /** Stops the Registry's reads at quit. */
+  shutdown(): void {
+    if (this.registryTimer) clearTimeout(this.registryTimer)
+    this.registryTimer = null
   }
 
   /**

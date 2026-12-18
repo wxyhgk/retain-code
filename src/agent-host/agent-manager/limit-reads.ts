@@ -67,6 +67,14 @@ export class LimitReads {
     >,
   ) {}
 
+  /** Drops the reads of the reset credits that wait to be tried again, at quit. */
+  shutdown(): void {
+    for (const slot of this.core.slots.values()) {
+      if (slot.resetsRetry) clearTimeout(slot.resetsRetry)
+      slot.resetsRetry = null
+    }
+  }
+
   /** The limits from the connection when it reads them, else from the agent's report. */
   async readLimits(slot: Slot, force = false, probePlan = false): Promise<void> {
     const stored = storedSignInReader(slot.def.id)

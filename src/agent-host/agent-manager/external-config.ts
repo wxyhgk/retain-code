@@ -64,8 +64,8 @@ export interface ClaudeConfigCheck {
 }
 
 export class ExternalConfig {
-  openCodeWatchEnabled = false
-  readonly openCodeWatchers = new Map<AgentId, () => void>()
+  private openCodeWatchEnabled = false
+  private readonly openCodeWatchers = new Map<AgentId, () => void>()
 
   constructor(
     private readonly deps: Pick<
@@ -127,7 +127,31 @@ export class ExternalConfig {
     this.syncOpenCodeWatchers()
   }
 
-  syncOpenCodeWatchers(): void {
+  /** Watches the folders again, while the watch is on, for agents or settings that changed. */
+  resyncOpenCodeWatchers(): void {
+    if (this.openCodeWatchEnabled && !this.core.stopped) this.syncOpenCodeWatchers()
+  }
+
+  /** Ends the watch and forgets the restarts that waited for idle sessions, at quit. */
+  shutdown(): void {
+    this.openCodeWatchEnabled = false
+    for (const unwatch of this.openCodeWatchers.values()) unwatch()
+    this.openCodeWatchers.clear()
+    for (const slot of this.core.slots.values()) {
+      slot.openCodeRestartPending = false
+      slot.openCodeOptionsDirty = false
+      slot.openCodeProbedFingerprint = null
+      slot.codexRestartPending = false
+      slot.codexOptionsDirty = false
+      slot.codexProbedFingerprint = null
+      slot.claudeRefreshPending = false
+      slot.claudeRestartPending = false
+      slot.claudeOptionsDirty = false
+      slot.claudeProbedFingerprint = null
+    }
+  }
+
+  private syncOpenCodeWatchers(): void {
     for (const unwatch of this.openCodeWatchers.values()) unwatch()
     this.openCodeWatchers.clear()
     if (this.core.stopped || !this.openCodeWatchEnabled) return

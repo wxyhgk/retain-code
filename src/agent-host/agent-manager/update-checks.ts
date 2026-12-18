@@ -10,6 +10,7 @@ import { type ClaudeUpdateChannel, claudeUpdateChannel } from '../agents/claude-
 import type { ProgramVersionCheck } from '../binary-install'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { QUIT_REASON } from '../process-tree'
 import type { AgentUpdatesFile } from '../storage'
 import type { AgentManagerDeps } from './deps'
 import type { Harness } from './harness'
@@ -24,11 +25,11 @@ interface UpdateCheck {
 }
 
 export class UpdateChecks {
-  updateCheck: Promise<UpdateCheck> | null = null
+  private updateCheck: Promise<UpdateCheck> | null = null
   private updateCheckAll = false
-  updateAbort: AbortController | null = null
-  updateTimer: ReturnType<typeof setTimeout> | null = null
-  updateChecksScheduled = false
+  private updateAbort: AbortController | null = null
+  private updateTimer: ReturnType<typeof setTimeout> | null = null
+  private updateChecksScheduled = false
 
   constructor(
     private readonly deps: Pick<
@@ -69,6 +70,24 @@ export class UpdateChecks {
       h.rememberedUpdate = updateJson(h)
       this.parts.status.emit(this.core.home(h))
     }
+  }
+
+  /** Arms the background checks' timer again, if they run, for what a redetect found. */
+  rescheduleUpdateChecks(): void {
+    if (this.updateChecksScheduled && !this.core.stopped) {
+      if (this.updateTimer) clearTimeout(this.updateTimer)
+      this.updateTimer = null
+      this.scheduleUpdateChecks()
+    }
+  }
+
+  /** Stops the checks at quit, and gives the one that runs, which the quit waits for. */
+  shutdown(): Promise<UpdateCheck> | null {
+    this.updateChecksScheduled = false
+    if (this.updateTimer) clearTimeout(this.updateTimer)
+    this.updateTimer = null
+    this.updateAbort?.abort(QUIT_REASON)
+    return this.updateCheck
   }
 
   /**

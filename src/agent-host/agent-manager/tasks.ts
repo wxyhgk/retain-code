@@ -3,6 +3,7 @@
 import type { AgentTask } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { HostError } from '../errors'
+import { QUIT_REASON } from '../process-tree'
 import type { AgentManagerDeps } from './deps'
 import type { Harness } from './harness'
 import type { AgentCore } from './core'
@@ -14,6 +15,13 @@ export class AgentTasks {
     private readonly core: AgentCore,
     private readonly parts: Pick<AgentParts, 'status' | 'versions'>,
   ) {}
+
+  /** Aborts every harness's task at quit, and gives what the quit waits for. */
+  shutdown(): (Promise<void> | undefined)[] {
+    const harnesses = [...this.core.harnesses.values()]
+    for (const h of harnesses) h.taskAbort?.abort(QUIT_REASON)
+    return harnesses.map((h) => h.taskRun?.catch(() => {}))
+  }
 
   /** Runs an install or update as the harness's task, with its progress, failure and cancel. */
   async runTask(
