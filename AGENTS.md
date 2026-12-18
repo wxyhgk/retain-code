@@ -75,28 +75,36 @@ The top of the tree:
 
 ```text
 src/
-├── main/              Main process: lifecycle, windows, menus, IPC, settings, updates
-├── preload/           Sandboxed bridges exposed as window.kettu: the window's and the menu bar panel's
-├── agent-host/        Utility process: agents, sessions, projects, git
-├── terminal-host/     Utility process: the terminal's shells through node-pty
-├── plugin-host/       Utility process: plugins' scripts, each in a QuickJS engine of its own
-├── remote-host/       Utility process: paired devices' encrypted connections to the agent host
-├── daemon/            The `kettu` CLI: runs the hosts under Node.js on a computer without the app
-├── account-server/    The self-hosted account service: password sign-in, in front of a relay
-├── renderer/src/      React UI
-│   ├── app/           Bootstrap, actions, shortcuts, menu commands
-│   ├── features/      One folder per area: session, sidebar, settings, git, terminal, ...
-│   ├── stores/        Zustand stores, one per domain
-│   ├── components/ui  shadcn/ui components (managed by the shadcn CLI)
-│   ├── lib/           Helpers (cn, format, host requests)
-│   └── styles/        globals.css: Tailwind entry and theme tokens
-├── node/              Shared by the processes that run Node.js: files, logs, SSH, commands, proxies
-└── shared/            Shared across processes and clients: the IPC and host contracts, the thread
-                       model, the encrypted channel and the host link
+├── frontend/              What runs in a page, with no Node.js
+│   ├── renderer/src/      React UI
+│   │   ├── app/           Bootstrap, actions, shortcuts, menu commands
+│   │   ├── features/      One folder per area: session, sidebar, settings, git, terminal, ...
+│   │   ├── stores/        Zustand stores, one per domain
+│   │   ├── components/ui  shadcn/ui components (managed by the shadcn CLI)
+│   │   ├── lib/           Helpers (cn, format, host requests)
+│   │   ├── web/           The web client: the same UI over the encrypted channel
+│   │   └── styles/        globals.css: Tailwind entry and theme tokens
+│   └── preload/           Sandboxed bridges exposed as window.kettu: the window's and the menu bar panel's
+├── backend/               The app's processes on this computer
+│   ├── main/              Main process: lifecycle, windows, menus, IPC, settings, updates
+│   ├── agent-host/        Utility process: agents, sessions, projects, git
+│   ├── terminal-host/     Utility process: the terminal's shells through node-pty
+│   ├── plugin-host/       Utility process: plugins' scripts, each in a QuickJS engine of its own
+│   ├── remote-host/       Utility process: paired devices' encrypted connections to the agent host
+│   └── device-host/       Utility process: Android and iOS devices an agent uses
+├── common/                Code more than one process runs
+│   ├── shared/            Every process and client: the IPC and host contracts, the thread model,
+│   │                      the encrypted channel and the host link
+│   └── node/              The processes that run Node.js: files, logs, SSH, commands, proxies
+└── server/                What runs without the app
+    ├── daemon/            The `kettu` CLI: runs the hosts under Node.js on a computer without the app
+    └── account-server/    The self-hosted account service: password sign-in, in front of a relay
 tools/
 ├── fake-agent/        Scripted ACP agent for development and tests
 └── workflow/          The release run's signing steps: macOS and the update files
 ```
+
+The agent host's root keeps only its entries, the large classes and the contracts every part of it uses (the connection, drivers, storage, errors). The rest sits in a folder per topic: `install/` (installing and updating harnesses), `antigravity/`, `system/` (processes, shells, toolchain paths), `projects/`, `files/`, `browser/`, `turns/` (what happens inside a turn), `lifecycle/` (sessions starting, resuming and being dispatched), `small-model/` (the requests Kettu makes of an agent's small model), `agent-config/`, and one folder per harness, such as `claude/`, `codex/` and `acp/`.
 
 ### Adding an IPC call
 
