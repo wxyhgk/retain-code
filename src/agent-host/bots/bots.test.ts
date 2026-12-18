@@ -41,6 +41,7 @@ import {
   type BotTargetAccessAnswer,
   type BotTargetAccessAsk,
 } from './tools'
+import { botInternals } from '../testing/bot-internals'
 
 function makeHostSettings(overrides: Partial<HostSettings> = {}): HostSettings {
   return {
@@ -1218,12 +1219,12 @@ describe('BotManager & BotTools', () => {
       expect(selPreamble).not.toContain('Linux Build Box')
 
       // 8. resolveExternalTarget never scans unauthorized hosts or falls back outside authorized scope.
-      const resolveExternal = reloaded as unknown as {
+      const resolveExternal = botInternals<{
         resolveExternalTarget(
           bot: unknown,
           msg: { scope?: string | null },
         ): Promise<{ targetHostId: string | null; projectPath: string; projectName: string } | null>
-      }
+      }>(reloaded)
       // Local bot asked for scope 'org/api' (only on remote Linux host) must NOT resolve to Linux
       // host, nor to another project: unmatched work runs in the Bot's own folder.
       const localExt = await resolveExternal.resolveExternalTarget(
@@ -4993,7 +4994,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
       prompt: 'Lint',
     })
     // The report is pending in its debounce window when the host stops.
-    const firstAny = first as unknown as { deps: { reportDebounceMs: number } }
+    const firstAny = botInternals<{ deps: { reportDebounceMs: number } }>(first)
     firstAny.deps.reportDebounceMs = 60_000
     await first.onLocalSessionUpdate({
       sessionId: req.sessionId!,
@@ -10539,7 +10540,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
         enabled: true,
         maxLevel: 'commands',
       })
-      const rawBot = (manager as unknown as { bots: Map<string, Bot> }).bots.get(bot.id)!
+      const rawBot = botInternals<{ bots: Map<string, Bot> }>(manager).bots.get(bot.id)!
       const groupSessionId = 'group-chat-session-1'
       rawBot.chats = [
         ...(rawBot.chats ?? []),

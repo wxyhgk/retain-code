@@ -29,6 +29,7 @@ import {
   type BotTargetAccessAnswer,
   type BotTargetAccessAsk,
 } from './tools'
+import { botInternals } from '../testing/bot-internals'
 
 const ALLOW_AND_DENY: PermissionOption[] = [
   { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
@@ -1342,7 +1343,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       ],
     })
     // Give the Bot an open main chat session so markBotContextDirty can be observed.
-    const internalBot = (manager as unknown as { bots: Map<string, Bot> }).bots.get(botLocal.id)!
+    const internalBot = botInternals<{ bots: Map<string, Bot> }>(manager).bots.get(botLocal.id)!
     internalBot.mainSessionId = 'main-sess-local'
 
     const makeRoutine = (projectPath: string): Routine => ({

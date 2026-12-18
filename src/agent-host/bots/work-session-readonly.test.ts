@@ -54,6 +54,7 @@ import {
   type BotToolsDeps,
 } from './tools'
 import { sessionInternals } from '../testing/session-internals'
+import { botInternals } from '../testing/bot-internals'
 
 const ALLOW_AND_DENY: PermissionOption[] = [
   { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
@@ -1693,7 +1694,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       archivedAt: 1_765_000_000_750,
     }
 
-    const reqMap = (h.manager as unknown as { requests: Map<string, BotRequest> }).requests
+    const reqMap = botInternals<{ requests: Map<string, BotRequest> }>(h.manager).requests
     for (const r of [
       runningReq,
       attempt1,
@@ -1833,7 +1834,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       error: null,
       supersededBy: undefined,
     }
-    const reqMap = (h.manager as unknown as { requests: Map<string, BotRequest> }).requests
+    const reqMap = botInternals<{ requests: Map<string, BotRequest> }>(h.manager).requests
     reqMap.set(base.id, base)
     reqMap.set(latest.id, latest)
 

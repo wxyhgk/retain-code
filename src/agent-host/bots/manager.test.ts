@@ -15,6 +15,7 @@ import type { FromChannel, FromSession, UserContent } from '@shared/thread'
 import type { InstalledBotChannel } from '../plugins/service'
 import { BotSessions } from '../sessions/bot-sessions'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { botInternals } from '../testing/bot-internals'
 
 const TG_PLUGIN = 'p111111111111'
 const TG_KEY = botChannelKey(TG_PLUGIN, 'telegram')
@@ -1082,7 +1083,7 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
     type InternalStorage = {
       storage: { ensureWorkspace: (botId: string) => Promise<string> }
     }
-    const storage = (manager as unknown as InternalStorage).storage
+    const storage = botInternals<InternalStorage>(manager).storage
     const origEnsureWorkspace = storage.ensureWorkspace.bind(storage)
     let releaseFirst!: () => void
     const firstGate = new Promise<void>((resolve) => {
@@ -1215,7 +1216,7 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
       >
       drainQueue: (botId: string) => Promise<void>
     }
-    const internal = manager as unknown as InternalManager
+    const internal = botInternals<InternalManager>(manager)
 
     const writerA = await manager.dispatch({
       botId: bot.id,
