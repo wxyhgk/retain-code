@@ -78,6 +78,7 @@ import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
 import { useFileReviews } from '@renderer/stores/file-reviews'
 import {
+  autoSaveFile,
   openDiff,
   openFile,
   setHideIgnored,
@@ -108,6 +109,7 @@ import { FileTabBar } from './file-tabbar'
 import { FileTree, type TreeEdit } from './file-tree'
 import { FileIconProjectContext } from './file-refs'
 import { FileTypeIcon } from './file-type-icon'
+import { keptDocs, liveKey, nextKeptDocs, useLiveDocs } from './kept-docs'
 import { mentionPaths } from './mention-lines'
 import {
   mergeFileSearchResults,
@@ -217,6 +219,16 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const fileTabs = useViewStore(useShallow((s) => fileDocsOf(s, panel)))
   const activeTab = useViewStore((s) => shownFileTab(s, panel))
   const openPath = activeTab?.id
+  // A file in a page editor stays mounted, hidden, for a while after the pane shows another one.
+  const liveDocs = useLiveDocs()
+  const [kept, setKept] = useState(() => keptDocs(openPath ?? null))
+  const nextKept = nextKeptDocs(
+    kept,
+    openPath ?? null,
+    new Set(fileTabs.map((tab) => tab.id)),
+    (id) => liveDocs.has(liveKey(projectPath, id)),
+  )
+  if (nextKept !== kept) setKept(nextKept)
   const reviews = useFileReviews(panel)
   const changes = useFileChanges(projectPath)
   const rawAgentTurnPaths = useAgentTurnPaths(sessionId, projectPath)
@@ -436,14 +448,19 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const stage = (
     <div className="kp-files-ws__stage" onPointerDown={() => dismissNarrowDrawer()}>
       <div className="kp-files-ws__doc">
-        {activeTab ? (
-          <ActiveFileDoc
-            key={activeTab.id}
-            projectPath={projectPath}
-            panel={panel}
-            tab={activeTab}
-          />
-        ) : (
+        {nextKept.mounted.map((id) => {
+          const tab = id === activeTab?.id ? activeTab : fileTabs.find((other) => other.id === id)
+          return tab ? (
+            <ActiveFileDoc
+              key={id}
+              projectPath={projectPath}
+              panel={panel}
+              tab={tab}
+              shown={id === activeTab?.id}
+            />
+          ) : null
+        })}
+        {!activeTab && (
           <PaneEmpty
             icon={<PaneIcon icon={Folder01Icon} size={20} />}
             title={t('workspace.emptyTitle')}
@@ -511,47 +528,43 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
           onSelectTab={dismissNarrowDrawer}
         />
         <div className="kp-files-ws__body">
-          {wide ? (
-            <ResizablePanelGroup
-              orientation="horizontal"
-              defaultLayout={railLayout.defaultLayout}
-              onLayoutChanged={railLayout.onLayoutChanged}
-              className="h-full min-h-0 min-w-0 flex-1"
-            >
-              <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
-                {stage}
-              </ResizablePanel>
-              {railOpen && (
-                <>
-                  <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
-                  <ResizablePanel
-                    id="files-rail"
-                    defaultSize="236px"
-                    minSize={180}
-                    maxSize={380}
-                    groupResizeBehavior="preserve-pixel-size"
-                    className="min-w-0"
-                  >
-                    <aside className="kp-rail" aria-label={t('panel.title')}>
-                      {rail}
-                    </aside>
-                  </ResizablePanel>
-                </>
-              )}
-            </ResizablePanelGroup>
-          ) : (
-            <>
+          {/* The stage keeps its place in the tree at every width: crossing the wide breakpoint
+              must not remount the open file, which would reload a plugin editor's page. */}
+          <ResizablePanelGroup
+            orientation="horizontal"
+            defaultLayout={railLayout.defaultLayout}
+            onLayoutChanged={railLayout.onLayoutChanged}
+            className="h-full min-h-0 min-w-0 flex-1"
+          >
+            <ResizablePanel id="files-stage" minSize={wide ? 240 : undefined} className="min-w-0">
               {stage}
-              {drawerOpen && (
-                <aside
-                  className="kp-rail kp-rail--drawer"
-                  aria-label={t('panel.title')}
-                  onPointerDown={(event) => event.stopPropagation()}
+            </ResizablePanel>
+            {wide && railOpen && (
+              <>
+                <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
+                <ResizablePanel
+                  id="files-rail"
+                  defaultSize="236px"
+                  minSize={180}
+                  maxSize={380}
+                  groupResizeBehavior="preserve-pixel-size"
+                  className="min-w-0"
                 >
-                  {rail}
-                </aside>
-              )}
-            </>
+                  <aside className="kp-rail" aria-label={t('panel.title')}>
+                    {rail}
+                  </aside>
+                </ResizablePanel>
+              </>
+            )}
+          </ResizablePanelGroup>
+          {!wide && drawerOpen && (
+            <aside
+              className="kp-rail kp-rail--drawer"
+              aria-label={t('panel.title')}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              {rail}
+            </aside>
           )}
         </div>
       </div>
@@ -564,10 +577,13 @@ function ActiveFileDoc({
   projectPath,
   panel,
   tab,
+  shown,
 }: {
   projectPath: string
   panel: string
   tab: FileDocTab
+  /** False while the file stays mounted behind the one the pane shows. */
+  shown: boolean
 }) {
   const file = useFilesStore((s) => s.open[projectPath]?.find((other) => other.path === tab.id))
   const changeRoot = tab.root ?? projectPath
@@ -577,10 +593,16 @@ function ActiveFileDoc({
     showOpenFile(projectPath, tab)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectPath, tab.id])
+  // Leaving a file saves it as unmounting it would, when it stays mounted behind another.
+  const shownBefore = useRef(shown)
+  useEffect(() => {
+    if (shownBefore.current && !shown) void autoSaveFile(projectPath, tab.id)
+    shownBefore.current = shown
+  }, [shown, projectPath, tab.id])
   const change = tab.agent ? undefined : changes.list?.find((other) => other.path === relPath)
 
   return (
-    <div className="kp-doc">
+    <div className="kp-doc" hidden={!shown} inert={!shown}>
       {file ? (
         <FilePreview
           projectPath={projectPath}

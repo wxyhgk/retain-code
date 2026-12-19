@@ -5225,6 +5225,9 @@ li[data-row-exit='dust'] > * {
 .kp-tabpane > .kp-doc {
   flex: 1;
 }
+.kp-doc[hidden] {
+  display: none;
+}
 .kp-doc__path {
   display: flex;
   align-items: center;

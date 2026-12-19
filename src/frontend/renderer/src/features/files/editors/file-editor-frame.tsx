@@ -17,6 +17,7 @@ import { onHostThemeChange, readHostTheme } from '@renderer/lib/frame-theme'
 import { errorMessage } from '@renderer/lib/host'
 import type { FileEditor } from '@renderer/stores/file-editors'
 import { autoSaveFile, getBuffer, saveFile, type OpenFile } from '@renderer/stores/files'
+import { holdLiveDoc, liveKey } from '../kept-docs'
 import { nameOf } from '../paths'
 
 /** How long a page may take to start before the pane says it did not. */
@@ -64,6 +65,8 @@ export default function FileEditorFrame({
   /** The text the page has, its own edits included; null until it got the file. */
   const pageText = useRef<string | null>(null)
   const leftAt = useRef(0)
+
+  useEffect(() => holdLiveDoc(liveKey(projectPath, file.path)), [projectPath, file.path])
 
   // The page starts once, in a document of its own: main's isolated one, or on the web the empty
   // sandboxed page its server has, which is given the HTML to become.
