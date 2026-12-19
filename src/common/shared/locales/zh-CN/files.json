@@ -534,6 +534,13 @@
     },
     "failed": "{{editor}} 打不开这个文件",
     "noStart": "编辑器没有启动。",
-    "openDefault": "用 Kettu 打开"
+    "openDefault": "用 Kettu 打开",
+    "float": "在悬浮窗中打开",
+    "floating": "{{editor}} 正在悬浮窗中打开",
+    "floatingText": "切换文件或会话时，它会一直开着。",
+    "showFloating": "显示悬浮窗",
+    "minimize": "收起",
+    "dock": "放回面板",
+    "restore": "展开 {{name}}"
   }
 }

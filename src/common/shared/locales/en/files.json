@@ -582,6 +582,13 @@
     },
     "failed": "{{editor}} couldn’t open this file",
     "noStart": "The editor didn’t start.",
-    "openDefault": "Open in Kettu"
+    "openDefault": "Open in Kettu",
+    "float": "Open in a floating window",
+    "floating": "{{editor}} is open in a floating window",
+    "floatingText": "It stays open while you switch files or sessions.",
+    "showFloating": "Show the window",
+    "minimize": "Minimize",
+    "dock": "Back to the pane",
+    "restore": "Show {{name}}"
   }
 }

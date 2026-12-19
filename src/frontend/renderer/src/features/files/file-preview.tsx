@@ -28,11 +28,11 @@ import {
   MessageAdd01Icon,
   MoreHorizontalIcon,
   RotateClockwiseIcon,
+  SquareArrowUpRightIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { officeFormatOf } from '@shared/artifact-office-file'
-import { FILE_EDITOR_LIMITS } from '@shared/file-editors'
 import {
   filePreviewHeaderNoteState,
   isLargeHtmlPreview,
@@ -77,8 +77,11 @@ import {
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import {
   chooseFileEditor,
+  floatEditor,
+  floatingOfFile,
   NO_EDITOR,
-  useFileEditors,
+  raiseFloating,
+  useFloatingEditorsStore,
   type FileEditor,
 } from '@renderer/stores/file-editors'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -139,6 +142,7 @@ import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/
 import { ChangeBadge } from './change-badge'
 import { useEditorTitle } from './editors/editor-title'
 import { OpenWith } from './editors/open-with'
+import { useEditorOf } from './editors/use-editor-of'
 import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
@@ -548,6 +552,14 @@ export function FilePreview({
               </span>
             )}
             {picture && <ZoomControls zoom={picture.zoom} controls={picture.controls} size="xs" />}
+            {editor && (
+              <PanelButton
+                label={t('editors.float')}
+                onClick={() => floatEditor(projectPath, file.path, editor.key)}
+              >
+                <PaneIcon icon={SquareArrowUpRightIcon} />
+              </PanelButton>
+            )}
             {editors.length > 0 && (
               <OpenWith path={relPath} editors={editors} active={editor} onPick={pickEditor} />
             )}
@@ -767,32 +779,6 @@ export function FilePreview({
  * open in: none while a reference asks for a line, which the text shows. `pending` while the start
  * of a file Kettu shows no text of is read to tell.
  */
-function useEditorOf(
-  projectPath: string,
-  file: OpenFile,
-): { editors: FileEditor[]; editor: FileEditor | null; pending: boolean } {
-  const { content } = file
-  const {
-    editors: all,
-    chosen,
-    pending,
-  } = useFileEditors(
-    file.root ?? projectPath,
-    file.relativePath ?? file.path,
-    content,
-    !!file.agent,
-  )
-  const opens = (editor: FileEditor) =>
-    editor.content === 'text'
-      ? content?.kind === 'text'
-      : !!content &&
-        !file.agent &&
-        (content.kind !== 'too-large' || content.size <= FILE_EDITOR_LIMITS.bytes)
-  const editors = all.filter(opens)
-  const shown = chosen && opens(chosen) && file.line === null ? chosen : null
-  return { editors, editor: shown, pending }
-}
-
 /** The file as the bar and a quote name it: under its folder's name when outside the project. */
 function displayPathOf(file: OpenFile): string {
   const relPath = file.relativePath ?? file.path
@@ -1123,6 +1109,9 @@ function Body({
   const { t } = useTranslation('files')
   const source = useFilesStore((s) => s.markdownSource)
   const titleOf = useEditorTitle()
+  const floating = useFloatingEditorsStore((s) =>
+    floatingOfFile(s.floating, projectPath, file.path),
+  )
   const { content, error } = file
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
@@ -1144,6 +1133,18 @@ function Body({
     )
   }
   if (!content || pending) return <Lines />
+  if (editor && floating) {
+    return (
+      <PaneEmpty
+        title={t('editors.floating', { editor: titleOf(editor) })}
+        text={t('editors.floatingText')}
+      >
+        <button type="button" className="kp-btn mt-2" onClick={() => raiseFloating(floating.id)}>
+          {t('editors.showFloating')}
+        </button>
+      </PaneEmpty>
+    )
+  }
   if (editor) {
     return (
       <Suspense fallback={<Lines />}>

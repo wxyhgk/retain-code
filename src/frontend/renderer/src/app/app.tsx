@@ -10,6 +10,7 @@ import { AppConsentDialog } from '@renderer/features/apps/consent-dialog'
 import { useAppDialog } from '@renderer/features/apps/dialogs-store'
 import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { useBoardStore } from '@renderer/stores/board'
+import { useFloatingEditorsStore } from '@renderer/stores/file-editors'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
@@ -175,6 +176,7 @@ const FileDragOverlay = lazy(() =>
     default: m.FileDragOverlay,
   })),
 )
+const FloatingEditors = lazy(() => import('@renderer/features/files/floating-editors'))
 const ThemeFailureNotice = lazy(() =>
   import('@renderer/features/marketplace/theme-failure-notice').then((m) => ({
     default: m.ThemeFailureNotice,
@@ -231,6 +233,7 @@ export function App() {
   const fileDragMounted = useMountedOnce(
     useFileDragStore((s) => s.dragging !== null || s.settling !== null),
   )
+  const floatingEditors = useMountedOnce(useFloatingEditorsStore((s) => s.floating.length > 0))
   const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
   useEffect(loadSiteIcons, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
@@ -417,6 +420,11 @@ export function App() {
           </Suspense>
         )}
         <TransferTray />
+        {floatingEditors && (
+          <Suspense fallback={null}>
+            <FloatingEditors />
+          </Suspense>
+        )}
         {themeFailureMounted && (
           <Suspense fallback={null}>
             <ThemeFailureNotice />

@@ -178,3 +178,73 @@ export function useFileEditors(
     }
   }, [all, path, choice, head, asked, content])
 }
+
+/** A file's page editor in a window of its own over the app, which stays as the user moves on. */
+export interface FloatingEditor {
+  id: string
+  projectPath: string
+  /** The file as the files store names it. */
+  path: string
+  editorKey: string
+  minimized: boolean
+  /** Higher is in front. */
+  raised: number
+}
+
+/** How many files may float at once; floating one more closes the oldest. */
+export const FLOATING_EDITORS = 4
+
+interface FloatingEditorsStore {
+  /** In the order they first floated, which never changes: moving a window's page in the
+   * document would start it again. */
+  floating: FloatingEditor[]
+}
+
+export const useFloatingEditorsStore = create<FloatingEditorsStore>()(() => ({ floating: [] }))
+
+let raised = 0
+const floatingOf = () => useFloatingEditorsStore.getState().floating
+const setFloating = (floating: FloatingEditor[]) => useFloatingEditorsStore.setState({ floating })
+const changeFloating = (id: string, change: Partial<FloatingEditor>) =>
+  setFloating(floatingOf().map((item) => (item.id === id ? { ...item, ...change } : item)))
+
+export const floatingOfFile = (
+  floating: readonly FloatingEditor[],
+  projectPath: string,
+  path: string,
+): FloatingEditor | undefined =>
+  floating.find((item) => item.projectPath === projectPath && item.path === path)
+
+/** Opens the file in a floating window of `editorKey`, or brings its window to the front. */
+export function floatEditor(projectPath: string, path: string, editorKey: string): void {
+  const current = floatingOfFile(floatingOf(), projectPath, path)
+  if (current) {
+    changeFloating(current.id, { editorKey, minimized: false, raised: ++raised })
+    return
+  }
+  const kept = floatingOf()
+  const oldest = kept.length >= FLOATING_EDITORS ? kept[0] : undefined
+  setFloating([
+    ...kept.filter((item) => item !== oldest),
+    {
+      id: crypto.randomUUID(),
+      projectPath,
+      path,
+      editorKey,
+      minimized: false,
+      raised: ++raised,
+    },
+  ])
+}
+
+export const raiseFloating = (id: string): void => {
+  const item = floatingOf().find((other) => other.id === id)
+  if (item && (item.minimized || item.raised !== raised)) {
+    changeFloating(id, { minimized: false, raised: ++raised })
+  }
+}
+
+export const minimizeFloating = (id: string): void => changeFloating(id, { minimized: true })
+
+export const closeFloating = (id: string): void =>
+  setFloating(floatingOf().filter((item) => item.id !== id))

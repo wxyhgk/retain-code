@@ -775,17 +775,45 @@ export const diffId = (target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath'>): s
     ? `${target.repoPath}\0${target.ref ?? ''}:${target.path}`
     : `${target.ref ?? ''}:${target.path}`
 
+/** Open files something besides a tab shows, such as a floating editor, with how many hold each. */
+const fileHolds = new Map<string, number>()
+
+function forgetFile(projectPath: string, path: string): void {
+  clearFileReadGen(projectPath, path)
+  dropBuffer(projectPath, path)
+  setFiles(
+    projectPath,
+    filesOf(projectPath).filter((file) => file.path !== path),
+  )
+}
+
+/**
+ * Keeps an open file, its read and its unsaved edits, while something besides a tab shows it,
+ * such as a floating editor. Returns the function that lets it go; the file is forgotten then
+ * when no tab has it either.
+ */
+export function holdOpenFile(projectPath: string, path: string): () => void {
+  const key = diffKey(projectPath, path)
+  fileHolds.set(key, (fileHolds.get(key) ?? 0) + 1)
+  let held = true
+  return () => {
+    if (!held) return
+    held = false
+    const left = (fileHolds.get(key) ?? 1) - 1
+    if (left > 0) return void fileHolds.set(key, left)
+    fileHolds.delete(key)
+    if (!heldElsewhere(projectPath, docKey({ kind: 'file', id: path }), '')) {
+      forgetFile(projectPath, path)
+    }
+  }
+}
+
 /** Forgets what a closed tab read, unless another panel of the project still has the tab. */
 function release(panel: string, projectPath: string, tab: DocTab): void {
   if (tab.kind === 'artifact' || tab.kind === 'plugin' || tab.kind === 'app') return
   if (heldElsewhere(projectPath, docKey(tab), panel)) return
   if (tab.kind === 'file') {
-    clearFileReadGen(projectPath, tab.id)
-    dropBuffer(projectPath, tab.id)
-    setFiles(
-      projectPath,
-      filesOf(projectPath).filter((file) => file.path !== tab.id),
-    )
+    if (!fileHolds.has(diffKey(projectPath, tab.id))) forgetFile(projectPath, tab.id)
   } else {
     const key = diffKey(projectPath, tab.id)
     diffReadGens.delete(key)
