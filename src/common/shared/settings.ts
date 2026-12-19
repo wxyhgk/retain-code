@@ -1217,7 +1217,9 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     webRemoteAdmin: false,
     preventSleep: 'off',
     allowUserForwards: true,
-    allowLanForwards: false,
+    // A paired device can already run any command on the host through its agents, which reach the
+    // host's network anyway; the browser pane of the host's sessions needs it.
+    allowLanForwards: true,
     inbox: { ...DEFAULT_REMOTE_INBOX_SETTINGS },
   },
   computerUse: {

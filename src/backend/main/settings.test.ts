@@ -4358,9 +4358,9 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
 })
 
 describe('受控端口转发与主机文件收件箱设置 (remote.allowUserForwards / allowLanForwards / remote.inbox)', () => {
-  it('默认开启 allowUserForwards、关闭 allowLanForwards 并提供安全的收件箱默认值，向下兼容缺失字段的旧配置文件', async () => {
+  it('默认开启 allowUserForwards、开启 allowLanForwards 并提供安全的收件箱默认值，向下兼容缺失字段的旧配置文件', async () => {
     expect(DEFAULT_SETTINGS.remote.allowUserForwards).toBe(true)
-    expect(DEFAULT_SETTINGS.remote.allowLanForwards).toBe(false)
+    expect(DEFAULT_SETTINGS.remote.allowLanForwards).toBe(true)
     expect(DEFAULT_SETTINGS.remote.inbox).toEqual({
       dir: null,
       requireConfirm: false,
@@ -4370,7 +4370,7 @@ describe('受控端口转发与主机文件收件箱设置 (remote.allowUserForw
 
     const fresh = (await SettingsStore.load(dir)).get().remote
     expect(fresh.allowUserForwards).toBe(true)
-    expect(fresh.allowLanForwards).toBe(false)
+    expect(fresh.allowLanForwards).toBe(true)
     expect(fresh.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
 
     // 模拟缺少新字段的旧版 settings.json，应无报错兼容加载并补齐默认值
@@ -4381,7 +4381,7 @@ describe('受控端口转发与主机文件收件箱设置 (remote.allowUserForw
     const legacy = (await SettingsStore.load(dir)).get().remote
     expect(legacy.name).toBe('Legacy Host')
     expect(legacy.allowUserForwards).toBe(true)
-    expect(legacy.allowLanForwards).toBe(false)
+    expect(legacy.allowLanForwards).toBe(true)
     expect(legacy.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
   })
 
@@ -4494,7 +4494,7 @@ describe('受控端口转发与主机文件收件箱设置 (remote.allowUserForw
     await save({ version: 1, remote: { allowUserForwards: 'yes', allowLanForwards: 'yes' } })
     const loaded = (await SettingsStore.load(dir)).get().remote
     expect(loaded.allowUserForwards).toBe(true)
-    expect(loaded.allowLanForwards).toBe(false)
+    expect(loaded.allowLanForwards).toBe(true)
   })
 
   it('放开已配对设备对 allowUserForwards、allowLanForwards 与 inbox 的远程管理并兼容旧主机', () => {

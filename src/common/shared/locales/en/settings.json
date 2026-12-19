@@ -1276,7 +1276,7 @@
       },
       "lan": {
         "name": "Allow forwarding LAN addresses",
-        "description": "Off by default. When enabled, paired devices can also forward non-loopback LAN hosts reachable by this computer."
+        "description": "On by default. Paired devices can also reach LAN hosts this computer reaches, which the browser pane needs to open intranet addresses."
       },
       "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
       "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
@@ -3520,7 +3520,7 @@
       },
       "lan": {
         "name": "Allow forwarding LAN addresses",
-        "description": "Off by default. When enabled, paired devices can also forward non-loopback LAN hosts reachable by this computer."
+        "description": "On by default. Paired devices can also reach LAN hosts this computer reaches, which the browser pane needs to open intranet addresses."
       },
       "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
       "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
