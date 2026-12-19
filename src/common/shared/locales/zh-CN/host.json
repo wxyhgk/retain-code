@@ -2034,7 +2034,21 @@
     },
     "noEditorPage": "编辑器 {{editor}} 的页面 {{path}} 不在包里。",
     "editorTooLarge": "编辑器 {{editor}} 的页面超过 {{mb}} MB。",
-    "editorGone": "这个插件已经没有这个编辑器了。"
+    "editorGone": "这个插件已经没有这个编辑器了。",
+    "orca": {
+      "notJson": "它的 orca-plugin.json 不是合法的 JSON。",
+      "field": "它的 orca-plugin.json 里 {{field}} 不合规。",
+      "execution": "它是以“{{execution}}”方式运行的 Orca 插件；Kettu 只运行 Orca 的 sandboxed-ui 插件。",
+      "noEditors": "它是 Orca 插件，但没有自定义编辑器，而 Kettu 只运行 Orca 插件的这一部分。",
+      "leftOut": "Kettu 不加载它的 Orca 扩展点“{{what}}”，只运行自定义编辑器。",
+      "capabilities": "Kettu 不给它的 Orca 编辑器任何它申请的权限。",
+      "outside": "它导入了“{{specifier}}”，这不是插件包里的文件。",
+      "missing": "它导入了“{{specifier}}”，插件包里没有这个文件。",
+      "notModule": "它导入了“{{specifier}}”，这不是 JavaScript 或 TypeScript 模块。",
+      "attributes": "它用导入属性导入了“{{specifier}}”，Kettu 不支持加载这种导入。",
+      "module": "它的模块 {{path}} 加载不了：{{reason}}",
+      "tooLarge": "它的 Orca 编辑器页面超过 {{mb}} MB。"
+    }
   },
   "commands": {
     "missingArguments": "/{{command}} 没有发出：命令后面还要写 {{names}} 的值。",

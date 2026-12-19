@@ -2050,7 +2050,21 @@
     },
     "noEditorPage": "the page of its editor {{editor}}, {{path}}, isn’t in the package.",
     "editorTooLarge": "the page of its editor {{editor}} is larger than {{mb}} MB.",
-    "editorGone": "This plugin doesn’t have that editor any more."
+    "editorGone": "This plugin doesn’t have that editor any more.",
+    "orca": {
+      "notJson": "its orca-plugin.json isn’t valid JSON.",
+      "field": "its orca-plugin.json has an invalid {{field}}.",
+      "execution": "it is an Orca plugin that runs as “{{execution}}”; Kettu runs only Orca’s sandboxed-ui plugins.",
+      "noEditors": "it is an Orca plugin with no custom editor, the only part of Orca plugins Kettu runs.",
+      "leftOut": "Kettu leaves out its Orca contribution “{{what}}”; it runs only custom editors.",
+      "capabilities": "Kettu gives its Orca editors none of the capabilities the plugin asks for.",
+      "outside": "it imports “{{specifier}}”, which is no file in the package.",
+      "missing": "it imports “{{specifier}}”, which isn’t in the package.",
+      "notModule": "it imports “{{specifier}}”, which isn’t a JavaScript or TypeScript module.",
+      "attributes": "it imports “{{specifier}}” with import attributes, which Kettu doesn’t load.",
+      "module": "its module {{path}} doesn’t load: {{reason}}",
+      "tooLarge": "the page of its Orca editor is larger than {{mb}} MB."
+    }
   },
   "commands": {
     "missingArguments": "/{{command}} wasn’t sent. It needs a value for {{names}}, typed after it.",

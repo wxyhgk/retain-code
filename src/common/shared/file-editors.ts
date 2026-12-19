@@ -4,7 +4,6 @@
 // The contribution follows Orca's `customEditors` (https://github.com/stablyai/orca, MIT).
 
 import type { GenUiHostTheme } from './genui'
-import { GENUI_SANDBOX_CSP } from './genui'
 import type { PluginTexts } from './plugins'
 import { injectSandboxedHtmlHead, safeInlineJson } from './sandbox-html-inject'
 
@@ -38,6 +37,16 @@ export const FILE_EDITOR_LIMITS = {
 /** The page and the bridge put into it, as main serves it. */
 export const FILE_EDITOR_FRAME_BYTES = FILE_EDITOR_LIMITS.html + 64 * 1024
 
+/**
+ * An editor page's policy: GenUI's offline one, with scripts at `blob:` URLs as well. An Orca
+ * editor is a graph of ES modules, which load from URLs; its page makes them from its own inline
+ * text, so this reaches nothing the inline scripts could not, and the page stays offline.
+ */
+export const FILE_EDITOR_CSP =
+  "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; " +
+  "img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; " +
+  "base-uri 'none'; frame-src 'none'; object-src 'none'"
+
 export interface FileEditorDecl {
   id: string
   title: PluginTexts
@@ -53,6 +62,12 @@ export interface FileEditorDecl {
   content: 'text' | 'bytes'
   /** Takes only files with one of these texts near their start, as a program's banner in a log. */
   contains?: string[]
+  /**
+   * `orca`: the entry is an ES module of an Orca custom editor, TypeScript or JavaScript, which
+   * the host loads with its imports into a page that gives it Orca's `window.orca`. Left out for
+   * an entry that is the page itself.
+   */
+  runtime?: 'orca'
 }
 
 const nameOf = (path: string): string =>
@@ -199,7 +214,7 @@ export function buildFileEditorDoc(html: string, token: string, theme: GenUiHost
   )
   return injectSandboxedHtmlHead(
     html,
-    `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}">${BASE_STYLE}` +
+    `<meta http-equiv="Content-Security-Policy" content="${FILE_EDITOR_CSP}">${BASE_STYLE}` +
       `<script>${bridge}</script>`,
     { fragmentHeadPrefix: '<meta charset="utf-8">' },
   )

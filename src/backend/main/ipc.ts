@@ -107,7 +107,7 @@ import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
-import type { GenUiFrames } from './genui/frames'
+import { FILE_EDITOR_FRAME_CSP, type GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
 import type { BrowserViews } from './browser/views'
@@ -1344,7 +1344,7 @@ export function registerIpcHandlers({
   handle('genui:open-frame', 1, ({ event }, html) => genUiFrames.open(event.sender, html))
   // A plugin's file editor runs in the same isolated frame; its page may hold a library or two.
   handle('genui:open-editor-frame', 1, ({ event }, html) =>
-    genUiFrames.open(event.sender, html, FILE_EDITOR_FRAME_BYTES),
+    genUiFrames.open(event.sender, html, FILE_EDITOR_FRAME_BYTES, FILE_EDITOR_FRAME_CSP),
   )
   handle('genui:close-frame', 1, ({ event }, url) => genUiFrames.close(event.sender, url))
   handle('artifact:thumbnail', 3, (_, id, version, layout) =>

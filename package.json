@@ -138,6 +138,7 @@
     "electron": "^44.9.2",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "es-module-lexer": "2.3.2",
     "eslint": "^10.13.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-react-hooks": "^7.1.1",

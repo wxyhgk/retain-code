@@ -25,6 +25,7 @@ import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from '../marketplace/skill-ca
 import { parseWorkflow, problemText } from '../workflow/format'
 import { ICON_FILES, iconDataUrl, iconType } from './icon'
 import { mergePluginLocales, parseManifest, refusal, type PluginManifest } from './manifest'
+import { ORCA_MANIFEST_FILE, orcaManifest, orcaPage } from './orca'
 import { parseServers, type PortableServer } from './mcp'
 
 /** A file of a package, by its path inside it with `/` between its parts. */
@@ -266,15 +267,26 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     seen.add(key)
   }
   const manifestFile = files.find((file) => file.path === MANIFEST_FILE)
-  if (!manifestFile) throw refusal(t('plugins.noManifest'))
-  if (manifestFile.data.length > MANIFEST_BYTES) throw refusal(t('plugins.notJson'))
-  const manifest = parseManifest(manifestFile.data.toString('utf8'), appVersion)
-  const warnings = [...manifest.warnings]
+  // A package of Orca's, with no manifest of Kettu's, installs as the one its manifest makes.
+  const orcaFile = manifestFile ? undefined : files.find((file) => file.path === ORCA_MANIFEST_FILE)
+  if (!manifestFile && !orcaFile) throw refusal(t('plugins.noManifest'))
+  if (manifestFile && manifestFile.data.length > MANIFEST_BYTES) {
+    throw refusal(t('plugins.notJson'))
+  }
+  const orca = orcaFile ? orcaManifest(orcaFile.data.toString('utf8')) : null
+  const manifest = parseManifest(orca?.manifest ?? manifestFile!.data.toString('utf8'), appVersion)
+  const warnings = [...(orca?.warnings ?? []), ...manifest.warnings]
   const kettu = manifest.kettu
   if (kettu?.script && !files.some((file) => file.path === kettu.script)) {
     throw refusal(t('plugins.noScript', { path: kettu.script }))
   }
+  const byPath = new Map(files.map((file) => [file.path, file.data]))
   for (const editor of kettu?.editors ?? []) {
+    if (editor.runtime === 'orca') {
+      // Builds its page once now, so a package whose modules do not load is refused here.
+      orcaPage(editor, (file) => byPath.get(file))
+      continue
+    }
     const page = files.find((file) => file.path === editor.entry)
     if (!page) throw refusal(t('plugins.noEditorPage', { editor: editor.id, path: editor.entry }))
     if (page.data.length > FILE_EDITOR_LIMITS.html) {

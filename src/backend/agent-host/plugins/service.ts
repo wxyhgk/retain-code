@@ -89,6 +89,7 @@ import {
   type PackageFile,
   type PluginPackage,
 } from './package'
+import { ORCA_MANIFEST_FILE, orcaPage } from './orca'
 import { emptyPluginsFile, type PluginRecord, type PluginsFile } from './store'
 
 const TAR_LIMITS: TarLimits = {
@@ -413,6 +414,10 @@ export class PluginsService {
       : undefined
     if (!editor) throw new HostError('not_found', t('plugins.editorGone'))
     const root = await realpath(this.packageDir(record))
+    if (editor.runtime === 'orca') {
+      const files = new Map((await readPackageFolder(root)).map((item) => [item.path, item.data]))
+      return { html: orcaPage(editor, (item) => files.get(item)) }
+    }
     const file = await realpath(path.join(root, ...editor.entry.split('/')))
     if (!file.startsWith(root + path.sep)) {
       throw new HostError('not_found', t('plugins.editorGone'))
@@ -1578,7 +1583,8 @@ export class PluginsService {
       const gz = await downloadTarball(tarballUrl(github), TAR_LIMITS, this.deps.fetch)
       const tarball = await readTarball(gz, TAR_LIMITS)
       const prefix = github.path === '' ? '' : `${github.path}/`
-      if (!tarball.files.some((file) => file.path === `${prefix}${MANIFEST_FILE}`)) {
+      const manifests = [`${prefix}${MANIFEST_FILE}`, `${prefix}${ORCA_MANIFEST_FILE}`]
+      if (!tarball.files.some((file) => manifests.includes(file.path))) {
         throw notFound(t('plugins.noPlugin', { url: source.url }))
       }
       // A link in the package's folder refuses it, so nothing is followed out of it.

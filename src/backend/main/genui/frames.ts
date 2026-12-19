@@ -13,6 +13,7 @@ import type {
   WebFrameMain,
 } from 'electron'
 import { ARTIFACT_PERMISSIONS_POLICY } from '@shared/artifact-policy'
+import { FILE_EDITOR_CSP } from '@shared/file-editors'
 import { GENUI_FRAME_MAX_HTML_BYTES, GENUI_SANDBOX_CSP } from '@shared/genui'
 import { refuseRequests } from '../request-filter'
 
@@ -39,11 +40,17 @@ export const genUiScheme: CustomScheme = {
  */
 export const GENUI_FRAME_CSP = `sandbox allow-scripts; ${GENUI_SANDBOX_CSP}`
 
+/** The policy of a plugin's file editor: the same sandbox, with the editor page's own policy. */
+export const FILE_EDITOR_FRAME_CSP = `sandbox allow-scripts; ${FILE_EDITOR_CSP}`
+
 /** Security headers returned on every `kettu-genui://` response. */
-export function genUiHeaders(contentType = 'text/html; charset=utf-8'): Record<string, string> {
+export function genUiHeaders(
+  contentType = 'text/html; charset=utf-8',
+  csp = GENUI_FRAME_CSP,
+): Record<string, string> {
   return {
     'Content-Type': contentType,
-    'Content-Security-Policy': GENUI_FRAME_CSP,
+    'Content-Security-Policy': csp,
     'Permissions-Policy': ARTIFACT_PERMISSIONS_POLICY,
     'Cross-Origin-Resource-Policy': 'same-origin',
     'X-Content-Type-Options': 'nosniff',
@@ -74,6 +81,7 @@ export function genUiExactUrlHost(url: string | undefined | null): string | null
 interface GenUiFrameEntry {
   owner: WebContents
   html: string
+  csp: string
 }
 
 /**
@@ -91,8 +99,16 @@ export class GenUiFrames {
     return this.entries.size
   }
 
-  /** Registers an HTML document for `contents` and returns its unique `kettu-genui://<host>/` URL. */
-  open(contents: WebContents, html: unknown, maxBytes = GENUI_FRAME_MAX_HTML_BYTES): string {
+  /**
+   * Registers an HTML document for `contents` and returns its unique `kettu-genui://<host>/` URL.
+   * `csp` is the policy it is served with: GenUI's, or a file editor's.
+   */
+  open(
+    contents: WebContents,
+    html: unknown,
+    maxBytes = GENUI_FRAME_MAX_HTML_BYTES,
+    csp: typeof GENUI_FRAME_CSP | typeof FILE_EDITOR_FRAME_CSP = GENUI_FRAME_CSP,
+  ): string {
     if (contents.isDestroyed()) throw new Error('Window is no longer available')
     if (typeof html !== 'string' || html.length === 0) {
       throw new Error('GenUI frame HTML must be a non-empty string')
@@ -117,7 +133,7 @@ export class GenUiFrames {
       this.entries.delete(oldest)
     }
 
-    this.entries.set(host, { owner: contents, html })
+    this.entries.set(host, { owner: contents, html, csp })
     owned.add(host)
     return `${GENUI_SCHEME}://${host}/`
   }
@@ -161,9 +177,14 @@ export class GenUiFrames {
 
   /** Returns the stored HTML for `host` while its owning window is still alive. */
   htmlOf(host: string): string | undefined {
+    return this.pageOf(host)?.html
+  }
+
+  /** The stored HTML for `host` and the policy it is served with, while its window is alive. */
+  pageOf(host: string): { html: string; csp: string } | undefined {
     const entry = this.entries.get(host)
     if (!entry || entry.owner.isDestroyed()) return undefined
-    return entry.html
+    return { html: entry.html, csp: entry.csp }
   }
 }
 
@@ -175,13 +196,13 @@ function answerStatus(status: number): Response {
 }
 
 /** Answers one request on the `kettu-genui` protocol with strict method, path, and CSP checks. */
-export function respondGenUi(request: Request, frames: Pick<GenUiFrames, 'htmlOf'>): Response {
+export function respondGenUi(request: Request, frames: Pick<GenUiFrames, 'pageOf'>): Response {
   if (request.method !== 'GET') return answerStatus(405)
   const host = genUiExactUrlHost(request.url)
   if (!host) return answerStatus(404)
-  const html = frames.htmlOf(host)
-  if (html === undefined) return answerStatus(404)
-  return new Response(html, { status: 200, headers: genUiHeaders() })
+  const page = frames.pageOf(host)
+  if (page === undefined) return answerStatus(404)
+  return new Response(page.html, { status: 200, headers: genUiHeaders(undefined, page.csp) })
 }
 
 /** The GenUI frame host a frame belongs to, walking ancestors by URL and origin. */

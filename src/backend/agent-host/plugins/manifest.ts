@@ -152,6 +152,7 @@ const EDITOR_FIELDS = new Set([
   'priority',
   'content',
   'contains',
+  'runtime',
 ])
 const VIEW_FIELDS = new Set(['id', 'kind', 'title', 'description', 'icon', 'pane', 'page'])
 const ACTION_FIELDS = new Set(['id', 'title', 'description', 'icon'])
@@ -640,7 +641,7 @@ export function parseEditors(value: unknown, where: string, warnings: string[]):
   return value.map((raw: unknown, index): FileEditorDecl => {
     const at = `${where}[${index}]`
     if (!isRecord(raw)) throw badField(at)
-    const { id, priority = 'option', content = 'text' } = raw
+    const { id, priority = 'option', content = 'text', runtime = 'page' } = raw
     if (typeof id !== 'string' || !FILE_EDITOR_ID.test(id) || ids.has(id)) {
       throw badField(`${at}.id`)
     }
@@ -665,8 +666,11 @@ export function parseEditors(value: unknown, where: string, warnings: string[]):
         !/\p{Cc}/u.test(text),
     )
     if (extensions.length + filenames.length === 0) throw badField(`${at}.extensions`)
+    if (runtime !== 'page' && runtime !== 'orca') throw badField(`${at}.runtime`)
     const entry = packagePath(raw.entry)
-    if (entry === null || !/\.html$/i.test(entry)) throw badField(`${at}.entry`)
+    // A page is the HTML itself; an Orca editor's entry is the module its page starts.
+    const entryKind = runtime === 'orca' ? /\.(?:m?ts|m?js)$/i : /\.html$/i
+    if (entry === null || !entryKind.test(entry)) throw badField(`${at}.entry`)
     if (priority !== 'default' && priority !== 'option') throw badField(`${at}.priority`)
     if (content !== 'text' && content !== 'bytes') throw badField(`${at}.content`)
     const contains = editorTexts(raw.contains, `${at}.contains`)
@@ -679,6 +683,7 @@ export function parseEditors(value: unknown, where: string, warnings: string[]):
       priority,
       content,
       ...(contains ? { contains } : {}),
+      ...(runtime === 'orca' ? { runtime } : {}),
     }
   })
 }

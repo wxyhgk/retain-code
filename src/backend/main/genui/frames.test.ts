@@ -6,6 +6,7 @@ import { mayOpenWindow } from '../artifacts/guards'
 import { isPermissionAllowed } from '../permissions'
 import { isRevoked, watchSubframes } from '../subframes'
 import {
+  FILE_EDITOR_FRAME_CSP,
   filterGenUiRequests,
   frameGenUi,
   GENUI_FRAME_CSP,
@@ -131,6 +132,29 @@ describe('GenUiFrames registry and protocol', () => {
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer')
     expect(response.headers.get('Cache-Control')).toBe('no-store')
+  })
+
+  it('serves a file editor frame with its own policy, which adds only blob: scripts', async () => {
+    const frames = new GenUiFrames()
+    const win = new FakeContents(1)
+    const genUi = frames.open(asContents(win), '<p>genui</p>')
+    const editor = frames.open(asContents(win), '<p>editor</p>', 1024, FILE_EDITOR_FRAME_CSP)
+
+    expect(respondGenUi(new Request(genUi), frames).headers.get('Content-Security-Policy')).toBe(
+      GENUI_FRAME_CSP,
+    )
+    const response = respondGenUi(new Request(editor), frames)
+    expect(await response.text()).toBe('<p>editor</p>')
+    const csp = response.headers.get('Content-Security-Policy')
+    expect(csp).toBe(FILE_EDITOR_FRAME_CSP)
+    expect(csp).toContain('sandbox allow-scripts')
+    expect(csp).not.toContain('allow-same-origin')
+    expect(csp).toContain("script-src 'unsafe-inline' blob:;")
+    expect(csp).toContain("connect-src 'none'")
+    expect(csp).toContain("frame-src 'none'")
+    expect(csp).not.toMatch(/https?:|'unsafe-eval'|data:[^;]*script/)
+    // Nothing but the script sources differs from GenUI's policy.
+    expect(csp?.replace(' blob:;', ';')).toBe(GENUI_FRAME_CSP)
   })
 
   it('rejects non-GET methods, subpaths, query strings, and unknown hosts', () => {
