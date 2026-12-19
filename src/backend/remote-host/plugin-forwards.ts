@@ -84,7 +84,7 @@ function listenLoopback(
 }
 
 /** 将一条本地 TCP socket 与一条远端 `core:forward` `MuxStream` 双向信用背压桥接。 */
-function bridgeLocalSocketToMux(
+export function bridgeLocalSocketToMux(
   socket: net.Socket,
   stream: MuxStream,
   onDone: () => void,

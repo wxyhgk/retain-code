@@ -1,5 +1,8 @@
-// What the address field accepts. A bare address gets https, except on a local dev host, which
-// gets http; a scheme the browser never opens is refused.
+// What the address field accepts. A bare address gets https, except on a local dev host or an
+// address of a local network, such as a router's or a NAS's, which gets http; a scheme the
+// browser never opens is refused.
+
+import { browseRoute } from '@shared/browse-route'
 
 const NEVER = /^(file|javascript|data|blob|chrome|devtools|view-source|about):/i
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i
@@ -35,7 +38,8 @@ export function normalizeAddress(input: string): string | null {
   if (NEVER.test(text)) return null
   const explicit = SCHEME.test(text)
   if (explicit) return parse(text)
-  const scheme = isLocalHost(hostOf(text)) ? 'http://' : 'https://'
+  const host = hostOf(text)
+  const scheme = isLocalHost(host) || browseRoute(host).via === 'host' ? 'http://' : 'https://'
   return parse(scheme + text)
 }
 

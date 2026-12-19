@@ -113,6 +113,8 @@ import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
+import { CookieSync } from './browser/cookie-sync'
+import { HostPartitions } from './browser/host-partitions'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
@@ -826,7 +828,25 @@ async function start(): Promise<void> {
     reportRemote: (hostId, sessionId, tabs) =>
       hostSessionsRef.current?.request(hostId, 'browser.reportTabs', { sessionId, tabs }) ?? false,
   })
+  // The pages of another host's sessions reach that host's network, and share sign-ins to public
+  // sites with this computer's pages.
+  const cookieSync = new CookieSync(browserSession, (message) => log.warn(`browser: ${message}`))
+  const hostPartitions = new HostPartitions({
+    hostOf: (sessionId) =>
+      remoteBrowserRef?.hostOf(sessionId) ??
+      hostSessionsRef.current?.hostOfSession(sessionId) ??
+      null,
+    proxyPort: (hostId, upstream) =>
+      remoteHostRef?.browseProxy(hostId, upstream) ?? Promise.resolve(null),
+    upstream: async () => {
+      await browserProxy.ready()
+      return browserSession.resolveProxy('https://example.com/')
+    },
+    made: (made) => void cookieSync.add(made),
+    log: (message) => log.warn(`browser: ${message}`),
+  })
   const browserViews = new BrowserViews({
+    partitions: hostPartitions,
     window: currentWindow,
     ensureWindow: () => (isAppQuitting() ? null : createHiddenBrowserHostWindow()),
     canEnsureWindow: () => !isAppQuitting(),
@@ -2204,6 +2224,7 @@ async function start(): Promise<void> {
     },
   })
   const remoteHost: RemoteHost = new RemoteHost({
+    started: () => hostPartitions.restarted(),
     userDataPath,
     appVersion: app.getVersion(),
     identity: () => loadIdentity(userDataPath, identityCipher),
@@ -3257,6 +3278,7 @@ async function start(): Promise<void> {
         relayToken.resume()
       })
       void browserProxy.sync(next.proxy, next.browser.proxy)
+      void browserProxy.ready().then(() => hostPartitions.upstreamChanged())
       const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
       if (effectiveBrowser.kind === 'custom' && effectiveBrowser.source === 'global') {
         void browserSession.clearAuthCache().catch(() => {})
@@ -3266,6 +3288,7 @@ async function start(): Promise<void> {
       proxyAuth.reset()
       warnIfUnsupportedSocksBrowserProxy(next.browser.proxy)
       void browserProxy.sync(next.proxy, next.browser.proxy)
+      void browserProxy.ready().then(() => hostPartitions.upstreamChanged())
       if (resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy).kind === 'custom') {
         void browserSession.clearAuthCache().catch(() => {})
       }

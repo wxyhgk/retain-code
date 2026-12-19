@@ -105,6 +105,8 @@ const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
 const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
 
 export interface RemoteHostDeps {
+  /** The process started, again or for the first time: what it listened on before is gone. */
+  started?(): void
   userDataPath: string
   appVersion: string
   /** The identity, made on first use; it rejects when the system cannot decrypt the key. */
@@ -1284,6 +1286,30 @@ export class RemoteHost {
       : null
   }
 
+  /**
+   * The port on this computer's loopback of the proxy the pages of a host's sessions use, given
+   * how this computer's own pages reach public addresses; null when it could not listen.
+   */
+  async browseProxy(hostId: string, upstream: string): Promise<number | null> {
+    if (!this.hostList?.some((entry) => entry.id === hostId)) return null
+    const answer = await this.request((requestId) => ({
+      type: 'remote-host:browse-proxy',
+      requestId,
+      hostId,
+      upstream,
+    }))
+    if (answer?.type !== 'remote-host:browse-proxying') return null
+    const { port } = answer
+    return typeof port === 'number' && Number.isSafeInteger(port) && port > 0 && port < 65_536
+      ? port
+      : null
+  }
+
+  /** How this computer's own pages reach public addresses changed. */
+  browseUpstream(upstream: string): void {
+    this.host?.post({ type: 'remote-host:browse-upstream', upstream })
+  }
+
   /** The session's page is gone: its forwards on that host close. */
   closeForwards(hostId: string, sessionId: string): void {
     this.host?.post({ type: 'remote-host:forward-close', hostId, sessionId })
@@ -1510,7 +1536,9 @@ export class RemoteHost {
       readyType: 'remote-host:ready',
       stoppedType: 'remote-host:stopped',
       onReady: () => {
-        if (this.host === host) this.syncEventWindows(host)
+        if (this.host !== host) return
+        this.syncEventWindows(host)
+        this.deps.started?.()
       },
       onMessage: (message) => this.receive(host, message),
       onExit: () => {
@@ -2000,6 +2028,7 @@ export class RemoteHost {
       case 'remote-host:reset':
       case 'remote-host:stop-serving':
       case 'remote-host:forwarding':
+      case 'remote-host:browse-proxying':
       case 'remote-host:ssh-managed':
       case 'remote-host:discovered':
       case 'remote-host:ports-list':

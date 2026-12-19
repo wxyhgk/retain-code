@@ -1205,6 +1205,12 @@ export type MainToRemoteHost =
     }
   // The session's page is gone: its forwards on that host close.
   | { type: 'remote-host:forward-close'; hostId: string; sessionId: string }
+  // The port on this computer's loopback of the SOCKS5 proxy the pages of a host's sessions use;
+  // answered by remote-host:browse-proxying under the same id. `upstream` is how main's own pages
+  // reach public addresses, as Chromium lists it (`PROXY host:port`, `DIRECT`).
+  | { type: 'remote-host:browse-proxy'; requestId: number; hostId: string; upstream: string }
+  // How main's own pages reach public addresses changed.
+  | { type: 'remote-host:browse-upstream'; upstream: string }
   // The computer woke from sleep, maybe on another network: the direct addresses are read again
   // and the hosts not connected are tried at once.
   | { type: 'remote-host:resume' }
@@ -1530,6 +1536,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:activity'; requestId: number; events: DeviceActivity[] }
   // The port remote-host:forward listens on, null when the host's session or the port is not there.
   | { type: 'remote-host:forwarding'; requestId: number; port: number | null }
+  // The port remote-host:browse-proxy listens on, null when it could not listen.
+  | { type: 'remote-host:browse-proxying'; requestId: number; port: number | null }
   | { type: 'remote-host:ssh-managed'; requestId: number; result: SshManageResult }
   // A call an owner's device makes of the host beyond its sessions; answered by
   // remote-host:admin-result.

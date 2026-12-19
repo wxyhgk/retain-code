@@ -108,6 +108,7 @@ import {
   pullRemoteFileToPath,
   pushLocalFileToRemote,
 } from './file-transfer'
+import { BrowseProxies } from './browse-proxy'
 import { PluginForwardsManager } from './plugin-forwards'
 import { HostStore, uniqueAddresses } from './hosts'
 import { HostInboxService } from './inbox'
@@ -732,6 +733,12 @@ export function startRemoteHost(
     onChanged: () => {
       emitUserForwardsChanged()
     },
+    log,
+  })
+  // The pages of another host's sessions reach that host's network through its port tunnels.
+  const browseProxies = new BrowseProxies({
+    openDataStream: (hostId, target, meta) => openDataStream(hostId, target, meta),
+    nameOf: (hostId) => client?.list().find((host) => host.id === hostId)?.name ?? hostId,
     log,
   })
   const emitUserForwardsChanged = (): void => {
@@ -2786,7 +2793,10 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:remove-host':
-        if (typeof message.id === 'string') withClient((c) => c.remove(message.id))
+        if (typeof message.id === 'string') {
+          browseProxies.close(message.id)
+          withClient((c) => c.remove(message.id))
+        }
         break
       case 'remote-host:manage-ssh': {
         const { requestId, id } = message
@@ -2828,6 +2838,26 @@ export function startRemoteHost(
         if (!started) answer(null)
         break
       }
+      case 'remote-host:browse-proxy': {
+        const { requestId, hostId, upstream } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const answer = (port: number | null): void =>
+          send({ type: 'remote-host:browse-proxying', requestId, port })
+        if (typeof hostId !== 'string' || hostId.length === 0 || hostId.length > 256) {
+          answer(null)
+          break
+        }
+        if (typeof upstream === 'string' && upstream.length <= 4096) {
+          browseProxies.setUpstream(upstream)
+        }
+        void browseProxies.port(hostId).then(answer)
+        break
+      }
+      case 'remote-host:browse-upstream':
+        if (typeof message.upstream === 'string' && message.upstream.length <= 4096) {
+          browseProxies.setUpstream(message.upstream)
+        }
+        break
       case 'remote-host:forward-close':
         if (typeof message.hostId === 'string' && typeof message.sessionId === 'string') {
           client?.closeForwards(message.hostId, message.sessionId)
@@ -2843,6 +2873,7 @@ export function startRemoteHost(
           })
           break
         }
+        browseProxies.closeAll()
         withRunning(async () => {
           userForwards.closeAll()
           clientForwards.closeAll('Remote host stopped')

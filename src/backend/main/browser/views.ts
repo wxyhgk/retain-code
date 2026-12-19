@@ -4,7 +4,13 @@
 
 import { randomUUID } from 'node:crypto'
 import { BrowserWindow, session as electronSession, shell, WebContentsView } from 'electron'
-import type { HandlerDetails, Input, WebContents, WindowOpenHandlerResponse } from 'electron'
+import type {
+  HandlerDetails,
+  Input,
+  Session,
+  WebContents,
+  WindowOpenHandlerResponse,
+} from 'electron'
 import {
   AGENT_VIEWPORT,
   BROWSER_NO_WINDOW,
@@ -181,6 +187,8 @@ interface Tab {
   id: string
   sessionId: string
   view: WebContentsView | null
+  /** The partition its page lives in, which is its session's host's; null while it has none. */
+  partition: string | null
   /** 当前 `view` 实际挂载的宿主窗口（可见主窗口或后台隐藏宿主窗口） */
   hostWindow: BrowserWindow | null
   lastUrl: string | null
@@ -358,9 +366,20 @@ export function pageKey(
   return key === 'r' ? 'reload' : null
 }
 
+/** The partitions pages of other hosts' sessions live in, each through its host's network. */
+export interface BrowserPartitions {
+  partitionOf(sessionId: string): string
+  session(partition: string): Session
+  /** Settles once the partition's requests take its host's route. */
+  ready(partition: string): Promise<void>
+  made(): Session[]
+}
+
 export interface BrowserViewsDeps {
   /** The window the pages sit over; null while none exists. */
   window(): BrowserWindow | null
+  /** Where the pages of each session live; every page lives in the main partition without it. */
+  partitions?: BrowserPartitions
   /** 无可见主窗口时按需创建隐藏宿主窗口承载后台内置浏览器；未提供时保持无窗口报错 */
   ensureWindow?(): BrowserWindow | null
   /** 当前是否允许按需创建隐藏宿主窗口（例如应用退出流程中返回 false） */
@@ -494,6 +513,9 @@ export class BrowserViews {
   private readonly tabs = new Map<string, Tab>()
   private readonly policy: BrowserPolicy
   private readonly browserSession = electronSession.fromPartition(BROWSER_PARTITION)
+  /** The policies of other hosts' partitions, as their first pages are made. */
+  private readonly hostPolicies = new Map<Session, BrowserPolicy>()
+  private servicePorts: { port: number | null; externalPort?: number | null } = { port: null }
   /** The running call of each session, which an origin wait holds up. */
   private readonly originWaits = new Map<
     string,
@@ -556,7 +578,9 @@ export class BrowserViews {
 
   /** The artifacts service's port; a page never reaches it. */
   setServicePort(port: number | null, externalPort?: number | null): void {
+    this.servicePorts = { port, externalPort }
     this.policy.setServicePort(port, externalPort)
+    for (const policy of this.hostPolicies.values()) policy.setServicePort(port, externalPort)
   }
 
   /** The project a session's browser belongs to, from the agent's call that drives it. */
@@ -2082,8 +2106,28 @@ export class BrowserViews {
   }
 
   async clearData(): Promise<void> {
-    await this.browserSession.clearStorageData()
-    await this.browserSession.clearCache()
+    for (const session of [this.browserSession, ...(this.deps.partitions?.made() ?? [])]) {
+      await session.clearStorageData()
+      await session.clearCache()
+    }
+  }
+
+  /** The partition the pages of `sessionId` live in, its session made with its policy. */
+  private partitionFor(sessionId: string): string {
+    const partitions = this.deps.partitions
+    if (!partitions) return BROWSER_PARTITION
+    const partition = partitions.partitionOf(sessionId)
+    if (partition === BROWSER_PARTITION) return partition
+    const session = partitions.session(partition)
+    if (!this.hostPolicies.has(session)) {
+      const policy = new BrowserPolicy(session, {
+        downloadBlocked: (contents) => this.downloadBlocked(contents.id),
+      })
+      policy.install()
+      policy.setServicePort(this.servicePorts.port, this.servicePorts.externalPort)
+      this.hostPolicies.set(session, policy)
+    }
+    return partition
   }
 
   /** Tears down a session's browser completely and notifies listeners that it ended and was removed. */
@@ -2254,6 +2298,7 @@ export class BrowserViews {
       id: `t${nextTab++}`,
       sessionId: browser.sessionId,
       view: null,
+      partition: null,
       hostWindow: null,
       lastUrl: null,
       lastTitle: null,
@@ -2506,6 +2551,11 @@ export class BrowserViews {
   /** Loads `url` in the tab, making its page when it has none. */
   private open(tab: Tab, url: string): void {
     void this.disableAnnotate(tab)
+    // A page made before its session's host was known, such as a draft's, lives in the wrong
+    // partition: it is made again in its host's.
+    if (tab.view && tab.partition !== null && tab.partition !== this.partitionFor(tab.sessionId)) {
+      this.destroy(tab)
+    }
     const hadView = tab.view !== null
     const view = tab.view ?? this.create(tab)
     if (hadView) {
@@ -2522,9 +2572,15 @@ export class BrowserViews {
     tab.loading = true
     this.place(tab)
     this.setVisible(tab, this.isShown(tab))
-    void view.webContents.loadURL(url).catch((error: unknown) => {
-      log.warn(`Could not load ${url}: ${(error as Error).message}`)
-    })
+    const ready = this.deps.partitions?.ready(tab.partition ?? BROWSER_PARTITION)
+    const load = (): void => {
+      if (tab.view !== view || view.webContents.isDestroyed()) return
+      void view.webContents.loadURL(url).catch((error: unknown) => {
+        log.warn(`Could not load ${url}: ${(error as Error).message}`)
+      })
+    }
+    if (ready) void ready.then(load, load)
+    else load()
     this.emitTab(tab)
   }
 
@@ -2543,14 +2599,19 @@ export class BrowserViews {
   }
 
   /** Makes the tab's page, adopting a popup's contents that Chromium made for `window.open`. */
-  private create(tab: Tab, adopt?: WebContents): WebContentsView {
+  private create(tab: Tab, adopt?: WebContents, adoptPartition?: string): WebContentsView {
     const window = this.resolveHostWindow(true)
     if (!window || window.isDestroyed()) throw new NoBrowserWindowError()
     this.releaseFor(tab)
+    // A popup's page is made in its opener's partition, which Chromium chose.
+    const partition = adopt
+      ? (adoptPartition ?? BROWSER_PARTITION)
+      : this.partitionFor(tab.sessionId)
     const view = adopt
       ? new WebContentsView({ webContents: adopt })
-      : new WebContentsView({ webPreferences: BROWSER_WEB_PREFERENCES })
+      : new WebContentsView({ webPreferences: { ...BROWSER_WEB_PREFERENCES, partition } })
     tab.view = view
+    tab.partition = partition
     tab.hostWindow = window
     tab.released = false
     this.syncHostFocus(window)
@@ -3237,7 +3298,10 @@ export class BrowserViews {
       // The popup stays when its opener tab closes, as in a browser.
       outlivesOpener: true,
       overrideBrowserWindowOptions: {
-        webPreferences: BROWSER_WEB_PREFERENCES,
+        webPreferences: {
+          ...BROWSER_WEB_PREFERENCES,
+          partition: opener.partition ?? BROWSER_PARTITION,
+        },
       },
       createWindow: (options) => {
         const tab = this.addTab(browser, {
@@ -3250,7 +3314,7 @@ export class BrowserViews {
         tab.loading = true
         // Electron hands the popup's own contents in `options`, though its types leave them out.
         const guest = (options as { webContents?: WebContents }).webContents
-        const view = this.create(tab, guest)
+        const view = this.create(tab, guest, opener.partition ?? BROWSER_PARTITION)
         this.present(browser)
         this.emit(browser)
         this.syncOverlay()
