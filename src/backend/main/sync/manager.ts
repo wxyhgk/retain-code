@@ -1631,6 +1631,15 @@ export class ConfigSyncManager {
           const logicalItemId = knownLogical
           const key = itemKey(meta.domain, logicalItemId)
           const existingState = draftState.items[key]
+          // A deletion this computer already knew when the item was added again here is an old one.
+          if (
+            existingState &&
+            !existingState.record.deleted &&
+            fetched.revision > 0 &&
+            fetched.revision <= existingState.revision
+          ) {
+            continue
+          }
           const remoteTomb = createTombstoneRecord({
             domain: meta.domain,
             itemId: logicalItemId,
@@ -1716,9 +1725,11 @@ export class ConfigSyncManager {
             preDeleteEntries.set(key, structuredClone(existingState))
           }
           draftState.items[key] = {
-            etag: fetched.etag ?? meta.etag ?? null,
+            // As after a deletion made here: an etag would have the next run delete it once more,
+            // and take away what another computer added again meanwhile.
+            etag: mergeRes.record.deleted ? null : (fetched.etag ?? meta.etag ?? null),
             revision: fetched.revision,
-            remoteItemId: meta.itemId,
+            ...(mergeRes.record.deleted ? {} : { remoteItemId: meta.itemId }),
             ...(mergeRes.conflict ? { conflictHold: true } : {}),
             ...(localLiveWon ? { pendingUpload: true } : {}),
             record: mergeRes.record,
@@ -1818,7 +1829,18 @@ export class ConfigSyncManager {
           continue
         }
 
-        const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteRecord, { now })
+        // Written after a deletion that had synced, so it was added again rather than is a copy the
+        // deletion has yet to reach, even when it holds just what was deleted.
+        const addedAgain =
+          existingState?.record.deleted === true &&
+          !existingState.pendingUpload &&
+          existingState.revision > 0 &&
+          fetched.revision > existingState.revision
+        const mergeRes = mergeCollectionItem(
+          addedAgain ? null : (existingState?.record ?? null),
+          remoteRecord,
+          { now },
+        )
         if (mergeRes.conflict) {
           draftState.conflicts.push(mergeRes.conflict)
           newConflicts.push(mergeRes.conflict)

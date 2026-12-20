@@ -965,6 +965,64 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
   })
 
+  it('keeps an item added again after a deletion that synced, with the same content or not', async () => {
+    const backend = new FakeSyncVaultServer('custom-git-plugin')
+    const device = async (deviceId: string) => {
+      const adapter = new InMemoryHostAdapter()
+      const manager = new ConfigSyncManager({
+        accountId: 'acc_custom',
+        deviceId,
+        dataDir: await makeTempDir(`kettu-again-${deviceId}-`),
+        keyStore: new InMemorySyncKeyStore(),
+        backend,
+        adapter,
+      })
+      return { adapter, manager, held: () => adapter.commandsRoles.get('command:hi')?.content }
+    }
+    const a = await device('dev_1')
+    const b = await device('dev_2')
+    const add = (to: typeof a, content: string): void => {
+      to.adapter.commandsRoles.set('command:hi', { id: 'hi', kind: 'command', name: 'hi', content })
+    }
+    const settle = async (...order: (typeof a)[]): Promise<void> => {
+      for (const { manager } of order) await manager.sync()
+    }
+    add(a, 'one')
+    const { recoveryCode } = await a.manager.initializeNewKey()
+    await b.manager.importRecoveryCode(recoveryCode)
+    await settle(a, b)
+    expect(b.held()).toBe('one')
+
+    // Deleted there, added again here.
+    b.adapter.commandsRoles.delete('command:hi')
+    await settle(b, a)
+    expect(a.held()).toBeUndefined()
+    add(a, 'one')
+    await settle(a, b, a, b)
+    expect([a.held(), b.held()]).toEqual(['one', 'one'])
+
+    // Deleted and added again here. The other computer's next run must not delete it once more.
+    a.adapter.commandsRoles.delete('command:hi')
+    await settle(a, b)
+    const { cursor } = await backend.status()
+    await settle(b)
+    expect((await backend.status()).cursor).toBe(cursor)
+    expect(b.held()).toBeUndefined()
+    add(a, 'one')
+    await settle(a, b, a, b)
+    expect([a.held(), b.held()]).toEqual(['one', 'one'])
+
+    // Added again and changed before the other computer looks.
+    a.adapter.commandsRoles.delete('command:hi')
+    await settle(a, b)
+    add(a, 'one')
+    await settle(a)
+    add(a, 'two')
+    await settle(a, b, a, b)
+    expect([a.held(), b.held()]).toEqual(['two', 'two'])
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
   it('全链路推送/拉取/更新与删除覆盖冒号、斜杠、GitHub URL、Unicode、空格、`..`、超 128 字符哈希截断及已有合法 ID 透传', async () => {
     const dirA = await makeTempDir('kettu-encode-a-')
     const dirB = await makeTempDir('kettu-encode-b-')
