@@ -73,6 +73,7 @@ import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { pathKey } from '../../../common/node/paths'
+import { PACKED_BYTES, packFiles } from '../../../common/node/plugin-package'
 import { modeOf, type DownloadedFile } from '../marketplace/community'
 import {
   branchHead,
@@ -372,6 +373,8 @@ export class PluginsService {
   private readonly plans = new Map<string, Plan>()
   /** Changes run one at a time. */
   private queue: Promise<unknown> = Promise.resolve()
+  /** The compressed size of each package folder that was exported for sync. */
+  private readonly packedSizes = new Map<string, number>()
   private timers: ReturnType<typeof setTimeout>[] = []
   private readonly now: () => number
   private readonly platform: Platform
@@ -975,13 +978,20 @@ export class PluginsService {
 
   /** The files of a plugin from a folder as they sync, or null with the reason logged. */
   private async packageToSync(record: PluginRecord): Promise<HostSyncPluginPackage | null> {
+    const dir = this.packageDir(record)
     try {
-      return portablePackage(
-        await readPackageFolder(this.packageDir(record), {
-          files: PACKAGE_LIMITS.files,
-          bytes: PLUGIN_SYNC_BYTES,
-        }),
+      const portable = portablePackage(
+        await readPackageFolder(dir, { files: PACKAGE_LIMITS.files, bytes: PLUGIN_SYNC_BYTES }),
       )
+      // A version's folder never changes, so its size is worked out once.
+      let packed = this.packedSizes.get(dir)
+      if (packed === undefined) {
+        packed = (await packFiles(portable.files)).byteLength
+        this.packedSizes.set(dir, packed)
+      }
+      if (packed > PACKED_BYTES)
+        throw new Error(`compressed it is ${packed} bytes, too many to sync`)
+      return portable
     } catch (error) {
       this.deps.log('warn', `Could not sync the plugin ${record.contents.name}: ${logText(error)}`)
       return null

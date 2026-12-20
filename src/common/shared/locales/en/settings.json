@@ -5606,7 +5606,7 @@
       },
       "plugins": {
         "name": "Installed plugin manifest",
-        "description": "Your plugins and their non-secret settings. One added from a folder syncs with its files, up to 5 MB."
+        "description": "Your plugins and their non-secret settings. One added from a folder syncs with its files, up to 5 MB, or 1.5 MB compressed."
       },
       "memory": {
         "name": "Global, project & Bot memories",

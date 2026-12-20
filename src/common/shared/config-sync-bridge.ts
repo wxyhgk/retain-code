@@ -94,7 +94,7 @@ export interface HostSyncPluginPackage {
   files: HostSyncPluginFile[]
 }
 
-/** The most a folder's plugin may hold to sync: an item is at most 8 MB, and base64 adds a third. */
+/** The most a folder's plugin may hold to sync; compressed, it has to fit an item as well. */
 export const PLUGIN_SYNC_BYTES = 5 * 1024 * 1024
 
 /** What a plugin from a folder is synced by: its name, since its path means nothing elsewhere. */

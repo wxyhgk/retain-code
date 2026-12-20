@@ -29,6 +29,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import { readJsonFile, writeFileAtomic } from '../../../common/node/json-file'
+import { packFiles, unpackFiles } from '../../../common/node/plugin-package'
 import { SyncBackendError } from './cloud-backend'
 import {
   decodeKeyHandoff,
@@ -67,6 +68,7 @@ import {
   type LocalBotOwnerIdentity,
   type LocalSyncInput,
   type PortableBotPersonaItem,
+  type PortablePluginItem,
   type PortableRoutineItem,
   type PortableThemeItem,
   type SyncProviderOptions,
@@ -132,6 +134,26 @@ interface SyncedCollectionItemPayload {
   updatedAt: number
   deviceId: string
   baseChecksum: string | null
+}
+
+/** An item's value as it is sent: a plugin's files go as one compressed block. */
+async function packValue(value: unknown): Promise<unknown> {
+  const item = value as Partial<PortablePluginItem> | null
+  if (item?.source?.kind !== 'package' || !Array.isArray(item.files)) return value
+  const { files, ...rest } = item
+  return { ...rest, packed: (await packFiles(files)).toString('base64') }
+}
+
+/** The value `packValue` was given. One whose block is broken has no files, so it is not installed. */
+async function unpackValue(value: unknown): Promise<unknown> {
+  const item = value as (Partial<PortablePluginItem> & { packed?: unknown }) | null
+  if (item?.source?.kind !== 'package' || typeof item.packed !== 'string') return value
+  const { packed, ...rest } = item
+  try {
+    return { ...rest, files: await unpackFiles(Buffer.from(packed as string, 'base64')) }
+  } catch {
+    return rest
+  }
 }
 
 interface StagedExecutableEntry {
@@ -219,6 +241,8 @@ export interface ConfigSyncManagerOptions {
   maxConflictRetries?: number
   maxBackups?: number
   now?: () => number
+  /** Told of an item the storage refuses, which would otherwise wait unseen. */
+  warn?: (message: string) => void
 }
 
 export interface SyncRunOptions {
@@ -1787,7 +1811,7 @@ export class ConfigSyncManager {
         // 远端资产反序列化安全校验与跨机降级
         const sanitizedRemoteValue = this.sanitizeIncomingItem(
           meta.domain,
-          decrypted.value,
+          await unpackValue(decrypted.value),
           decrypted.deviceId,
         )
         if (sanitizedRemoteValue === null) continue
@@ -2831,7 +2855,7 @@ export class ConfigSyncManager {
       const payload: SyncedCollectionItemPayload = {
         kind: 'collection_item',
         itemId,
-        value: entry.record.value,
+        value: await packValue(entry.record.value),
         lamport: entry.record.lamport,
         updatedAt: entry.record.updatedAt,
         deviceId: this.options.deviceId,
@@ -2907,7 +2931,7 @@ export class ConfigSyncManager {
         const remoteRecord = createActiveRecord({
           domain,
           itemId,
-          value: remotePayload.value,
+          value: await unpackValue(remotePayload.value),
           lamport: remotePayload.lamport,
           updatedAt: remotePayload.updatedAt,
           deviceId: remotePayload.deviceId,
@@ -2940,6 +2964,11 @@ export class ConfigSyncManager {
         }
         entry.pendingUpload = true
         continue
+      }
+      if (putRes.reason === 'quota_exceeded') {
+        this.options.warn?.(
+          `The sync storage refused ${domain}/${itemId} (${encrypted.ciphertext.byteLength} bytes): it is too large, or the storage is full`,
+        )
       }
       return { status: 'skipped' }
     }

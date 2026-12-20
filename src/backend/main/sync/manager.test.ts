@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -67,6 +67,9 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+/** The most the hosted relay, and Kettu's cloud, take as one item. */
+const MAX_ITEM_BYTES = 2 * 1024 * 1024
 
 /** 完整模拟官方云端 REST 密文库行为（支持代次、ETag 乐观锁、410 墓碑、403 Pro 门禁与重置）。 */
 class FakeSyncVaultServer implements SyncStorageBackend {
@@ -210,6 +213,8 @@ class FakeSyncVaultServer implements SyncStorageBackend {
         serverGeneration: this.vaultGeneration,
       }
     }
+    if (params.ciphertext.byteLength > MAX_ITEM_BYTES)
+      return { ok: false, reason: 'quota_exceeded' }
     const existing = this.store.get(this.k(params.domain, params.itemId))
     if (params.ifNoneMatch === '*' && existing && !existing.deleted) {
       return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
@@ -1023,6 +1028,57 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     await settle(a, b, a, b)
     expect([a.held(), b.held()]).toEqual(['two', 'two'])
     expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('sends the files of a plugin in an item a relay takes, and says when it is refused', async () => {
+    const backend = new FakeSyncVaultServer('custom-git-plugin')
+    const warnings: string[] = []
+    const device = async (deviceId: string) => {
+      const adapter = new InMemoryHostAdapter()
+      const manager = new ConfigSyncManager({
+        accountId: 'acc_custom',
+        deviceId,
+        dataDir: await makeTempDir(`kettu-large-${deviceId}-`),
+        keyStore: new InMemorySyncKeyStore(),
+        backend,
+        adapter,
+        warn: (message) => warnings.push(message),
+      })
+      return { adapter, manager }
+    }
+    const a = await device('dev_1')
+    const b = await device('dev_2')
+    const hold = (content: Buffer): HostSyncPluginPackage => {
+      const files = [
+        { path: 'empty.txt', dataBase64: '' },
+        { path: 'plugin.json', dataBase64: 'e30=' },
+        { path: 'viewer.js', dataBase64: content.toString('base64') },
+      ]
+      const carried = { digest: String(content.byteLength), files }
+      a.adapter.plugins.set('package:my-viewer', {
+        source: { kind: 'local', path: '/Users/alice/dev/my-viewer' },
+        development: true,
+        enabled: true,
+        revision: null,
+        origin: null,
+        contents: { name: 'my-viewer', title: 'My viewer', version: '1.0.0', script: null },
+        package: carried,
+      } as unknown as HostSyncInstalledPlugin)
+      return carried
+    }
+    const { files } = hold(Buffer.from('const atom = [0, 1, 2]; // '.repeat(100_000)))
+    const { recoveryCode } = await a.manager.initializeNewKey()
+    await b.manager.importRecoveryCode(recoveryCode)
+    await a.manager.sync()
+    expect(warnings).toEqual([])
+
+    hold(randomBytes(3 * 1024 * 1024))
+    await a.manager.sync()
+    expect(warnings).toEqual([expect.stringContaining('package:my-viewer')])
+
+    await b.manager.sync()
+    const applied = b.adapter.appliedBatches.flatMap((batch) => batch.upserts)
+    expect(applied.map((item) => (item.value as { files?: unknown }).files)).toEqual([files])
   })
 
   it('keeps a plugin on the other computers when its files cannot be read here', async () => {

@@ -1475,6 +1475,7 @@ export class ConfigSyncService {
         isSyncEnabled: () => !this.stopped && this.config.enabled,
         maxBackups: SYNC_MAX_BACKUPS,
         now: this.now,
+        warn: (message) => this.deps.log?.warn(message),
       })
 
       this.reconcilePeerListening(nextManager)
