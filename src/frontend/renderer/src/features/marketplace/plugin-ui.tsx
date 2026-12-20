@@ -234,19 +234,25 @@ export function PluginControls({
       <Dropdown
         align="end"
         items={[
-          plugin.source.kind === 'local'
-            ? {
-                label: t('plugin.menu.reload'),
-                icon: ArrowReloadHorizontalIcon,
-                disabled: busy,
-                onSelect: () => void reloadPlugin(scope, plugin),
-              }
-            : {
-                label: t('plugin.menu.checkUpdates'),
-                icon: ArrowReloadHorizontalIcon,
-                disabled: busy,
-                onSelect: () => void checkPluginUpdate(scope, plugin),
-              },
+          ...(plugin.source.kind === 'local'
+            ? [
+                {
+                  label: t('plugin.menu.reload'),
+                  icon: ArrowReloadHorizontalIcon,
+                  disabled: busy,
+                  onSelect: () => void reloadPlugin(scope, plugin),
+                },
+              ]
+            : plugin.source.kind === 'synced'
+              ? []
+              : [
+                  {
+                    label: t('plugin.menu.checkUpdates'),
+                    icon: ArrowReloadHorizontalIcon,
+                    disabled: busy,
+                    onSelect: () => void checkPluginUpdate(scope, plugin),
+                  },
+                ]),
           ...(plugin.previous
             ? [
                 {
@@ -591,6 +597,8 @@ function installedSide(
           t('community.source')
         ) : source.kind === 'github' ? (
           <ExternalLink href={source.url} />
+        ) : source.kind === 'synced' ? (
+          t('plugin.side.synced')
         ) : (
           <span className="k-mkt-mono" data-selectable="">
             {homeShort(source.path)}

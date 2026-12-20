@@ -22,7 +22,9 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import type {
+  HostSyncInstalledPlugin,
   HostSyncMemoryEntry,
+  HostSyncPluginPackage,
   HostSyncProjectMetaItem,
   SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
@@ -1021,6 +1023,46 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     await settle(a, b, a, b)
     expect([a.held(), b.held()]).toEqual(['two', 'two'])
     expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('keeps a plugin on the other computers when its files cannot be read here', async () => {
+    const backend = new FakeSyncVaultServer('custom-git-plugin')
+    const adapter = new InMemoryHostAdapter()
+    const manager = new ConfigSyncManager({
+      accountId: 'acc_custom',
+      deviceId: 'dev_1',
+      dataDir: await makeTempDir('kettu-folder-plugin-'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend,
+      adapter,
+    })
+    const files = [{ path: 'plugin.json', dataBase64: 'e30=' }]
+    const plugin = {
+      id: 'p0123456789ab',
+      source: { kind: 'local', path: '/Users/alice/dev/my-viewer' },
+      development: true,
+      enabled: true,
+      revision: null,
+      origin: null,
+      contents: { name: 'my-viewer', title: 'My viewer', version: '1.0.0', script: null },
+    } as unknown as InstalledKettuPlugin
+    const hold = (carried: HostSyncPluginPackage | null): void => {
+      const held: HostSyncInstalledPlugin = { ...plugin, package: carried }
+      adapter.plugins.set('package:my-viewer', held)
+    }
+    const deleted = async (): Promise<boolean | undefined> =>
+      (await backend.get('plugins', encodeSyncItemId('package:my-viewer')))?.deleted
+
+    hold({ digest: 'd1', files })
+    await manager.initializeNewKey()
+    await manager.sync()
+    expect(await deleted()).toBe(false)
+    hold(null)
+    await manager.sync()
+    expect(await deleted()).toBe(false)
+    adapter.plugins.delete('package:my-viewer')
+    await manager.sync()
+    expect((await deleted()) ?? true).toBe(true)
   })
 
   it('全链路推送/拉取/更新与删除覆盖冒号、斜杠、GitHub URL、Unicode、空格、`..`、超 128 字符哈希截断及已有合法 ID 透传', async () => {

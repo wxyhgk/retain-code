@@ -484,6 +484,29 @@ describe('sync provider whitelist & sanitization', () => {
     expect(JSON.stringify(p)).not.toContain('ghp_')
   })
 
+  it('exports a plugin from a folder with its files, and names one it could not read', () => {
+    const plugin = makeSamplePlugin({
+      source: { kind: 'local', path: '/Users/alice/dev/my-plugin' },
+      development: true,
+      revision: null,
+      origin: null,
+    })
+    const files = [{ path: 'plugin.json', dataBase64: 'e30=' }]
+    const exported = exportPortableWorkspace({
+      plugins: [{ ...plugin, package: { digest: 'd1', files } }],
+    })
+    const item = exported.plugins['package:demo-plugin']!
+    expect(item.source).toEqual({ kind: 'package', name: 'demo-plugin' })
+    expect(item.files).toEqual(files)
+    expect(item.revision).toBe('d1')
+    expect(JSON.stringify(exported)).not.toContain('/Users/alice')
+    expect(exported.failedPluginIds).toBeUndefined()
+
+    const unread = exportPortableWorkspace({ plugins: [{ ...plugin, package: null }] })
+    expect(unread.plugins).toEqual({})
+    expect(unread.failedPluginIds).toEqual(['package:demo-plugin'])
+  })
+
   it('keeps optional domains opt-in (modelProviders default off), forces routines paused on remote apply, and never leaks secrets or memory', () => {
     const routine: Routine = {
       id: 'r-0123456789ab',

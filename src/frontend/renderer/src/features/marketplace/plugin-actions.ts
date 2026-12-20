@@ -25,7 +25,9 @@ export function sourceKey(source: PluginSource): string {
     ? `local:${source.path}`
     : source.kind === 'github'
       ? `github:${source.url}`
-      : `kettu:${source.id}`
+      : source.kind === 'synced'
+        ? `synced:${source.name}`
+        : `kettu:${source.id}`
 }
 
 /** Reads a package without installing anything; the answer waits for the user's confirmation. */

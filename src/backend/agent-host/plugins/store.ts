@@ -117,6 +117,9 @@ function sourceOf(value: unknown): PluginSource | null {
   if (value.kind === 'kettu' && typeof value.id === 'string' && LISTING_ID.test(value.id)) {
     return { kind: 'kettu', id: value.id }
   }
+  if (value.kind === 'synced' && typeof value.name === 'string' && PLUGIN_NAME.test(value.name)) {
+    return { kind: 'synced', name: value.name }
+  }
   return null
 }
 

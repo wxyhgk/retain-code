@@ -18,6 +18,7 @@ import {
 } from '@shared/config-sync'
 import {
   normalizeLocalCustomSkillId,
+  pluginPackageSyncId,
   type HostConfigSyncBridge,
   type HostSyncApplyRequest,
   type HostSyncBotPersonaItem,
@@ -445,6 +446,7 @@ function toHostPluginItem(item: PortablePluginItem): HostSyncPluginItem {
   return {
     id: item.id,
     source: structuredClone(item.source),
+    ...(item.files ? { files: item.files } : {}),
     name: item.name,
     title: item.title,
     version: item.version,
@@ -2117,6 +2119,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       optionalDomains: effectiveOptional,
     })
     const unavailableScopes = new Set<SyncUnavailableScope>(currentExported.unavailableScopes ?? [])
+    const ownPlugins = new Set(
+      (currentRaw.plugins ?? [])
+        .filter((plugin) => plugin.source.kind === 'local')
+        .map((plugin) => pluginPackageSyncId(plugin.contents.name)),
+    )
 
     const batch: SyncApplyBatch = {
       settings: restoreDomains.has('settings') ? snapshotState.settings : {},
@@ -2134,6 +2141,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (domain === 'mcp' && itemId === '_kettu-builtin') continue
         if (domain === 'skills' && itemId === '_builtin-disabled') continue
         if (domain === 'plugins' && unavailableScopes.has('plugins')) continue
+        if (domain === 'plugins' && ownPlugins.has(itemId)) continue
         if (domain === 'memory' && unavailableScopes.has('memory')) continue
         if (domain === 'tasks-board' && unavailableScopes.has('tasksBoard')) continue
         if (domain === 'secrets') {

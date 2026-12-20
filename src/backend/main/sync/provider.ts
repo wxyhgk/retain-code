@@ -20,8 +20,11 @@ import {
   disambiguatedPortableProjectKey,
   normalizePortableProjectLabel,
   normalizePortableRepoId,
+  pluginPackageSyncId,
   type HostSyncInstalledPlugin,
   type HostSyncMemoryEntry,
+  type HostSyncPluginFile,
+  type HostSyncPluginItem,
   type HostSyncProjectMetaItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
@@ -468,7 +471,9 @@ export interface PortableCommandRoleItem {
 
 export interface PortablePluginItem {
   id: string
-  source: { kind: 'kettu'; id: string } | { kind: 'github'; url: string }
+  source: HostSyncPluginItem['source']
+  /** The files of a plugin from a folder, whose digest is the revision. */
+  files?: HostSyncPluginFile[]
   name: string
   title: string
   version: string | null
@@ -806,6 +811,8 @@ export interface ExportedSyncItems {
   unavailableScopes?: SyncUnavailableScope[]
   /** 仅当本地存在加载失败的主题文件时附带，用于跳过对应主题的删除墓碑判定。 */
   failedThemeIds?: string[]
+  /** The installed plugins whose files could not be exported, which are not deleted ones. */
+  failedPluginIds?: string[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1445,14 +1452,21 @@ export function sanitizeCustomSkill(
   }
 }
 
-/** 导出便携插件条目：彻底排除本机开发目录插件与所有密钥设置项。 */
+/**
+ * 导出便携插件条目：排除所有密钥设置项。来自文件夹的插件附带文件内容、不含本机路径；
+ * 其文件读不出或过大时返回 null。
+ */
 export function sanitizePluginItem(
   plugin: InstalledKettuPlugin | HostSyncInstalledPlugin,
 ): PortablePluginItem | null {
-  if (plugin.development || plugin.source.kind === 'local') return null
+  const carried = 'package' in plugin ? plugin.package : null
+  const folder = plugin.source.kind === 'local' || plugin.source.kind === 'synced'
+  if (folder && !carried) return null
 
   let source: PortablePluginItem['source']
-  if (plugin.source.kind === 'kettu') {
+  if (plugin.source.kind === 'local' || plugin.source.kind === 'synced') {
+    source = { kind: 'package', name: plugin.contents.name }
+  } else if (plugin.source.kind === 'kettu') {
     source = { kind: 'kettu', id: plugin.source.id }
   } else {
     const { url } = sanitizeUrlSecrets(plugin.source.url)
@@ -1486,15 +1500,21 @@ export function sanitizePluginItem(
     ('hasNativeBinary' in plugin && plugin.hasNativeBinary === true) ||
     (plugin.contents?.servers ?? []).some((server) => server.type === 'stdio')
 
-  const stableId = source.kind === 'kettu' ? `kettu:${source.id}` : `github:${source.url}`
+  const stableId =
+    source.kind === 'package'
+      ? pluginPackageSyncId(source.name)
+      : source.kind === 'kettu'
+        ? `kettu:${source.id}`
+        : `github:${source.url}`
 
   return {
     id: stableId,
     source,
+    ...(folder && carried ? { files: cloneJson(carried.files) } : {}),
     name: plugin.contents.name,
     title: plugin.contents.title,
     version: plugin.contents.version,
-    revision: plugin.revision,
+    revision: folder && carried ? carried.digest : plugin.revision,
     origin: plugin.origin,
     enabled: Boolean(plugin.enabled),
     values: cleanValues,
@@ -1997,10 +2017,12 @@ export function exportPortableWorkspace(
 
   // 7. plugins 域
   const plugins: Record<string, PortablePluginItem> = {}
+  const failedPluginIds: string[] = []
   for (const plugin of input.plugins ?? []) {
     const clean = sanitizePluginItem(plugin)
     if (!clean) {
-      warnings.push(`Skipped local/dev plugin: ${plugin.id}`)
+      warnings.push(`Skipped plugin whose files cannot sync: ${plugin.contents.name}`)
+      failedPluginIds.push(pluginPackageSyncId(plugin.contents.name))
       continue
     }
     plugins[clean.id] = clean
@@ -2312,6 +2334,7 @@ export function exportPortableWorkspace(
     warnings,
     ...(unavailableScopes ? { unavailableScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
+    ...(failedPluginIds.length > 0 ? { failedPluginIds } : {}),
   }
 
   // 第二道纵深安全防线：断言非凭据域零敏感泄漏，并对 secrets 域执行身份私钥隔离检查

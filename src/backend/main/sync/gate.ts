@@ -101,7 +101,9 @@ export function inspectExecutableCandidate(
         ? `marketplace:${plugin.source.id}`
         : plugin.source?.kind === 'github'
           ? plugin.source.url
-          : 'unknown'
+          : plugin.source?.kind === 'package'
+            ? `files:${plugin.source.name}`
+            : 'unknown'
     return {
       kind: 'plugin_code',
       domain,

@@ -5521,7 +5521,7 @@
       },
       "plugins": {
         "name": "已安装插件清单",
-        "description": "Marketplace / GitHub 插件清单与非密钥设置；不含本地开发目录插件。"
+        "description": "已安装的插件与非密钥设置。从文件夹添加的插件连同文件一起同步，最大 5 MB。"
       },
       "memory": {
         "name": "全局、项目与 Bot 记忆",
@@ -5640,7 +5640,7 @@
       "localOnlyItem1": "主机 Ed25519/X25519 身份私钥与设备配对私钥",
       "localOnlyItem2": "Kettu 账号 OAuth 会话令牌与本地备份密钥",
       "localOnlyItem3": "本地绝对项目路径、窗口坐标与本机直连端口",
-      "localOnlyItem4": "全部完整对话副本、搜索索引与本地开发插件",
+      "localOnlyItem4": "全部完整对话副本与搜索索引",
       "howKeyGroup": "新设备如何拿密钥",
       "way1Title": "方式一：在线已配对设备免抄写转交（推荐）",
       "way1Desc": "两台电脑在线时，已配对的自有设备经 Noise 加密通道自动接收主密钥（若关闭自动信任则按 6 位安全码人工确认）。",

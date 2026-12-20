@@ -1014,9 +1014,12 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       // A 机初始化 E2EE 密钥并推送
       const { recovery } = await devA.service.enableFresh()
 
-      // 验证云端存储对象绝不包含本地开发插件或任何明文凭据
-      expect([...vault.store.keys()].some((k) => k.includes('dev-local-only'))).toBe(false)
+      // 验证云端存储对象绝不包含任何明文凭据、插件文件内容或本机路径
       const cipherDump = vault.allCiphertextUtf8()
+      expect(cipherDump).not.toContain(
+        Buffer.from('name: dev-only').toString('base64').slice(0, 12),
+      )
+      expect(cipherDump).not.toContain(devPluginDir)
       expect(cipherDump).not.toContain('sk-alice-plugin-secret')
       expect(cipherDump).not.toContain('sk-alice-provider-key')
       expect(cipherDump).not.toContain('sk-alice-header-secret')
@@ -1036,7 +1039,9 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect(plainB).toBeDefined()
       expect(plainB?.values?.mode).toBe('strict')
       expect(plainB?.values?.apiToken).toBeUndefined()
-      expect(pluginsB.some((p) => p.contents.name === 'dev-local-only')).toBe(false)
+      const folderB = pluginsB.find((p) => p.contents.name === 'dev-local-only')
+      expect(folderB?.source).toEqual({ kind: 'synced', name: 'dev-local-only' })
+      expect(folderB?.development).toBe(false)
 
       const customSkillEntryB = devB.settings
         .get()

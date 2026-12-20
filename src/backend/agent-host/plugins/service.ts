@@ -11,7 +11,13 @@ import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from '
 import path from 'node:path'
 import { FILE_EDITOR_LIMITS } from '@shared/file-editors'
 import { isAgentId, type AgentId } from '@shared/agents'
-import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
+import {
+  PLUGIN_SYNC_BYTES,
+  pluginPackageSyncId,
+  type HostSyncInstalledPlugin,
+  type HostSyncPluginItem,
+  type HostSyncPluginPackage,
+} from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
@@ -146,9 +152,48 @@ async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolea
   return false
 }
 
-/** 计算与主进程 `provider.ts` 对齐的非开发插件稳定同步标识。 */
+/** Whether a plugin came from a folder, here or on another computer, so its files sync with it. */
+const fromFolder = (source: PluginSource): boolean =>
+  source.kind === 'local' || source.kind === 'synced'
+
+/** A package's files as they sync. Paths go in the same order everywhere, as the digest does. */
+function portablePackage(files: readonly PackageFile[]): HostSyncPluginPackage {
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const hash = createHash('sha256')
+  for (const { path: at, data } of sorted) hash.update(`${at}\0${data.byteLength}\0`).update(data)
+  return {
+    digest: hash.digest('hex'),
+    files: sorted.map((file) => ({ path: file.path, dataBase64: file.data.toString('base64') })),
+  }
+}
+
+/** Whether a file is an ELF or Mach-O program, by the bytes it starts with. */
+const isProgram = (data: Buffer): boolean =>
+  data.byteLength >= 4 && [0x7f454c46, 0xcffaedfe, 0xcafebabe].includes(data.readUInt32BE(0))
+
+/** The package a synced item carries, checked as one from any other source is. */
+function carriedPackage(item: HostSyncPluginItem, name: string, appVersion: string): PluginPackage {
+  const carried = Array.isArray(item.files) ? item.files : []
+  if (carried.length > PACKAGE_LIMITS.files) throw new Error('it has too many files')
+  let bytes = 0
+  const files = carried.map(({ path: at, dataBase64 }): PackageFile => {
+    if (typeof at !== 'string' || typeof dataBase64 !== 'string')
+      throw new Error('a file is unreadable')
+    const data = Buffer.from(dataBase64, 'base64')
+    bytes += data.byteLength
+    if (bytes > PLUGIN_SYNC_BYTES) throw new Error('it is too large')
+    return { path: at, data, mode: isProgram(data) ? 0o755 : modeOf(data) }
+  })
+  if (portablePackage(files).digest !== item.revision)
+    throw new Error('its files are not the ones sent')
+  const pkg = readPackage(files, appVersion)
+  if (pkg.contents.name !== name) throw new Error(`it is the plugin ${pkg.contents.name}`)
+  return pkg
+}
+
+/** 计算与主进程 `provider.ts` 对齐的、按来源识别的插件稳定同步标识。 */
 function stablePluginSyncId(source: PluginSource): string | null {
-  if (source.kind === 'local') return null
+  if (source.kind === 'local' || source.kind === 'synced') return null
   if (source.kind === 'kettu') return `kettu:${source.id}`
   try {
     const parsed = new URL(source.url)
@@ -307,6 +352,7 @@ function sourceKey(source: PluginSource, platform: Platform): string {
     return `local:${pathKey(resolved, platform)}`
   }
   if (source.kind === 'kettu') return `kettu:${source.id}`
+  if (source.kind === 'synced') return `synced:${source.name}`
   const github = githubSource(source.url)
   return github
     ? `github:${github.owner}/${github.repo}/${github.path}`.toLowerCase()
@@ -856,7 +902,8 @@ export class PluginsService {
   async inspect(source: PluginSource): Promise<PluginPlan> {
     const fetched = await this.fetch(source)
     const file = await this.load()
-    const id = pluginId(source, this.platform)
+    const replaced = this.replacedBy(file, source, fetched.pkg.contents.name)
+    const id = replaced?.id ?? pluginId(source, this.platform)
     const token = randomUUID()
     for (const [key, plan] of this.plans) {
       if (this.now() - plan.at >= PLAN_MS) this.plans.delete(key)
@@ -868,7 +915,7 @@ export class PluginsService {
       token,
       source,
       contents: fetched.pkg.contents,
-      replaces: file.plugins[id] ? id : null,
+      replaces: replaced?.id ?? null,
       // Older clients keep Install off for any reason given here.
       blocked: null,
       skipped: taken(id, fetched.pkg.contents.skills, skills),
@@ -888,9 +935,9 @@ export class PluginsService {
         this.plans.delete(token)
         throw notFound(t('plugins.noPlan'))
       }
-      const id = pluginId(plan.source, this.platform)
       const file = await this.load()
-      const before = file.plugins[id]
+      const before = this.replacedBy(file, plan.source, plan.pkg.contents.name)
+      const id = before?.id ?? pluginId(plan.source, this.platform)
       const record = await this.put(id, plan.source, plan, before, false)
       this.plans.delete(token)
       if (plan.source.kind === 'kettu' && record.revision) {
@@ -898,6 +945,56 @@ export class PluginsService {
       }
       return this.installed(record)
     })
+  }
+
+  /**
+   * The installed plugin a source's package takes the place of: the one from that source, and for
+   * a folder also the copy of the same plugin another computer sent.
+   */
+  private replacedBy(
+    file: PluginsFile,
+    source: PluginSource,
+    name: string,
+  ): PluginRecord | undefined {
+    const key = sourceKey(source, this.platform)
+    const records = Object.values(file.plugins)
+    return (
+      records.find((record) => sourceKey(record.source, this.platform) === key) ??
+      (source.kind === 'local'
+        ? records.find((record) => record.source.kind === 'synced' && record.contents.name === name)
+        : undefined)
+    )
+  }
+
+  /** The plugin of a name that came from a folder; of several, the one installed last syncs. */
+  private folderPlugin(file: PluginsFile, name: string): PluginRecord | undefined {
+    return Object.values(file.plugins)
+      .filter((record) => fromFolder(record.source) && record.contents.name === name)
+      .sort((a, b) => b.installedAt - a.installedAt || (a.id < b.id ? -1 : 1))[0]
+  }
+
+  /** The files of a plugin from a folder as they sync, or null with the reason logged. */
+  private async packageToSync(record: PluginRecord): Promise<HostSyncPluginPackage | null> {
+    try {
+      return portablePackage(
+        await readPackageFolder(this.packageDir(record), {
+          files: PACKAGE_LIMITS.files,
+          bytes: PLUGIN_SYNC_BYTES,
+        }),
+      )
+    } catch (error) {
+      this.deps.log('warn', `Could not sync the plugin ${record.contents.name}: ${logText(error)}`)
+      return null
+    }
+  }
+
+  /** Changes with any plugin installed, removed or set otherwise. */
+  installedFingerprint(): string {
+    const hash = createHash('sha256')
+    for (const record of Object.values(this.data?.plugins ?? {})) {
+      hash.update(`${record.id}\0${record.dir}\0${record.enabled}\0${record.updatedAt}\n`)
+    }
+    return hash.digest('hex')
   }
 
   /** Removes a plugin with every item it brought and its own folder. */
@@ -960,21 +1057,23 @@ export class PluginsService {
     )
     const out: HostSyncInstalledPlugin[] = []
     for (const record of records) {
-      const base = this.installed(record)
-      if (record.development || record.source.kind === 'local') {
-        out.push(base)
-        continue
-      }
+      const folder = fromFolder(record.source)
+      if (folder && this.folderPlugin(file, record.contents.name) !== record) continue
       const hasStdio = record.contents.servers.some((server) => server.type === 'stdio')
       const hasNativeBinary = hasStdio || (await packageDirHasNativeBinary(this.packageDir(record)))
-      out.push(hasNativeBinary ? { ...base, hasNativeBinary: true } : base)
+      out.push({
+        ...this.installed(record),
+        ...(hasNativeBinary ? { hasNativeBinary: true } : {}),
+        ...(folder ? { package: await this.packageToSync(record) } : {}),
+      })
     }
     return out
   }
 
   /**
    * 应用来自云同步的便携插件条目（已通过主进程 S6 门禁校验）：
-   * - 已有非开发插件：仅合并更新非密钥设置、`toolAgents`、`channelKinds` 与启停态，严禁覆盖或清空本机密钥；
+   * - 已有插件：仅合并更新非密钥设置、`toolAgents`、`channelKinds` 与启停态，严禁覆盖或清空本机密钥；
+   * - 来自文件夹的插件：条目自带文件，按名称匹配并更新到同一份内容；
    * - 远端新增插件：按 `source` 走既有插件下载与安全校验管线安装，并校验能力未超出已审批范围后恢复非密钥设置；
    * - 任何单插件下载/安装失败均捕获为清晰告警，绝不阻断其余同步项。
    */
@@ -982,7 +1081,8 @@ export class PluginsService {
     item: HostSyncPluginItem,
   ): Promise<{ status: 'installed' | 'updated' | 'skipped'; warning?: string }> {
     return this.queued(async () => {
-      const source = item.source
+      const { source } = item
+      if (source?.kind === 'package') return this.syncPackageLocked(item, source.name)
       if (!source || (source.kind !== 'kettu' && source.kind !== 'github')) {
         return {
           status: 'skipped',
@@ -994,28 +1094,17 @@ export class PluginsService {
       let record =
         file.plugins[targetId] ??
         Object.values(file.plugins).find(
-          (candidate) =>
-            !candidate.development &&
-            candidate.source.kind !== 'local' &&
-            stablePluginSyncId(candidate.source) === item.id,
+          (candidate) => stablePluginSyncId(candidate.source) === item.id,
         )
 
       if (record) {
-        if (record.development || record.source.kind === 'local') {
+        if (fromFolder(record.source)) {
           return {
             status: 'skipped',
             warning: `Skipped local development plugin during sync: ${record.id}`,
           }
         }
-        const merged = this.mergeNonSecretSettingsLocked(record, item)
-        const enabledChanged = await this.setEnabledLocked(record, Boolean(item.enabled))
-        if (merged.changed || enabledChanged) {
-          this.touch(record)
-          for (const key of merged.settingKeys) {
-            await this.deps.settingChanged?.(record.id, key)
-          }
-          this.save()
-        }
+        await this.settleSyncedLocked(record, item)
         return { status: 'updated' }
       }
 
@@ -1024,26 +1113,12 @@ export class PluginsService {
       try {
         fetched = await this.fetch(source)
       } catch (error) {
-        const message = `Failed to download synced plugin ${item.id}: ${logText(error)}`
-        this.deps.log('warn', message)
-        return { status: 'skipped', warning: message }
+        return this.syncSkipped(`Failed to download synced plugin ${item.id}: ${logText(error)}`)
       }
-
-      // 纵深防线：核对实际下载包的能力未超出 S6 审批清单，防范远端包能力膨胀绕过门禁
-      const actualHasScript = fetched.pkg.contents.script !== null
-      const actualHasNative =
-        fetched.pkg.contents.servers.some((server) => server.type === 'stdio') ||
-        fetched.pkg.files.some((entry) => isNativeBinaryPackagePath(entry.path))
-      const approvedPerms = new Set(item.permissions ?? [])
-      const extraPerms = fetched.pkg.contents.permissions.filter((perm) => !approvedPerms.has(perm))
-      if (
-        (actualHasScript && !item.hasScript) ||
-        (actualHasNative && !item.hasNativeBinary) ||
-        extraPerms.length > 0
-      ) {
-        const message = `Refused to install synced plugin ${item.id}: package capabilities exceed approved manifest`
-        this.deps.log('warn', message)
-        return { status: 'skipped', warning: message }
+      if (this.exceedsApproved(item, fetched.pkg)) {
+        return this.syncSkipped(
+          `Refused to install synced plugin ${item.id}: package capabilities exceed approved manifest`,
+        )
       }
 
       try {
@@ -1052,39 +1127,90 @@ export class PluginsService {
           this.deps.count?.(source.id, record.revision, 'install')
         }
       } catch (error) {
-        const message = `Failed to install synced plugin ${item.id}: ${logText(error)}`
-        this.deps.log('warn', message)
-        return { status: 'skipped', warning: message }
+        return this.syncSkipped(`Failed to install synced plugin ${item.id}: ${logText(error)}`)
       }
-
-      const merged = this.mergeNonSecretSettingsLocked(record, item)
-      const enabledChanged = await this.setEnabledLocked(record, Boolean(item.enabled))
-      if (merged.changed || enabledChanged) {
-        this.touch(record)
-        for (const key of merged.settingKeys) {
-          await this.deps.settingChanged?.(record.id, key)
-        }
-        this.save()
-      }
+      await this.settleSyncedLocked(record, item)
       return { status: 'installed' }
     })
   }
 
   /**
-   * 同步卸载远端已删除的非本地开发插件；绝不误删本地开发目录插件。
+   * Installs a plugin that came from a folder on another computer, from the files its item
+   * carries, or brings the copy here to the same files. A copy whose files change no longer
+   * matches the folder it was added from here, if any, so it stops being one to reload.
+   */
+  private async syncPackageLocked(
+    item: HostSyncPluginItem,
+    name: string,
+  ): Promise<{ status: 'installed' | 'updated' | 'skipped'; warning?: string }> {
+    const file = await this.load()
+    const before = this.folderPlugin(file, name)
+    const same = before && (await this.packageToSync(before))?.digest === item.revision
+    let record = before
+    if (!record || !same) {
+      try {
+        const pkg = carriedPackage(item, name, this.deps.appVersion)
+        if (this.exceedsApproved(item, pkg)) {
+          return this.syncSkipped(
+            `Refused to install synced plugin ${item.id}: package capabilities exceed approved manifest`,
+          )
+        }
+        const source: PluginSource = { kind: 'synced', name }
+        let id = before?.id ?? pluginId(source, this.platform)
+        // Taken by a plugin that came this way once and was renamed since.
+        if (!before && file.plugins[id]) id = `p${randomBytes(6).toString('hex')}`
+        record = await this.put(id, source, { pkg, revision: null, origin: null }, before, false)
+      } catch (error) {
+        return this.syncSkipped(`Failed to install synced plugin ${item.id}: ${logText(error)}`)
+      }
+    }
+    await this.settleSyncedLocked(record, item)
+    return { status: before ? 'updated' : 'installed' }
+  }
+
+  private syncSkipped(warning: string): { status: 'skipped'; warning: string } {
+    this.deps.log('warn', warning)
+    return { status: 'skipped', warning }
+  }
+
+  /** 纵深防线：核对实际包的能力未超出 S6 审批清单，防范远端包能力膨胀绕过门禁。 */
+  private exceedsApproved(item: HostSyncPluginItem, pkg: PluginPackage): boolean {
+    const hasNative =
+      pkg.contents.servers.some((server) => server.type === 'stdio') ||
+      pkg.files.some((entry) => isNativeBinaryPackagePath(entry.path))
+    const approved = new Set(item.permissions ?? [])
+    return (
+      (pkg.contents.script !== null && !item.hasScript) ||
+      (hasNative && !item.hasNativeBinary) ||
+      pkg.contents.permissions.some((permission) => !approved.has(permission))
+    )
+  }
+
+  /** Gives a synced plugin the settings and the switch its item has. */
+  private async settleSyncedLocked(record: PluginRecord, item: HostSyncPluginItem): Promise<void> {
+    const merged = this.mergeNonSecretSettingsLocked(record, item)
+    const enabledChanged = await this.setEnabledLocked(record, Boolean(item.enabled))
+    if (!merged.changed && !enabledChanged) return
+    this.touch(record)
+    for (const key of merged.settingKeys) await this.deps.settingChanged?.(record.id, key)
+    this.save()
+  }
+
+  /**
+   * 同步卸载远端已删除的插件。来自文件夹的插件只移除已安装的副本，绝不触碰用户的源文件夹。
    */
   syncRemove(stableId: string): Promise<{ removed: boolean; warning?: string }> {
     return this.queued(async () => {
       const file = await this.load()
-      const target = Object.values(file.plugins).find(
-        (candidate) =>
-          !candidate.development &&
-          candidate.source.kind !== 'local' &&
-          stablePluginSyncId(candidate.source) === stableId,
+      // Every copy of a folder's plugin goes, or the next one would sync in its place.
+      const targets = Object.values(file.plugins).filter((candidate) =>
+        fromFolder(candidate.source)
+          ? pluginPackageSyncId(candidate.contents.name) === stableId
+          : stablePluginSyncId(candidate.source) === stableId,
       )
-      if (!target) return { removed: false }
+      if (targets.length === 0) return { removed: false }
       try {
-        await this.uninstallLocked(target.id)
+        for (const target of targets) await this.uninstallLocked(target.id)
         return { removed: true }
       } catch (error) {
         const message = `Failed to uninstall synced plugin ${stableId}: ${logText(error)}`
@@ -1169,7 +1295,7 @@ export class PluginsService {
       const file = await this.load()
       const records = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
       for (const record of records) {
-        if (record.development) continue
+        if (fromFolder(record.source)) continue
         try {
           await this.update(record, false)
           record.updateError = null
@@ -1353,6 +1479,8 @@ export class PluginsService {
       ? { dir: was.dir, version: was.contents.version, revision: record.revision }
       : null
     const stale = record.previous?.dir
+    record.source = source
+    record.development = source.kind === 'local'
     record.previous = keep && old ? old : null
     record.revision = fetched.revision
     record.origin = fetched.origin
@@ -1560,6 +1688,7 @@ export class PluginsService {
 
   /** A source's package, read and checked. */
   private async fetch(source: PluginSource): Promise<Fetched> {
+    if (source.kind === 'synced') throw new HostError('invalid_params', t('plugins.notDevelopment'))
     if (source.kind === 'local') {
       const info = await stat(source.path).catch(() => null)
       if (!info?.isDirectory()) {

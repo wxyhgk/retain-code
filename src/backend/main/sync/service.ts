@@ -68,6 +68,8 @@ const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
 /** How long after a change here it is synced, so that several changes go in one run. */
 const CHANGE_SYNC_MS = 3_000
+/** The most ciphertext a notice to the other computers carries. */
+const MAX_PUSHED_BYTES = 1024 * 1024
 /** How often a computer syncs besides, for what no change announced and notices it missed. */
 const PERIODIC_SYNC_MS = 5 * 60_000
 const LOCAL_ACCOUNT_FALLBACK = '__local__'
@@ -362,7 +364,9 @@ function extractConflictPreview(value: unknown): string {
     const rec = value as Record<string, unknown>
     if (typeof rec.content === 'string') return rec.content
     try {
-      return JSON.stringify(value, null, 2)
+      // A plugin's files are no text to compare; its version and revision tell two apart.
+      const shown = rec.files !== undefined && rec.hasScript !== undefined
+      return JSON.stringify(shown ? { ...rec, files: undefined } : value, null, 2)
     } catch {
       return String(value)
     }
@@ -555,6 +559,7 @@ export class ConfigSyncService {
   /** 已安装或启停的第三方同步后端插件列表发生变化时，实时刷新并推送下拉列表状态。 */
   async onPluginBackendsChanged(): Promise<void> {
     if (this.stopped) return
+    this.syncSoon()
     await this.ensureLoaded()
     await this.emitChanged()
   }
@@ -1309,6 +1314,13 @@ export class ConfigSyncService {
         ) {
           return
         }
+        // A peer syncs when told and reads no item from here, so a large one, such as a plugin's
+        // files, is named without its content: the channel refuses more than 4 MB.
+        const inline =
+          notification.changes.reduce(
+            (sum, entry) => sum + (entry.ciphertext?.byteLength ?? 0),
+            0,
+          ) <= MAX_PUSHED_BYTES
         const wire: RemoteSyncPeerNotificationWire = {
           accountId: notification.accountId,
           sourceDeviceId: notification.sourceDeviceId,
@@ -1321,7 +1333,7 @@ export class ConfigSyncService {
             deleted: entry.deleted,
             ...(entry.etag !== undefined ? { etag: entry.etag } : {}),
             ...(entry.schemaVersion !== undefined ? { schemaVersion: entry.schemaVersion } : {}),
-            ...(entry.ciphertext !== undefined
+            ...(inline && entry.ciphertext !== undefined
               ? { ciphertextBase64: Buffer.from(entry.ciphertext).toString('base64') }
               : {}),
             updatedAt: entry.updatedAt,

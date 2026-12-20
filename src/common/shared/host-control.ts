@@ -813,6 +813,8 @@ export type HostToMain =
       syncBackends: PluginSyncBackendInfo[]
       permissions: Record<string, string[]>
       titles?: Record<string, string>
+      /** Changes with any installed plugin, so a change to one is sent on to other computers. */
+      installed?: string
     }
   // agent-host 回传第三方同步后端插件执行 `sync.*` 事件的校验结果。
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }

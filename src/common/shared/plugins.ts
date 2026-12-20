@@ -239,6 +239,7 @@ export type PluginSource =
   | { kind: 'local'; path: string } // a folder on the host with a plugin.json; in development
   | { kind: 'github'; url: string } // a repository or one folder in it, on github.com
   | { kind: 'kettu'; id: string } // a listing of the Kettu Marketplace, at its current version
+  | { kind: 'synced'; name: string } // a folder's plugin, copied here from another computer of the account
 
 /** The kinds of item the `sh.kettu/` folder holds, by its subfolder's name. */
 export const PLUGIN_FOLDERS = ['commands', 'roles', 'workflows', 'themes', 'templates'] as const
@@ -578,7 +579,7 @@ export interface PluginAvailableUpdate {
 export interface InstalledKettuPlugin {
   id: string
   source: PluginSource
-  /** Added from a folder: only on this host, changed by Reload. */
+  /** Added from a folder on this host, whose changes Reload brings in. */
   development: boolean
   enabled: boolean
   installedAt: number

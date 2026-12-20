@@ -5606,7 +5606,7 @@
       },
       "plugins": {
         "name": "Installed plugin manifest",
-        "description": "Marketplace and GitHub plugin list plus non-secret settings; excludes local dev plugins."
+        "description": "Your plugins and their non-secret settings. One added from a folder syncs with its files, up to 5 MB."
       },
       "memory": {
         "name": "Global, project & Bot memories",
@@ -5726,7 +5726,7 @@
       "localOnlyItem1": "Host Ed25519/X25519 identity keys and device private keys",
       "localOnlyItem2": "Kettu account OAuth session tokens and local backup keys",
       "localOnlyItem3": "Local absolute project paths, window bounds and direct ports",
-      "localOnlyItem4": "Full conversation transcripts, search indexes and local dev plugins",
+      "localOnlyItem4": "Full conversation transcripts and search indexes",
       "howKeyGroup": "How new devices get your key",
       "way1Title": "Option 1: Online paired-device transfer (Recommended)",
       "way1Desc": "When both computers are online, already-paired devices receive the key automatically over Noise (or confirm a 6-digit code if manual approval is enabled).",

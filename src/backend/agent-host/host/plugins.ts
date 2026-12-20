@@ -463,7 +463,8 @@ export class HostPlugins {
   pushPluginState(): void {
     const syncBackends = this._plugins.syncBackends(this.core.settings.locale)
     const { permissions, titles } = this._plugins.pluginPermissionSnapshot()
-    const payload = { syncBackends, permissions, titles }
+    const installed = this._plugins.installedFingerprint()
+    const payload = { syncBackends, permissions, titles, installed }
     const serialized = JSON.stringify(payload)
     if (serialized === this.lastPluginStateJson) return
     this.lastPluginStateJson = serialized

@@ -75,12 +75,40 @@ export interface HostSyncCustomSkillItem {
 export interface HostSyncInstalledPlugin extends InstalledKettuPlugin {
   /** 插件包内是否包含原生二进制或本地 stdio MCP 命令。 */
   hasNativeBinary?: boolean
+  /**
+   * The files of a plugin that came from a folder, which no other computer could fetch itself.
+   * Null when they could not be read or are too many, which is not the same as being removed.
+   */
+  package?: HostSyncPluginPackage | null
 }
 
-/** 经 provider 脱敏后的便携插件条目（不含本地开发插件与任何密钥设置）。 */
+/** One file of a synced plugin; whether it runs is told from its first bytes, as no mode syncs. */
+export interface HostSyncPluginFile {
+  path: string
+  dataBase64: string
+}
+
+/** A plugin's files in the order of their paths, so every computer writes the same item. */
+export interface HostSyncPluginPackage {
+  digest: string
+  files: HostSyncPluginFile[]
+}
+
+/** The most a folder's plugin may hold to sync: an item is at most 8 MB, and base64 adds a third. */
+export const PLUGIN_SYNC_BYTES = 5 * 1024 * 1024
+
+/** What a plugin from a folder is synced by: its name, since its path means nothing elsewhere. */
+export const pluginPackageSyncId = (name: string): string => `package:${name}`
+
+/** 经 provider 脱敏后的便携插件条目（本地目录插件附带文件内容；不含任何密钥设置）。 */
 export interface HostSyncPluginItem {
   id: string
-  source: { kind: 'kettu'; id: string } | { kind: 'github'; url: string }
+  source:
+    | { kind: 'kettu'; id: string }
+    | { kind: 'github'; url: string }
+    | { kind: 'package'; name: string }
+  /** The files of a `package` source, whose digest is the item's revision. */
+  files?: HostSyncPluginFile[]
   name: string
   title: string
   version: string | null

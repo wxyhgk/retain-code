@@ -602,6 +602,7 @@
       "license": "许可证",
       "format": "格式",
       "formatValue": "Agent Plugins，Kettu {{version}}",
+      "synced": "你账号下的另一台电脑",
       "versionWaits": "{{version}} · {{next}} 在等你确认",
       "scriptYes": "是，在沙箱里"
     },

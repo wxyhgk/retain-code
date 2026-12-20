@@ -94,6 +94,21 @@ describe('executable asset confirmation gate', () => {
     expect(pluginCandidate?.kind).toBe('plugin_code')
     expect(pluginCandidate?.permissions).toEqual(['tools', 'network:api.example.com'])
 
+    // Approval of a plugin sent with its files holds only for those files, by their digest.
+    const sent = (revision: string) =>
+      inspectExecutableCandidate(
+        'plugins',
+        'package:script-tool',
+        {
+          ...scriptPlugin,
+          id: 'package:script-tool',
+          source: { kind: 'package', name: 'script-tool' },
+          revision,
+        },
+        'dev_a',
+      )
+    expect(sent('digest-1')?.payload).not.toEqual(sent('digest-2')?.payload)
+
     const wf: PortableWorkflowItem = {
       id: 'wf-release',
       name: 'Release Pipeline',

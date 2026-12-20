@@ -1113,7 +1113,9 @@ export class ExtensionTools {
           ? `kettu:${p.source.id}`
           : p.source.kind === 'github'
             ? p.source.url
-            : p.source.path
+            : p.source.kind === 'synced'
+              ? `synced:${p.source.name}`
+              : p.source.path
       return {
         id: p.id,
         name: p.contents.name,

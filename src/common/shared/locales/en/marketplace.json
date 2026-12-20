@@ -627,6 +627,7 @@
       "license": "License",
       "format": "Format",
       "formatValue": "Agent Plugins, Kettu {{version}}",
+      "synced": "Another computer of your account",
       "versionWaits": "{{version}} · {{next}} waits for you",
       "scriptYes": "Yes, in a sandbox"
     },

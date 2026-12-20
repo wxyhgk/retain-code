@@ -2487,6 +2487,7 @@ export class ConfigSyncManager {
     const dirtyKeys = new Set<string>()
     const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
     const failedThemeIds = new Set<string>(exported.failedThemeIds ?? [])
+    const failedPluginIds = new Set<string>(exported.failedPluginIds ?? [])
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!this.enabledDomains.has(domain)) continue
@@ -2573,6 +2574,7 @@ export class ConfigSyncManager {
         if (entry.record.domain !== domain) continue
         if (seenItemIds.has(entry.record.itemId)) continue
         if (domain === 'themes' && failedThemeIds.has(entry.record.itemId)) continue
+        if (domain === 'plugins' && failedPluginIds.has(entry.record.itemId)) continue
         if (!this.isItemEnabled(domain, entry.record.itemId, entry.record.value)) continue
         if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
         if (

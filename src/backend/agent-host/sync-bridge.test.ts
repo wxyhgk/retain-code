@@ -2,7 +2,7 @@
 // 覆盖 plugins、skills.custom、optional.bots、optional.routines、optional.providers 的
 // 真实读取、安全应用、删除同步、广播事件与单模块故障降级隔离。
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -13,6 +13,7 @@ import type { AgentProvidersConfig } from '@shared/agent-providers'
 import { DEFAULT_BOT_LIMITS, type BotRemoteAnswer } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { decodeSyncItemId, encodeSyncItemId, isValidSyncItemId } from '@shared/config-sync'
+import { PLUGIN_SYNC_BYTES } from '@shared/config-sync-bridge'
 import type {
   HostSyncBotPersonaItem,
   HostSyncCustomSkillItem,
@@ -695,6 +696,158 @@ describe('AgentHostSyncBridge', () => {
     } finally {
       await h.dispose()
     }
+  })
+
+  describe('a plugin added from a folder', () => {
+    const write = async (dir: string, text: string, name = 'my-viewer'): Promise<void> => {
+      await mkdir(path.join(dir, 'skills', 'view'), { recursive: true })
+      const manifest = {
+        $schema: SCHEMA,
+        name,
+        version: '1.0.0',
+        extensions: { 'sh.kettu': { format: 1 } },
+      }
+      await writeFile(path.join(dir, 'plugin.json'), JSON.stringify(manifest))
+      await writeFile(
+        path.join(dir, 'skills', 'view', 'SKILL.md'),
+        `---\nname: view\ndescription: View.\n---\n${text}\n`,
+      )
+    }
+    type Harness = Awaited<ReturnType<typeof createTestHarness>>
+    const addFolder = async (h: Harness, dir: string) =>
+      h.plugins.install((await h.plugins.inspect({ kind: 'local', path: dir })).token)
+    const itemOf = async (h: Harness): Promise<HostSyncPluginItem> => {
+      const { plugins } = exportPortableWorkspace({
+        plugins: (await h.bridge.readSnapshot()).plugins,
+      })
+      return plugins['package:my-viewer']!
+    }
+    const shown = async (h: Harness) =>
+      (await h.plugins.list()).map(({ contents, source, enabled }) => [
+        contents.name,
+        source.kind,
+        enabled,
+      ])
+
+    it('installs, updates, turns off and leaves on the other computer', async () => {
+      const a = await createTestHarness()
+      const b = await createTestHarness()
+      try {
+        const dir = path.join(a.userDataPath, 'source')
+        await write(dir, 'One')
+        const installed = await addFolder(a, dir)
+        const first = await itemOf(a)
+
+        await b.bridge.applyChanges({ pluginUpserts: [first] })
+        expect(await shown(b)).toEqual([['my-viewer', 'synced', true]])
+        // What it holds now is the very item that came, or the two would send it back and forth.
+        expect(await itemOf(b)).toEqual(first)
+
+        await write(dir, 'Two')
+        await a.plugins.reload(installed.id)
+        const second = await itemOf(a)
+        expect(second.revision).not.toBe(first.revision)
+        await b.bridge.applyChanges({ pluginUpserts: [{ ...second, enabled: false }] })
+        expect(await itemOf(b)).toEqual({ ...second, enabled: false })
+
+        const res = await b.bridge.applyChanges({ pluginDeletes: ['package:my-viewer'] })
+        expect(res.warnings).toEqual([])
+        expect(await shown(b)).toEqual([])
+      } finally {
+        await a.dispose()
+        await b.dispose()
+      }
+    })
+
+    it('takes the place of the same plugin added there, and leaves its folder alone', async () => {
+      const a = await createTestHarness()
+      const b = await createTestHarness()
+      try {
+        const dirA = path.join(a.userDataPath, 'source')
+        const dirB = path.join(b.userDataPath, 'source')
+        await write(dirA, 'Same')
+        await write(dirB, 'Same')
+        await addFolder(a, dirA)
+        const own = await addFolder(b, dirB)
+        expect(await itemOf(b)).toEqual(await itemOf(a))
+        await b.bridge.applyChanges({ pluginUpserts: [await itemOf(a)] })
+        expect(await shown(b)).toEqual([['my-viewer', 'local', true]])
+
+        await write(dirA, 'Newer')
+        await a.plugins.reload((await a.plugins.list())[0]!.id)
+        await b.bridge.applyChanges({ pluginUpserts: [await itemOf(a)] })
+        expect(await shown(b)).toEqual([['my-viewer', 'synced', true]])
+        expect((await b.plugins.list())[0]!.id).toBe(own.id)
+        expect(await readFile(path.join(dirB, 'skills', 'view', 'SKILL.md'), 'utf8')).toContain(
+          'Same',
+        )
+
+        // Added from the folder again, it is the one to reload once more, and still only one.
+        await addFolder(b, dirB)
+        expect(await shown(b)).toEqual([['my-viewer', 'local', true]])
+        await b.bridge.applyChanges({ pluginDeletes: ['package:my-viewer'] })
+        expect(await shown(b)).toEqual([])
+        expect(existsSync(path.join(dirB, 'plugin.json'))).toBe(true)
+      } finally {
+        await a.dispose()
+        await b.dispose()
+      }
+    })
+
+    it('refuses files that are not the ones named, leave the package, or ask for more', async () => {
+      const a = await createTestHarness()
+      const b = await createTestHarness()
+      try {
+        const dir = path.join(a.userDataPath, 'source')
+        await write(dir, 'One')
+        await addFolder(a, dir)
+        const item = await itemOf(a)
+        const extra = { path: '../../escaped.txt', dataBase64: 'aGk=' }
+        const resealed = (files: HostSyncPluginItem['files']): HostSyncPluginItem => {
+          const hash = createHash('sha256')
+          for (const file of files ?? []) {
+            const data = Buffer.from(file.dataBase64, 'base64')
+            hash.update(`${file.path}\0${data.byteLength}\0`).update(data)
+          }
+          return { ...item, files, revision: hash.digest('hex') }
+        }
+        const native = { path: 'bin/helper.node', dataBase64: 'f0VMRg==' }
+        const refused: HostSyncPluginItem[] = [
+          { ...item, files: item.files!.slice(1) },
+          { ...item, files: undefined },
+          resealed([extra, ...item.files!]),
+          resealed([native, ...item.files!]),
+          { ...item, source: { kind: 'package', name: 'another' } },
+        ]
+        for (const bad of refused) {
+          const res = await b.bridge.applyChanges({ pluginUpserts: [bad] })
+          expect(res.outcomes?.pluginUpserts?.[0]?.status).toBe('failed')
+          expect(await shown(b)).toEqual([])
+        }
+        // The re-sealed item itself is sound: with its native file declared, it installs.
+        const declared = { ...resealed([native, ...item.files!]), hasNativeBinary: true }
+        await b.bridge.applyChanges({ pluginUpserts: [declared] })
+        expect(await shown(b)).toEqual([['my-viewer', 'synced', true]])
+      } finally {
+        await a.dispose()
+        await b.dispose()
+      }
+    })
+
+    it('is not reported as removed when it is too large to send', async () => {
+      const a = await createTestHarness()
+      try {
+        const dir = path.join(a.userDataPath, 'source')
+        await write(dir, 'One')
+        await writeFile(path.join(dir, 'big.bin'), randomBytes(PLUGIN_SYNC_BYTES + 1))
+        await addFolder(a, dir)
+        const { plugins } = await a.bridge.readSnapshot()
+        expect(plugins.map((plugin) => plugin.package)).toEqual([null])
+        expect(exportPortableWorkspace({ plugins }).failedPluginIds).toEqual(['package:my-viewer'])
+      } finally {
+        await a.dispose()
+      }
+    })
   })
 
   it('skills.custom 域：纯文本目录导出跳过软链与二进制、落盘拦截路径穿越与二进制、支持删除与刷新', async () => {
