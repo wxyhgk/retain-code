@@ -14,6 +14,18 @@ export function isDraftBrowserSession(id: string): boolean {
   return id.startsWith(DRAFT_BROWSER_PREFIX) && id.length > DRAFT_BROWSER_PREFIX.length
 }
 
+/** The rest of a draft's key when it has no project: the host it is on, or `local`. */
+export const DRAFT_NO_PROJECT_PREFIX = `${DRAFT_BROWSER_PREFIX}no-project:`
+
+const DRAFT_HOST = /^(?:kettu-host:([0-9a-f]{32}):|no-project:([0-9a-f]{32})$)/
+
+/** The remote host a draft New session is on, which its key names, or null for this computer. */
+export function draftBrowserHost(id: string): string | null {
+  if (!isDraftBrowserSession(id)) return null
+  const match = DRAFT_HOST.exec(id.slice(DRAFT_BROWSER_PREFIX.length))
+  return match?.[1] ?? match?.[2] ?? null
+}
+
 /**
  * Reconciles active draft browser context keys against previously tracked ones, returning the
  * sorted active list and any stale draft keys that left draft mode and must be closed/reclaimed.

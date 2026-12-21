@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { Project } from '@shared/agent-host'
-import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
+import { DRAFT_BROWSER_PREFIX, DRAFT_NO_PROJECT_PREFIX } from '@shared/browser'
 import {
   applyManualFloatingBoardChange,
   applyNewSessionFloatingBoardDefault,
@@ -347,7 +347,7 @@ export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTa
 
 // No session id takes these forms, so New session's and task pages' panels have keys of their own.
 const NEW_SESSION_PANEL = DRAFT_BROWSER_PREFIX
-const NEW_SESSION_NO_PROJECT_PANEL = `${NEW_SESSION_PANEL}no-project:`
+const NEW_SESSION_NO_PROJECT_PANEL = DRAFT_NO_PROJECT_PREFIX
 const LOCAL_PANEL_HOST = 'local'
 const TASK_PANEL = 'task:'
 const BOT_PANEL = 'bot:'

@@ -21,7 +21,12 @@ import {
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
-import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
+import {
+  BROWSER_PARTITION,
+  draftBrowserHost,
+  isDraftBrowserSession,
+  sessionBrowserTabsOf,
+} from '@shared/browser'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardKettuFetch } from '@shared/kettu-hosts'
@@ -835,7 +840,7 @@ async function start(): Promise<void> {
     hostOf: (sessionId) =>
       remoteBrowserRef?.hostOf(sessionId) ??
       hostSessionsRef.current?.hostOfSession(sessionId) ??
-      null,
+      draftBrowserHost(sessionId),
     proxyPort: (hostId, upstream) =>
       remoteHostRef?.browseProxy(hostId, upstream) ?? Promise.resolve(null),
     upstream: async () => {

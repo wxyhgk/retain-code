@@ -20,6 +20,7 @@ import {
   customViewportFor,
   desktopViewportFor,
   DRAFT_BROWSER_PREFIX,
+  draftBrowserHost,
   effectiveBrowserPanelEngine,
   EXTERNAL_BROWSER_TAB_ID,
   EXTERNAL_CHROME_ERROR_CODES,
@@ -1045,5 +1046,21 @@ describe('browser side-panel tab availability across external engine switches (#
         readOnly: true,
       }),
     ).toBe(true)
+  })
+})
+
+describe('the host of a draft New session', () => {
+  const HOST = 'b75f0eeb1151518396f971a5509821ca'
+
+  it('is the one its project or its lack of one names', () => {
+    expect(draftBrowserHost(`new-session:kettu-host:${HOST}:/workspace/demo`)).toBe(HOST)
+    expect(draftBrowserHost(`new-session:no-project:${HOST}`)).toBe(HOST)
+  })
+
+  it('is this computer for its own projects and for sessions', () => {
+    expect(draftBrowserHost('new-session:/repo')).toBeNull()
+    expect(draftBrowserHost('new-session:no-project:local')).toBeNull()
+    expect(draftBrowserHost(`new-session:/repo/kettu-host:${HOST}:/x`)).toBeNull()
+    expect(draftBrowserHost(`kettu-host:${HOST}:/workspace/demo`)).toBeNull()
   })
 })
