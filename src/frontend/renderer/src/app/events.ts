@@ -66,6 +66,8 @@ export type AppEvent =
   | { kind: 'run-in-terminal'; panel: string; command: string }
   // A new terminal starting in `folder`, relative to the side panel's project.
   | { kind: 'open-terminal'; panel: string; folder: string; projectPath?: string }
+  // A program in another computer's terminal asked for a web page.
+  | { kind: 'open-terminal-page'; terminalId: string; url: string }
   | { kind: 'sign-in-terminal'; panel: string; command: string; agentId: string }
   // The sign-in command's terminal exited, on the host `hostId` (null for this computer).
   | { kind: 'sign-in-finished'; agentId: string; hostId: string | null }

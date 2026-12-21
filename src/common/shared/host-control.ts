@@ -864,6 +864,8 @@ export type MainToTerminalHost =
       proxy?: ProxySettings
       projects: string[]
       authCommands: string[]
+      /** The app's data folder, for the script that opens pages; without it none is written. */
+      dataDir?: string
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
     }

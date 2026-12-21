@@ -516,6 +516,7 @@ export class Hosts {
         proxy: options.settings().proxy,
         projects: this.projects,
         authCommands: this.authCommands,
+        dataDir: options.dataPath,
         socketPath: socketPath ?? undefined,
       }),
       shutdownMessage: { type: 'terminal-host:shutdown' },

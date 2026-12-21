@@ -462,6 +462,9 @@ export function takeTerminalEvent(event: TerminalEvent): void {
       scanForLocalUrl(event.id, event.replay)
       replays.get(event.id)?.(event.replay)
       return
+    case 'terminal.open-page':
+      emitAppEvent({ kind: 'open-terminal-page', terminalId: event.id, url: event.url })
+      return
     case 'terminal.removed':
       forgetTerminal(event.id)
   }

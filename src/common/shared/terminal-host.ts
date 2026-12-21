@@ -140,6 +140,11 @@ export type TerminalEvent =
   | { type: 'terminal.replay'; id: string; replay: string }
   | { type: 'terminal.info'; info: TerminalInfo }
   | { type: 'terminal.removed'; id: string }
+  /**
+   * A program in the terminal of a computer without a screen asked for a web page, to the one
+   * client the user last typed from.
+   */
+  | { type: 'terminal.open-page'; id: string; url: string }
 
 export interface TerminalsApi {
   request<M extends TerminalMethod>(

@@ -11,6 +11,7 @@ import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { readCommandLine } from './command-title'
+import { writePageOpener } from './open-page'
 import { readTtyModes } from './password'
 import { ProjectRegistry } from './projects'
 import { loadNodePty } from './pty-loader'
@@ -58,6 +59,12 @@ export function startTerminalHost(
     if (isLocale(message.locale)) setLocale(message.locale)
     projects = new ProjectRegistry(message.platform)
     projects.set(message.projects)
+    const pageOpener = message.dataDir
+      ? writePageOpener(message.platform, process.env, message.dataDir).catch((error: unknown) => {
+          warn(`Could not write the page opener: ${(error as Error).message}`)
+          return null
+        })
+      : Promise.resolve(null)
     const terminals = new TerminalManager({
       platform: message.platform,
       appVersion: message.appVersion,
@@ -74,6 +81,7 @@ export function startTerminalHost(
           : undefined,
       warn,
       log: logShell,
+      pageOpener: () => pageOpener,
       isDevicePort: (port) => server?.isDevice(port) ?? false,
       isPortOpen: (port) => server?.isOpen(port) ?? false,
       handedBack: (sessionId, durationMs) =>
@@ -88,6 +96,7 @@ export function startTerminalHost(
         replay: (id, port, replay) => server?.send(port, { type: 'terminal.replay', id, replay }),
         info: (info) => server?.broadcast({ type: 'terminal.info', info }),
         removed: (id) => server?.broadcast({ type: 'terminal.removed', id }),
+        openPage: (id, port, url) => server?.send(port, { type: 'terminal.open-page', id, url }),
       },
     })
     terminals.setShellPath(message.settings.shellPath)
@@ -101,7 +110,7 @@ export function startTerminalHost(
         'terminals.assign': (_, params) => terminals.assign(params.projectPath, params.sessionId),
         'terminals.attach': (port, params) => terminals.attach(port, params.id),
         'terminals.detach': (port, params) => terminals.detachTerminal(port, params.id),
-        'terminals.input': (_, params) => terminals.input(params.id, params.data),
+        'terminals.input': (port, params) => terminals.input(params.id, params.data, port),
         'terminals.resize': (_, params) => terminals.resize(params.id, params.cols, params.rows),
         'terminals.ack': (port, params) => terminals.ack(port, params.id, params.chars),
         'terminals.kill': (_, params) => terminals.kill(params.id),

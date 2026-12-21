@@ -26,6 +26,7 @@ import { DeviceFlow, FlowControl } from './flow'
 import { OutputScanner } from './output-scanner'
 import { looksLikePasswordPrompt, readsPassword, type TtyModes } from './password'
 import { plainTail } from '@shared/terminal-text'
+import { PAGE_TOKEN, PageScanner } from './open-page'
 import type { ProjectRegistry } from './projects'
 import { ReplayBuffer } from './replay'
 import { SensitiveOutputGuard } from './sensitive-output'
@@ -71,6 +72,8 @@ export interface TerminalSink {
   replay(id: string, port: string, replay: string): void
   info(info: TerminalInfo): void
   removed(id: string): void
+  /** A program of the terminal asked for a page, which the client on `port` opens. */
+  openPage?(id: string, port: string, url: string): void
 }
 
 export class TerminalError extends Error {
@@ -131,6 +134,8 @@ export interface TerminalManagerOptions {
   commandLine?: (pty: PtyProcess) => Promise<string[] | null>
   /** Reads a pty's echo and canonical input modes; none are read when absent. */
   ttyModes?: (pty: PtyProcess) => Promise<TtyModes | null>
+  /** The script `BROWSER` names in the user's shells; null where programs open pages themselves. */
+  pageOpener?: () => Promise<string | null>
   /** 单会话允许 Agent 打开的终端上限，测试可覆写。 */
   maxSessionAgentTerminals?: number
   /** 全局允许 Agent 打开的终端上限，测试可覆写。 */
@@ -181,6 +186,10 @@ interface Terminal {
   flow: FlowControl // windows' ports
   devices: DeviceFlow // devices' ports
   scanner: OutputScanner
+  pageToken: string
+  pages: PageScanner
+  /** The port the user last typed on, or opened the terminal from: a page opens there. */
+  usedPort: string | null
   dsr: TerminalDsrResponder
   ports: Set<string>
   pending: string
@@ -389,6 +398,7 @@ export class TerminalManager {
       const authCommand =
         owner === null && Boolean(params.command?.run && this.authCommands.has(params.command.text))
       const now = this.now()
+      const pageToken = randomUUID()
       const subscribeInitialPort = port !== null && this.isPortAlive(port, pending)
       const terminal: Terminal = {
         info: {
@@ -423,6 +433,9 @@ export class TerminalManager {
         flow: new FlowControl(),
         devices: new DeviceFlow(),
         scanner: new OutputScanner(),
+        pageToken,
+        pages: new PageScanner(pageToken),
+        usedPort: port,
         dsr: new TerminalDsrResponder(),
         ports: new Set(subscribeInitialPort ? [port] : []),
         pending: '',
@@ -512,6 +525,7 @@ export class TerminalManager {
     if (!this.options.isPortOpen || this.options.isPortOpen(port)) {
       terminal.ports.add(port)
       if (this.isDevice(port)) terminal.devices.reset(port)
+      if (!this.canOpenPage(terminal.usedPort)) terminal.usedPort = port
     }
     return { replay: terminal.replay.snapshot() }
   }
@@ -528,8 +542,10 @@ export class TerminalManager {
    * A window's or device's keys: while an agent's turn uses the terminal, only Ctrl+C goes in, and
    * a password its program waits for, which only the user can type.
    */
-  input(id: string, data: string): void {
+  input(id: string, data: string, port?: string): void {
     const terminal = this.get(id)
+    // xterm answers a program's queries as input too, which is nobody typing.
+    if (port !== undefined && !data.startsWith('\x1b')) terminal.usedPort = port
     if (this.controls.holdsInput(id) && data !== CTRL_C && terminal.info.waiting !== 'password') {
       return
     }
@@ -1339,13 +1355,14 @@ export class TerminalManager {
       const shell = await this.resolveShellSpec()
       this.ensureOpen(terminal)
       const spawnPty = await this.loadPty()
+      const pageOpener = (await this.options.pageOpener?.()) ?? null
       this.ensureOpen(terminal)
       const previousExitCode = terminal.info.exitCode
       this.stopWindowsBusyWatch(terminal)
       this.stopPty(terminal)
       let pty: PtyProcess
       try {
-        pty = this.spawnPtyProcess(terminal, spawnPty, shell, false)
+        pty = this.spawnPtyProcess(terminal, spawnPty, shell, false, pageOpener)
       } catch (error) {
         if (previousExitCode === null) {
           terminal.command = null
@@ -1395,6 +1412,7 @@ export class TerminalManager {
       terminal.lastResizeAt = null
       terminal.lastPasswordCheckKey = null
       terminal.scanner.reset()
+      terminal.pages.reset()
       terminal.dsr.reset()
       terminal.sensitive.reset()
       terminal.agentReplay = new ReplayBuffer()
@@ -1514,6 +1532,10 @@ export class TerminalManager {
     return this.spawnPty
   }
 
+  private canOpenPage(port: string | null): port is string {
+    return port !== null && (this.options.isPortOpen?.(port) ?? true)
+  }
+
   private ensureOpen(terminal: Terminal): void {
     if (this.disposed || terminal.closed || this.terminals.get(terminal.info.id) !== terminal) {
       throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
@@ -1533,6 +1555,7 @@ export class TerminalManager {
     spawnPty: PtySpawn,
     shell: ShellSpec,
     authCommand: boolean,
+    pageOpener: string | null,
   ): PtyProcess {
     try {
       const baseEnv = shellEnvironment(
@@ -1546,6 +1569,11 @@ export class TerminalManager {
             baseEnv[key] = value
           }
         }
+      }
+      // One the user set stays, even an empty one.
+      if (pageOpener && baseEnv.BROWSER === undefined) {
+        baseEnv.BROWSER = pageOpener
+        baseEnv[PAGE_TOKEN] = terminal.pageToken
       }
       const env = authCommand
         ? applyTerminalProxy(baseEnv, this.proxy, this.options.platform)
@@ -1584,10 +1612,20 @@ export class TerminalManager {
 
   private async spawn(terminal: Terminal): Promise<void> {
     const spawnPty = await this.loadPty()
+    // An agent has the browser tools; only what the user runs opens pages on their screen.
+    const { owner } = terminal.info
+    const pageOpener =
+      !owner || owner.fromReply ? ((await this.options.pageOpener?.()) ?? null) : null
     if (this.disposed || terminal.closed) {
       throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
     }
-    const pty = this.spawnPtyProcess(terminal, spawnPty, terminal.shell, terminal.authCommand)
+    const pty = this.spawnPtyProcess(
+      terminal,
+      spawnPty,
+      terminal.shell,
+      terminal.authCommand,
+      pageOpener,
+    )
     if (this.disposed || terminal.closed) {
       this.killSpawnedPty(pty)
       throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
@@ -1631,6 +1669,10 @@ export class TerminalManager {
     if (terminal.scanner.localUrl !== prevUrl) {
       terminal.info.localUrl = terminal.scanner.localUrl
       this.options.sink.info(this.view(terminal))
+    }
+    for (const url of terminal.pages.scan(data)) {
+      const port = [terminal.usedPort, ...terminal.ports].find((p) => this.canOpenPage(p))
+      if (port) this.options.sink.openPage?.(terminal.info.id, port, url)
     }
     const dsrReplies = terminal.dsr.scan(data, terminal.rows, terminal.cols)
     if (

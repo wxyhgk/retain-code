@@ -75,6 +75,7 @@ export class TerminalHost {
         ...(deps.proxy ? { proxy: deps.proxy() } : {}),
         projects: this.projects,
         authCommands: this.authCommands,
+        dataDir: app.getPath('userData'),
       }),
       connectMessage: (windowId) => ({ type: 'terminal-host:connect', windowId }),
       shutdownMessage: { type: 'terminal-host:shutdown' },

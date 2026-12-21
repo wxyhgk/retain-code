@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { TERMINAL_FLOW, type TerminalInfo } from '@shared/terminal-host'
+import { PAGE_TOKEN } from './open-page'
 import { ProjectRegistry } from './projects'
 import type { TtyModes } from './password'
 import { type PtyProcess, TerminalManager } from './terminals'
@@ -2605,5 +2606,98 @@ describe('restart lifecycle races and spawn failure rollback (#6156, #6157)', ()
     manager.input(id, 'echo back\r')
     expect(ptys[1]!.written).toEqual(['echo back\r'])
     manager.dispose()
+  })
+})
+
+describe('pages a program in a terminal asks for', () => {
+  const params = { projectPath: '/work/app', cols: 80, rows: 24 }
+
+  function pageHost(env: Record<string, string> = {}, open = new Set(['desk', 'laptop'])) {
+    const ptys: FakePty[] = []
+    const envs: Record<string, string>[] = []
+    const pages: [string, string][] = []
+    const projects = new ProjectRegistry('linux', async (p) => p)
+    projects.set(['/work/app'])
+    const manager = new TerminalManager({
+      platform: 'linux',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/bash', ...env },
+      projects,
+      findOnPath: async () => null,
+      pageOpener: async () => '/data/bin/kettu-open-page',
+      isPortOpen: (port) => open.has(port),
+      loadPty: async () => (_file, _args, options) => {
+        envs.push(options.env)
+        const pty = new FakePty(4200 + ptys.length)
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+        openPage: (_id, port, url) => pages.push([port, url]),
+      },
+    })
+    const ask = (url: string, token = envs[0]![PAGE_TOKEN]) => `\x1b]7717;${token};${url}\x07`
+    return { manager, ptys, envs, pages, ask, open }
+  }
+
+  // Output waits in a batch; attaching reads all of it.
+  const settle = (h: ReturnType<typeof pageHost>, id: string) => h.manager.attach('desk', id)
+
+  it('opens one on the client the user last typed from, however its output is cut', async () => {
+    const h = pageHost()
+    const { id } = await h.manager.create('desk', params)
+    const url = `https://example.com/sign-in?state=${'a'.repeat(3000)}&x=1`
+    const sent = h.ask(url)
+    for (const cut of [1, 5, 40, 2000]) {
+      h.ptys[0].emit(`before ${sent.slice(0, cut)}`)
+      settle(h, id)
+      h.ptys[0].emit(`${sent.slice(cut)} after`)
+      settle(h, id)
+    }
+    expect(h.pages).toEqual(Array.from({ length: 4 }, () => ['desk', url]))
+
+    h.manager.input(id, 'gh auth login\r', 'laptop')
+    h.manager.input(id, '\x1b[1;1R', 'desk')
+    h.ptys[0].emit(h.ask('https://example.com/'))
+    settle(h, id)
+    expect(h.pages.at(-1)).toEqual(['laptop', 'https://example.com/'])
+
+    h.open.delete('laptop')
+    h.ptys[0].emit(h.ask('https://example.com/2'))
+    settle(h, id)
+    expect(h.pages.at(-1)).toEqual(['desk', 'https://example.com/2'])
+  })
+
+  it('ignores a sequence without the terminal token, and what is no web address', async () => {
+    const h = pageHost()
+    const { id } = await h.manager.create('desk', params)
+    await h.manager.create('desk', params)
+    h.ptys[0].emit(h.ask('https://example.com/', 'guess'))
+    h.ptys[0].emit(h.ask('https://example.com/', ''))
+    h.ptys[0].emit(h.ask('https://example.com/', h.envs[1]![PAGE_TOKEN]))
+    h.ptys[0].emit('\x1b]7717;https://example.com/\x07')
+    for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'https://a b', '']) {
+      h.ptys[0].emit(h.ask(url))
+    }
+    settle(h, id)
+    expect(h.pages).toEqual([])
+  })
+
+  it('keeps a BROWSER the user set, even an empty one, and gives an agent none', async () => {
+    for (const BROWSER of ['w3m', '']) {
+      const h = pageHost({ BROWSER })
+      await h.manager.create('desk', params)
+      expect(h.envs[0]).toMatchObject({ BROWSER })
+      expect(h.envs[0]).not.toHaveProperty(PAGE_TOKEN)
+    }
+    const h = pageHost()
+    void h.manager.agentCall(RUN)
+    await vi.waitFor(() => expect(h.envs).toHaveLength(1))
+    expect(h.envs[0]).not.toHaveProperty('BROWSER')
+    h.manager.dispose()
   })
 })

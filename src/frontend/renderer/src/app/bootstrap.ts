@@ -178,6 +178,7 @@ import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
 import { initRemoteDataServices } from '@renderer/stores/remote-data-services'
 import { initSharing } from '@renderer/stores/sharing'
+import { openTerminalPage } from '@renderer/features/terminal/open-page'
 import { initTerminals } from '@renderer/stores/terminals'
 import {
   followUninstalledPluginThemes,
@@ -1084,6 +1085,7 @@ export function bootstrap(): Promise<unknown> {
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,
   // including when the last attempt had marked it required.
   onAppEvent((event) => {
+    if (event.kind === 'open-terminal-page') openTerminalPage(event.terminalId, event.url)
     if (event.kind !== 'sign-in-finished') return
     void hostAt(event.hostId, 'agents.refreshAccount', {
       agentId: event.agentId as AgentId,

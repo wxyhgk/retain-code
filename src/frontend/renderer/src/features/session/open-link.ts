@@ -25,6 +25,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import {
+  isLocalLink,
   linkSite,
   planLinkOpen,
   planLinkOpenIn,
@@ -210,6 +211,22 @@ export function openSessionLink(
     openLinkIn(url, plan.destination, targetSession)
   }
   return true
+}
+
+/**
+ * Opens a page that a program on a computer without a screen asked for: in the session's browser,
+ * which reaches that computer's own network, else in the default browser. A local address is left
+ * alone there, since it would name this computer.
+ */
+export function openHostPage(url: string, sessionId: string | null): void {
+  if (!isHttpUrl(url)) return
+  if (isWeb) {
+    // A page's script may open a window only from a click, which the dialog gives.
+    if (!isLocalLink(url)) askLinkConfirm(url, 'browser', null)
+    return
+  }
+  if (isLocalLink(url) && !hasSessionTarget(sessionId)) return
+  openSessionLink(url, sessionId, { destination: 'session' })
 }
 
 export interface SessionLinkOptions {
