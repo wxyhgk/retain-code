@@ -1,4 +1,5 @@
 import type { AccountStatus } from './account'
+import type { SignInFailure } from './account'
 import type { PasswordSignIn } from './account-password'
 import type {
   AccountServerCheck,
@@ -850,6 +851,11 @@ export interface IpcInvokeContract {
   'config-sync:set-require-executable-gate': { args: [enabled: boolean]; result: ConfigSyncState }
   'config-sync:set-backend': { args: [backendId: string]; result: ConfigSyncState }
   'config-sync:sync-now': { args: []; result: ConfigSyncState }
+  'config-sync:own-sign-in': {
+    args: [address: string, form: PasswordSignIn]
+    result: SignInFailure | null
+  }
+  'config-sync:own-sign-out': { args: []; result: void }
   'config-sync:resolve-gate-items': {
     args: [input: ConfigSyncResolveGateInput]
     result: ConfigSyncState

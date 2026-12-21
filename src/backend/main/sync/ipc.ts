@@ -1,6 +1,7 @@
 // 配置 E2EE 云同步主进程 IPC 参数校验与通道注册模块。
 // 所有通道统一通过主进程安全门禁（isTrusted + mayUse + whenSettled）注册。
 
+import type { SignInFailure } from '@shared/account'
 import { isHarnessId } from '@shared/agents'
 import {
   BOT_DESCRIPTION_CHARS,
@@ -44,6 +45,12 @@ export type ConfigSyncIpcHost = Pick<
   | 'restoreSnapshot'
   | 'resetCloudVault'
 >
+
+/** The account sync signs in to on its own. */
+export interface ConfigSyncOwnAccountHost {
+  signIn(address: unknown, form: unknown): Promise<SignInFailure | null>
+  signOut(): Promise<void>
+}
 
 /** 与 `src/backend/main/ipc.ts` 内 `handle` 一致的安全 IPC 注册签名。 */
 export type SafeConfigSyncHandle = <C extends IpcInvokeChannel>(
@@ -182,7 +189,11 @@ export function parseBotTakeoverFallback(
 export function registerConfigSyncIpc(
   handle: SafeConfigSyncHandle,
   service: ConfigSyncIpcHost,
+  ownAccount: ConfigSyncOwnAccountHost,
 ): void {
+  // The address and the form are checked where they are used, before any request.
+  handle('config-sync:own-sign-in', 2, (_, address, form) => ownAccount.signIn(address, form))
+  handle('config-sync:own-sign-out', 0, () => ownAccount.signOut())
   handle('config-sync:get-state', 0, () => service.getState())
   handle('config-sync:enable-fresh', 0, () => service.enableFresh())
   handle('config-sync:restore-recovery-code', 1, (_, code) =>

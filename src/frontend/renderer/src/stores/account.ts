@@ -7,14 +7,14 @@ interface AccountStore {
   status: AccountStatus | null
   /** The account service in use; null until read, and where it cannot be changed. */
   server: AccountServerStatus | null
-  /** The dialog that signs in to a self-hosted service is open. */
-  serverDialog: boolean
+  /** What the open dialog signs in to a self-hosted service for; null while it is closed. */
+  serverDialog: 'account' | 'sync' | null
 }
 
 export const useAccountStore = create<AccountStore>()(() => ({
   status: null,
   server: null,
-  serverDialog: false,
+  serverDialog: null,
 }))
 
 async function take(call: () => Promise<AccountStatus>, what: string): Promise<void> {
@@ -55,11 +55,16 @@ async function readServer(): Promise<void> {
 
 /** Opens the sign-in to a self-hosted service; the one in use fills in its address. */
 export function openServerDialog(): void {
-  useAccountStore.setState({ serverDialog: true })
+  useAccountStore.setState({ serverDialog: 'account' })
+}
+
+/** Opens the same sign-in for config sync alone, which leaves the computer's account as it is. */
+export function openSyncServerDialog(): void {
+  useAccountStore.setState({ serverDialog: 'sync' })
 }
 
 export function closeServerDialog(): void {
-  useAccountStore.setState({ serverDialog: false })
+  useAccountStore.setState({ serverDialog: null })
   // A sign-in at another address leaves it for the next start.
   void readServer()
 }

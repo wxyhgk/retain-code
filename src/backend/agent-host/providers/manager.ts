@@ -16,6 +16,7 @@ import {
   resolveProviderRoute,
   supportsModelProviders,
 } from '@shared/agent-providers'
+import { portableAgentProviders, type HostSyncAgentProvidersItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -916,6 +917,41 @@ export class AgentProviderManager {
       const nextSelections = cfg.bindings.filter((b) => b.providerId !== providerId)
       await this.setSelectedProviders(agentId, nextSelections).catch(() => {})
     }
+  }
+
+  /** What the account's other computers take of every agent's providers. */
+  listForSync(): HostSyncAgentProvidersItem[] {
+    return Object.entries(this.deps.persistence.readAll()).flatMap(
+      ([agentId, config]) => portableAgentProviders(agentId, config) ?? [],
+    )
+  }
+
+  /**
+   * Has an agent use the providers it uses on another computer; none stops it using any. Answers
+   * false, with nothing changed, while one of them has yet to reach this computer: taking the
+   * rest would be sent back as if the user had dropped it here.
+   */
+  async syncApply(agentId: HarnessId, item: HostSyncAgentProvidersItem | null): Promise<boolean> {
+    if (!supportsModelProviders(agentId)) return false
+    const bindings = item?.bindings ?? []
+    for (const { providerId } of bindings) {
+      if (!(await this.getProvider(providerId))) return false
+    }
+    const ctx = this.terminalContext(agentId)
+    const current = new Map(this.getConfig(agentId).bindings.map((b) => [b.providerId, b]))
+    for (const [providerId, removed] of current) {
+      if (bindings.some((b) => b.providerId === providerId)) continue
+      await this.disableTerminalForBinding(ctx, removed)
+    }
+    await this.saveConfig(agentId, {
+      bindings: bindings.map((binding) => {
+        const terminal = current.get(binding.providerId)?.terminal
+        return { ...binding, ...(terminal ? { terminal } : {}) }
+      }),
+      ...(item?.defaultSelection ? { defaultSelection: item.defaultSelection } : {}),
+      ...(item?.officialDisabled ? { officialDisabled: true } : {}),
+    })
+    return true
   }
 
   /** 列出从指定智能体配置文件中只读发现的第三方服务商或本机反代。 */

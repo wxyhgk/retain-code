@@ -26,6 +26,7 @@ import {
   type ConfigSyncDomainKey,
   type ConfigSyncKeyHandoffRequest,
   type ConfigSyncOnlinePeer,
+  type ConfigSyncOwnAccount,
   type ConfigSyncPlanKind,
   type ConfigSyncRecoveryCodeResult,
   type ConfigSyncResolveConflictInput,
@@ -40,7 +41,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import { SYNC_FEATURE } from '@shared/remote/relay'
-import type { OwnRelayConfig } from '@shared/settings'
+import { DEFAULT_SETTINGS, type OwnRelayConfig } from '@shared/settings'
 import type {
   RemoteSyncHandoffConfirmPrompt,
   RemoteSyncHandoffResult,
@@ -58,7 +59,7 @@ import {
 } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from './manager'
 import type { DesktopBotSyncContext } from './local-adapter'
-import type { LocalBotOwnerIdentity } from './provider'
+import type { LocalBotOwnerIdentity, LocalSyncInput } from './provider'
 
 const CONFIG_FILE_VERSION = 1
 const CONFIG_FILE_MODE = 0o600
@@ -292,6 +293,8 @@ export interface ConfigSyncServiceDeps {
     approved: boolean,
     masterKeyBase64?: string,
   ) => boolean
+  /** The account sync signs in to on its own, where the client offers one; null for none. */
+  ownAccount?: () => ConfigSyncOwnAccount | null
   /** 可选：注入 fetch（用于官方云后端）。 */
   fetch?: typeof fetch
   now?: () => number
@@ -307,6 +310,26 @@ interface PendingIncomingConfirm {
   confirmId: number
   accountId: string
   timer: ReturnType<typeof setTimeout>
+}
+
+/**
+ * How a computer reaches the others goes by its own account, so none of it comes from or goes to
+ * another one's.
+ */
+function isRelayItem(domain: ConfigSyncDomain, itemId: string): boolean {
+  if (domain === 'secrets') return itemId.startsWith('service:own-relay-key')
+  return (
+    domain === 'hosts-network' &&
+    (itemId.startsWith('own-relay:') ||
+      itemId.startsWith('relay-prefs:') ||
+      itemId.startsWith('host-alias:'))
+  )
+}
+
+const UNTOUCHED: LocalSyncInput = {
+  settings: DEFAULT_SETTINGS,
+  skills: { disabledBuiltinSkills: [] },
+  mcp: { kettuBuiltin: {} },
 }
 
 function defaultPersistedConfig(): PersistedSyncConfig {
@@ -548,6 +571,25 @@ export class ConfigSyncService {
     await this.reconcileManager()
     await this.emitChanged()
     await this.takeUpAccountKey()
+  }
+
+  /** Starts over with the account sync has of its own, with sync on. */
+  async useOwnAccount(): Promise<void> {
+    await this.ensureLoaded()
+    this.config.backendId = OFFICIAL_BACKEND_ID
+    this.config.accountKeyFor = null
+    await this.saveConfig()
+    await this.onAccountChanged()
+  }
+
+  /** Goes back to the computer's account with sync off, so nothing goes there unasked. */
+  async leaveOwnAccount(): Promise<void> {
+    await this.ensureLoaded()
+    this.config.enabled = false
+    this.config.accountKeyFor = this.activeAccountId()
+    this.lastError = null
+    await this.saveConfig()
+    await this.onAccountChanged()
   }
 
   /** 在线已配对主机列表变更时刷新 UI 中可选的密钥转交源主机列表。 */
@@ -1473,6 +1515,9 @@ export class ConfigSyncService {
         optionalDomains: this.config.optionalDomains,
         requireExecutableGate: this.config.requireExecutableGate,
         isSyncEnabled: () => !this.stopped && this.config.enabled,
+        skipsItem: (domain, itemId) =>
+          this.deps.ownAccount?.() != null && isRelayItem(domain, itemId),
+        untouched: UNTOUCHED,
         maxBackups: SYNC_MAX_BACKUPS,
         now: this.now,
         warn: (message) => this.deps.log?.warn(message),
@@ -1636,6 +1681,7 @@ export class ConfigSyncService {
       handoff: this.activeHandoff ? { ...this.activeHandoff } : null,
       onlinePeers: this.deps.listOnlinePeers?.() ?? [],
       managePlanUrl,
+      ...(this.deps.ownAccount ? { ownAccount: this.deps.ownAccount() } : {}),
       error: this.lastError ?? summary?.error ?? null,
     }
   }

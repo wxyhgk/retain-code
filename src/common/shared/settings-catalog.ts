@@ -1647,6 +1647,17 @@ const ENTRIES = {
     kind: 'action',
     on: (ctx) => ctx.desktop,
   },
+  'sync.account': {
+    section: 'sync',
+    row: 'sync-account',
+    group: 'sync.account.group',
+    name: 'sync.account.name',
+    description: 'sync.account.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
   'sync.quota': {
     section: 'sync',
     row: 'sync-quota',

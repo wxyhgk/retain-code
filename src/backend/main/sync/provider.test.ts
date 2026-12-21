@@ -151,7 +151,11 @@ describe('sync provider whitelist & sanitization', () => {
           'remoteDesktop',
         ],
         sidebarHidden: ['usage'],
+        toolbarHidden: ['history'],
       },
+      shortcuts: { overrides: { searchSessions: 'Mod+Shift+K' }, toggleWindow: 'Mod+J' },
+      remoteDesktop: { enabled: true, defaultQuality: 'high', autoLockOnDisconnect: false },
+      computerUse: { enabled: true, allowedApps: ['com.example.app'] },
       thread: {
         promptCacheExpiryNotice: false,
       },
@@ -211,6 +215,16 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['updates.automatic']).toBe('notify')
     expect(portable['updates.source']).toBe('github')
     expect(portable['updates.autoUpdateSafeExtensions']).toBe(false)
+
+    expect(portable['appearance.toolbarHidden']).toEqual(['history'])
+    expect(portable['shortcuts.overrides']).toEqual({ searchSessions: 'Mod+Shift+K' })
+    expect(portable['shortcuts.toggleWindow']).toBe('Mod+J')
+    expect(portable['remoteDesktop.defaultQuality']).toBe('high')
+
+    // Letting others in is a choice for one computer.
+    expect(portable['remoteDesktop.enabled']).toBeUndefined()
+    expect(portable['remoteDesktop.autoLockOnDisconnect']).toBeUndefined()
+    expect(Object.keys(portable).filter((key) => key.startsWith('computerUse'))).toEqual([])
 
     // 严禁泄漏本机字段与随机添加 Agent ID
     expect(portable['updates.channel']).toBeUndefined()

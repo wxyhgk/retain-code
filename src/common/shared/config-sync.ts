@@ -2,6 +2,8 @@
 // 新机可执行资产审批门禁、本地回滚快照、可插拔存储后端以及在线对端热推通知接口。
 
 import { sha256 } from '@noble/hashes/sha2.js'
+import type { SignInFailure } from './account'
+import type { PasswordSignIn } from './account-password'
 import type { HarnessId } from './agents'
 import type { BotAvatar, BotLimits, BotSyncMode } from './bots'
 
@@ -677,7 +679,16 @@ export interface ConfigSyncState {
   handoff: ConfigSyncKeyHandoffRequest | null
   onlinePeers: ConfigSyncOnlinePeer[]
   managePlanUrl: string
+  /** Absent where sync has no account of its own to offer; null while it uses the computer's. */
+  ownAccount?: ConfigSyncOwnAccount | null
   error: string | null
+}
+
+/** The self-hosted account sync signs in to apart from the account the computer is reached by. */
+export interface ConfigSyncOwnAccount {
+  server: string
+  /** Null after the server ended the sign-in. */
+  email: string | null
 }
 
 /** 渲染层 `window.kettu.configSync` 统一接口契约。 */
@@ -705,6 +716,13 @@ export interface ConfigSyncApi {
   resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState>
   restoreSnapshot(snapshotId: string): Promise<ConfigSyncState>
   resetCloudVault(): Promise<ConfigSyncState>
+  /** An account of sync's own at a self-hosted service; absent where there is none to offer. */
+  ownAccount?: {
+    /** Signs in and turns sync on; answers why not, or null once signed in. */
+    signIn(address: string, form: PasswordSignIn): Promise<SignInFailure | null>
+    /** Goes back to the computer's account, with sync off. */
+    signOut(): Promise<void>
+  }
   onChange(listener: (state: ConfigSyncState) => void): () => void
 }
 

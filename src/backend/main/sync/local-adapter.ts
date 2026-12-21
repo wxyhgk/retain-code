@@ -7,6 +7,7 @@
 
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isHarnessId, type HarnessId } from '@shared/agents'
 import { botSyncMode, isBlankBotClone } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
@@ -25,6 +26,7 @@ import {
   type HostSyncBotPersonaSnapshot,
   type HostSyncCustomSkillItem,
   type HostSyncMemoryEntry,
+  type HostSyncAgentProvidersItem,
   type HostSyncModelProviderItem,
   type HostSyncPluginItem,
   type HostSyncProjectMetaItem,
@@ -198,7 +200,7 @@ function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptiona
     if (value.kind === 'bot_persona') return 'botPersonas'
     if (value.kind === 'routine') return 'routines'
     if (value.kind === 'ssh_bookmark' || value.kind === 'ssh_credential') return 'sshBookmarks'
-    if (value.kind === 'model_provider') return 'modelProviders'
+    if (value.kind === 'model_provider' || value.kind === 'agent_providers') return 'modelProviders'
   }
   const logical = decodeSyncItemId(itemId) ?? itemId
   if (logical.startsWith('bot-persona:')) return 'botPersonas'
@@ -206,7 +208,9 @@ function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptiona
   if (logical.startsWith('ssh-bookmark:') || logical.startsWith('ssh-credential:')) {
     return 'sshBookmarks'
   }
-  if (logical.startsWith('model-provider:')) return 'modelProviders'
+  if (logical.startsWith('model-provider:') || logical.startsWith('agent-providers:')) {
+    return 'modelProviders'
+  }
   if (itemId.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)) {
     const rest = itemId.slice(SYNC_HASHED_ITEM_ID_PREFIX.length)
     if (rest.startsWith('bot-persona-') || rest.startsWith('bot-persona_')) return 'botPersonas'
@@ -678,6 +682,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               botPersonas: hostSnapshot.botPersonas,
               routines: hostSnapshot.routines,
               modelProviders: hostSnapshot.modelProviders,
+              agentProviders: hostSnapshot.agentProviders ?? [],
             }
           : {}),
       },
@@ -761,6 +766,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const modelProviderUpserts: HostSyncModelProviderItem[] = []
     const modelProviderUpsertIds: string[] = []
     const modelProviderDeletes: string[] = []
+    const agentProviderUpserts: HostSyncAgentProvidersItem[] = []
+    const agentProviderUpsertIds: string[] = []
+    const agentProviderDeletes: HarnessId[] = []
     const memoryUpserts: HostSyncMemoryEntry[] = []
     const memoryUpsertIds: string[] = []
     const memoryDeletes: Array<{
@@ -1043,6 +1051,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         } else if (opt.kind === 'model_provider') {
           modelProviderUpserts.push(structuredClone(opt))
           modelProviderUpsertIds.push(upsert.itemId)
+        } else if (opt.kind === 'agent_providers') {
+          agentProviderUpserts.push(structuredClone(opt))
+          agentProviderUpsertIds.push(upsert.itemId)
         }
         continue
       }
@@ -1294,6 +1305,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           routineDeletes.push(itemId.slice('routine:'.length))
         } else if (itemId.startsWith('model-provider:')) {
           modelProviderDeletes.push(itemId.slice('model-provider:'.length))
+        } else if (itemId.startsWith('agent-providers:')) {
+          const agentId = itemId.slice('agent-providers:'.length)
+          if (isHarnessId(agentId)) agentProviderDeletes.push(agentId)
         } else if (itemId.startsWith('ssh-bookmark:')) {
           sshBookmarkDeletes.push(itemId.slice('ssh-bookmark:'.length))
         } else if (itemId.startsWith('ssh-credential:')) {
@@ -1987,6 +2001,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(routineDeletes.length > 0 ? { routineDeletes } : {}),
       ...(modelProviderUpserts.length > 0 ? { providerUpserts: modelProviderUpserts } : {}),
       ...(modelProviderDeletes.length > 0 ? { providerDeletes: modelProviderDeletes } : {}),
+      ...(agentProviderUpserts.length > 0 ? { agentProviderUpserts } : {}),
+      ...(agentProviderDeletes.length > 0 ? { agentProviderDeletes } : {}),
       ...(memoryUpserts.length > 0 ? { memoryUpserts } : {}),
       ...(memoryDeletes.length > 0 ? { memoryDeletes } : {}),
       ...(syncedMemoryProviders ? { memoryProviders: syncedMemoryProviders } : {}),
@@ -2007,7 +2023,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         for (const itemId of routineUpsertIds) {
           upsertOutcomes.push({ domain: 'optional', itemId, status: 'failed', reason })
         }
-        for (const itemId of modelProviderUpsertIds) {
+        for (const itemId of [...modelProviderUpsertIds, ...agentProviderUpsertIds]) {
           upsertOutcomes.push({ domain: 'optional', itemId, status: 'failed', reason })
         }
         for (const itemId of memoryUpsertIds) {
@@ -2075,6 +2091,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
           mapOutcomes('optional', routineUpsertIds, stage2.outcomes?.routineUpserts)
           mapOutcomes('optional', modelProviderUpsertIds, stage2.outcomes?.providerUpserts)
+          mapOutcomes('optional', agentProviderUpsertIds, stage2.outcomes?.agentProviderUpserts)
           mapOutcomes('memory', memoryUpsertIds, stage2.outcomes?.memoryUpserts)
           mapOutcomes('tasks-board', projectMetaUpsertIds, stage2.outcomes?.projectMetaUpserts)
         }

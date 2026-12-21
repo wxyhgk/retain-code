@@ -446,6 +446,10 @@ const api: KettuApi = {
     resolveConflict: (input) => invoke('config-sync:resolve-conflict', input),
     restoreSnapshot: (snapshotId) => invoke('config-sync:restore-snapshot', snapshotId),
     resetCloudVault: () => invoke('config-sync:reset-cloud-vault'),
+    ownAccount: {
+      signIn: (address, form) => invoke('config-sync:own-sign-in', address, form),
+      signOut: () => invoke('config-sync:own-sign-out'),
+    },
     onChange: onConfigSyncChanged,
   },
   hosts: {

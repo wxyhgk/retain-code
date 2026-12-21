@@ -33,6 +33,7 @@ import {
 import type { PluginsService } from './plugins/service'
 import type { ProviderLibrary } from './providers/library'
 import type { RoutinesManager } from './routines/manager'
+import type { AgentProviderManager } from './providers/manager'
 import type { WorkflowLibrary } from './workflow/library'
 
 export interface AgentHostSyncBridgeDeps {
@@ -45,6 +46,8 @@ export interface AgentHostSyncBridgeDeps {
     Partial<Pick<BotManager, 'hasSyncableBot'>>
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
   providers: Pick<ProviderLibrary, 'list' | 'syncUpsertStructure' | 'syncRemoveStructure'>
+  /** Which providers each agent uses; synced with the providers themselves. */
+  agentProviders?: Pick<AgentProviderManager, 'listForSync' | 'syncApply'>
   /** 可选：工作流库（提供插件工作流过滤列表，并在同步写入/删除工作流后刷新广播）。 */
   workflows?: Pick<WorkflowLibrary, 'pluginWorkflowIds' | 'syncRefresh'>
   /** Optional memory service: builtin layers sync under `memory`; routing config syncs under `settings`. */
@@ -286,6 +289,9 @@ export class AgentHostSyncBridge {
       botPersonas,
       routines,
       modelProviders,
+      ...(this.deps.agentProviders
+        ? { agentProviders: this.deps.agentProviders.listForSync() }
+        : {}),
       memories,
       ...(memoryProviders ? { memoryProviders } : {}),
       projectMetas,
@@ -500,6 +506,34 @@ export class AgentHostSyncBridge {
           warnings.push(msg)
           this.deps.log?.('warn', msg)
         }
+      }
+    }
+
+    // Which providers an agent uses, once those that came along are here.
+    if (request.agentProviderUpserts && request.agentProviderUpserts.length > 0) {
+      const agentOutcomes: HostSyncApplyItemOutcome[] = []
+      for (const item of request.agentProviderUpserts) {
+        try {
+          const applied = await this.deps.agentProviders?.syncApply(item.agentId, item)
+          agentOutcomes.push(
+            applied ? { status: 'applied' } : { status: 'deferred', reason: 'provider_missing' },
+          )
+        } catch (error) {
+          const msg = `Failed to apply the synced providers of "${item.agentId}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+          agentOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+        }
+      }
+      outcomes.agentProviderUpserts = agentOutcomes
+    }
+    for (const agentId of request.agentProviderDeletes ?? []) {
+      try {
+        await this.deps.agentProviders?.syncApply(agentId, null)
+      } catch (error) {
+        const msg = `Failed to clear the synced providers of "${agentId}": ${errorMessage(error)}`
+        warnings.push(msg)
+        this.deps.log?.('warn', msg)
       }
     }
 

@@ -29,6 +29,7 @@ import {
   type SyncBackendUnavailableReason,
 } from '@renderer/stores/config-sync'
 import { toast } from '@renderer/components/ui/toast'
+import { openSyncServerDialog } from '@renderer/stores/account'
 import { closeSettings, openBot, openMarketplace, openSettings } from '@renderer/stores/view'
 import {
   ControlError,
@@ -42,6 +43,49 @@ import {
 function openSyncPluginsInMarketplace(): void {
   closeSettings()
   openMarketplace({ tab: 'plugins' })
+}
+
+/** The account sync goes by: the computer's own, or one at the user's server for sync alone. */
+export function SyncAccountRow() {
+  const { t } = useTranslation('settings')
+  const own = useConfigSyncStore((s) => s.state?.ownAccount)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const signOut = useConfigSyncStore((s) => s.signOutOwnAccount)
+  const server = own ? new URL(own.server).host : ''
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.account.name')}</b>
+        <small>
+          {own?.email
+            ? t('sync.account.using', { email: own.email, server })
+            : own
+              ? t('sync.account.signedOut', { server })
+              : t('sync.account.description')}
+        </small>
+      </span>
+      <span className="ui-sg-control">
+        <span className="ks-inline-actions ks-inline-actions--wrap">
+          {own && (
+            <SetButton
+              variant="ghost"
+              size="sm"
+              loading={busy === 'own-sign-out'}
+              onClick={() => void signOut()}
+            >
+              {t('sync.account.leave')}
+            </SetButton>
+          )}
+          {!own?.email && (
+            <SetButton variant="secondary" size="sm" onClick={openSyncServerDialog}>
+              {t(own ? 'account.signIn' : 'account.server.useOwn')}
+            </SetButton>
+          )}
+        </span>
+      </span>
+    </div>
+  )
 }
 
 /** 状态页头部主开关与同步状态行。 */

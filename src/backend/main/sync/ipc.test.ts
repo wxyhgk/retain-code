@@ -23,7 +23,11 @@ import type { MarketServer } from '@shared/marketplace'
 import { readOnlyHostKeys } from '@shared/remote/host-admin'
 import { SyncBackendError } from './cloud-backend'
 import { encodeKeyHandoff, InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
-import { registerConfigSyncIpc, type SafeConfigSyncHandle } from './ipc'
+import {
+  registerConfigSyncIpc,
+  type ConfigSyncOwnAccountHost,
+  type SafeConfigSyncHandle,
+} from './ipc'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import {
   applyPortableSettings,
@@ -363,7 +367,10 @@ afterEach(async () => {
   }
 })
 
-function buildHarness(service: ConfigSyncService) {
+function buildHarness(
+  service: ConfigSyncService,
+  ownAccount: ConfigSyncOwnAccountHost = { signIn: async () => null, signOut: async () => {} },
+) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const register: SafeConfigSyncHandle = (channel, arity, fn) => {
     handlers.set(channel, (...args: unknown[]) => {
@@ -373,7 +380,7 @@ function buildHarness(service: ConfigSyncService) {
       return fn({ window: null, event: null }, ...args)
     })
   }
-  registerConfigSyncIpc(register, service)
+  registerConfigSyncIpc(register, service, ownAccount)
   return {
     invoke: async <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => {
       const fn = handlers.get(channel)
@@ -391,6 +398,46 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       'signedOut',
     )
     expect(resolveConfigSyncPlan(makeProAccount(), false)).toBe('signedOut')
+  })
+
+  it('signs in to an account of its own and keeps the relays of both accounts apart', async () => {
+    const dir = await makeTempDir()
+    const adapter = new MemoryLocalAdapter()
+    const relays = { sshBookmarks: [], relayPrefs: { relayRegions: ['eu'] } }
+    const read = adapter.readLocalInput.bind(adapter)
+    adapter.readLocalInput = async () => ({ ...(await read()), hostsNetwork: relays })
+    const official = new FakeCloudVaultBackend()
+    const own = new FakeCloudVaultBackend()
+    let ownAccount: { server: string; email: string } | null = null
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev_mac',
+      getDeviceName: () => 'Mac',
+      getAccountStatus: () => (ownAccount ? makeProAccount() : makeFreeAccount()),
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      getAccountSyncKey: () => (ownAccount ? new Uint8Array(32).fill(7) : null),
+      ownAccount: () => ownAccount,
+      keyStore: new InMemorySyncKeyStore(),
+      adapter,
+      createBackend: () => (ownAccount ? own : official),
+    })
+    await service.start()
+    expect(await service.getState()).toMatchObject({ enabled: false, ownAccount: null })
+
+    ownAccount = { server: 'https://kettu.example.com', email: 'me@example.com' }
+    await service.useOwnAccount()
+    expect(await service.getState()).toMatchObject({ enabled: true, ownAccount })
+    const kept = (await own.list()).items
+    expect(kept.some((item) => item.domain === 'commands-roles')).toBe(true)
+    expect(kept.filter((item) => item.domain === 'hosts-network')).toEqual([])
+
+    // Leaving sends nothing to the account the computer is reached by until the user asks.
+    ownAccount = null
+    await service.leaveOwnAccount()
+    expect(await service.getState()).toMatchObject({ enabled: false, ownAccount: null })
+    expect((await official.list()).items).toEqual([])
+    service.stop()
   })
 
   it('支持全新开启云同步、导出恢复码并在另一台设备解密恢复', async () => {

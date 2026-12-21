@@ -85,6 +85,7 @@ export class HostLifecycle {
       bots: this.parts.bots.bots,
       routines: this.parts.routines.routines,
       providers: this.parts.providers.providerLibrary,
+      agentProviders: this.parts.providers.agentProviders,
       workflows: this.parts.workflows.workflowLibrary,
       memory: this.parts.memory.memory,
       listProjects: () => this.core.projects.list(),

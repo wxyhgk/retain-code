@@ -137,7 +137,11 @@ import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions
 import { requestQuitByShortcut } from './menu'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
-import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
+import {
+  registerConfigSyncIpc,
+  type ConfigSyncIpcHost,
+  type ConfigSyncOwnAccountHost,
+} from './sync/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
@@ -249,6 +253,7 @@ export interface IpcDeps {
   openInboxDir(): Promise<void>
   /** 配置 E2EE 云同步主进程编排服务。 */
   configSync: ConfigSyncIpcHost
+  syncAccount: ConfigSyncOwnAccountHost
   /** Settings › Hosts; it reads the computer's model the first time, then says it changed. */
   hostsStatus(): HostsStatus
   /** The computer's model, read once per run. */
@@ -911,6 +916,7 @@ export function registerIpcHandlers({
   chooseInboxDir,
   openInboxDir,
   configSync,
+  syncAccount,
   hostsStatus,
   computerModel,
   updater,
@@ -1761,7 +1767,7 @@ export function registerIpcHandlers({
     if (typeof hostId !== 'string' || !hostId) throw new Error('hostId is required')
     return remoteHost.discoverClientPorts(hostId)
   })
-  registerConfigSyncIpc(handle, configSync)
+  registerConfigSyncIpc(handle, configSync, syncAccount)
 
   handle('hosts:status', 0, () => hostsStatus())
   // Each pairing belongs to the page that pasted its link or typed the SSH address, which alone

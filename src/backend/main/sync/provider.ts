@@ -21,6 +21,8 @@ import {
   normalizePortableProjectLabel,
   normalizePortableRepoId,
   pluginPackageSyncId,
+  portableAgentProviders,
+  type HostSyncAgentProvidersItem,
   type HostSyncInstalledPlugin,
   type HostSyncMemoryEntry,
   type HostSyncPluginFile,
@@ -157,6 +159,9 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
   'appearance.sidebarHidden',
+  'appearance.toolbarLeft',
+  'appearance.toolbarRight',
+  'appearance.toolbarHidden',
   'appearance.trayWidgets',
   'appearance.fonts',
   'thread.outlineSummaries',
@@ -189,6 +194,11 @@ export const PORTABLE_SETTINGS_KEYS = [
   'terminal.fontSize',
   'terminal.fontFamily',
   'terminal.ctrlCopyPaste',
+  'shortcuts.overrides',
+  'shortcuts.toggleWindow',
+  // Turning remote desktop on, and locking when it ends, stays each computer's own choice.
+  'remoteDesktop.defaultQuality',
+  'remoteDesktop.smartModifierMap',
   'git.backgroundFetch',
   'git.newSessionWorkspace',
   'git.autoFixMaxFailures',
@@ -614,6 +624,7 @@ export type PortableOptionalItem =
   | PortableSshBookmarkItem
   | PortableSshCredentialItem
   | PortableModelProviderItem
+  | HostSyncAgentProvidersItem
 
 /** 轻量跨端客户端偏好键白名单（Desktop / Web / Mobile 共享，单对象解密即用）。 */
 export const CLIENT_PREFS_KEYS = [
@@ -758,6 +769,7 @@ export interface LocalSyncInput {
     sshBookmarks?: ManagedSshServer[]
     sshCredentials?: SshCredentialMeta[]
     modelProviders?: ModelProvider[]
+    agentProviders?: HostSyncAgentProvidersItem[]
   }
   /** 结构化全量记忆输入（Global / Project / Bot），导出至 `memory` 域。 */
   memories?: HostSyncMemoryEntry[]
@@ -2067,6 +2079,10 @@ export function exportPortableWorkspace(
     for (const provider of input.optional?.modelProviders ?? []) {
       const clean = sanitizeModelProviderStructure(provider)
       optional[`model-provider:${clean.id}`] = clean
+    }
+    for (const item of input.optional?.agentProviders ?? []) {
+      const clean = portableAgentProviders(item.agentId, item)
+      if (clean) optional[`agent-providers:${clean.agentId}`] = clean
     }
   }
 

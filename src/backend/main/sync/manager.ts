@@ -3,7 +3,7 @@
 
 import { join } from 'node:path'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
+import { portableAgentProviders, type SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -237,6 +237,13 @@ export interface ConfigSyncManagerOptions {
   requireExecutableGate?: boolean
   /** Optional guard invoked at unified sync entrypoints; when false, sync and peer notifications are no-ops. */
   isSyncEnabled?: () => boolean
+  /** Items that stay out of sync here both ways, whatever is turned on. */
+  skipsItem?: (domain: ConfigSyncDomain, itemId: string) => boolean
+  /**
+   * What a computer nobody has set up yet would sync. A value like that was not chosen, so on a
+   * computer's first sync it does not replace one that was.
+   */
+  untouched?: LocalSyncInput
   providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
   maxConflictRetries?: number
   maxBackups?: number
@@ -319,7 +326,7 @@ function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptiona
     if (kind === 'bot_persona') return 'botPersonas'
     if (kind === 'routine') return 'routines'
     if (kind === 'ssh_bookmark' || kind === 'ssh_credential') return 'sshBookmarks'
-    if (kind === 'model_provider') return 'modelProviders'
+    if (kind === 'model_provider' || kind === 'agent_providers') return 'modelProviders'
   }
   if (hasSyncPrefixToken(itemId, 'bot-persona:')) return 'botPersonas'
   if (hasSyncPrefixToken(itemId, 'routine:')) return 'routines'
@@ -329,7 +336,12 @@ function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptiona
   ) {
     return 'sshBookmarks'
   }
-  if (hasSyncPrefixToken(itemId, 'model-provider:')) return 'modelProviders'
+  if (
+    hasSyncPrefixToken(itemId, 'model-provider:') ||
+    hasSyncPrefixToken(itemId, 'agent-providers:')
+  ) {
+    return 'modelProviders'
+  }
   return null
 }
 
@@ -420,6 +432,7 @@ export class ConfigSyncManager {
   private lastError: string | null = null
   private keyInitialized = false
   private localHostId: string | null = null
+  private untouched: ExportedSyncItems | null = null
   private peerUnsubscribe: (() => void) | null = null
   private operationQueue: Promise<void> = Promise.resolve()
   private activeOperations = 0
@@ -959,11 +972,23 @@ export class ConfigSyncManager {
   /** 判断指定同步域及可选子域条目当前是否处于开启状态。 */
   private isItemEnabled(domain: ConfigSyncDomain, itemId: string, value?: unknown): boolean {
     if (!this.enabledDomains.has(domain)) return false
+    if (this.options.skipsItem?.(domain, decodeSyncItemId(itemId) ?? itemId)) return false
     if (domain === 'optional') {
       const optKey = optionalDomainKeyOf(itemId, value)
       if (optKey !== null && !this.optionalDomains[optKey]) return false
     }
     return true
+  }
+
+  /** Whether a value is the one a computer has before anyone changes it. */
+  private isUntouched(domain: ConfigSyncDomain, itemId: string, value: unknown): boolean {
+    if (!this.options.untouched) return false
+    this.untouched ??= exportPortableWorkspace(this.options.untouched, this.providerOptions)
+    const items = this.untouched[domain] as Record<string, unknown>
+    return (
+      Object.hasOwn(items, itemId) &&
+      computeSyncChecksum(items[itemId]) === computeSyncChecksum(value)
+    )
   }
 
   /** 热更新当前启用的同步域与可选扩展域配置（立即作用于后续同步轮次）。 */
@@ -1623,9 +1648,16 @@ export class ConfigSyncManager {
           }
           for (const key of mergeRes.changedKeys) {
             const rec = mergeRes.merged[key]
-            if (rec && !rec.deleted) {
-              applyBatch.settings[key] = structuredClone(rec.value)
+            if (!rec || rec.deleted) continue
+            // The local value goes up after this pull, as one the cloud has yet to hear of.
+            if (
+              isBootstrapSync &&
+              Object.hasOwn(exportedLocal.settings, key) &&
+              this.isUntouched('settings', key, rec.value)
+            ) {
+              continue
             }
+            applyBatch.settings[key] = structuredClone(rec.value)
           }
           // 若本地仍有较新字段胜过远端，保留该组为脏以便推送
           if (needsPush) {
@@ -1890,12 +1922,19 @@ export class ConfigSyncManager {
         }
 
         if (mergeRes.winner === 'remote') {
+          // Client preferences repeat settings, which this first pull has settled one by one.
+          const keepsLocal =
+            isBootstrapSync &&
+            Object.hasOwn(exportedLocal[meta.domain], logicalItemId) &&
+            (this.isUntouched(meta.domain, logicalItemId, sanitizedRemoteValue) ||
+              (meta.domain === 'client-prefs' && this.enabledDomains.has('settings')))
           const contentChanged =
-            !existingState ||
-            existingState.gated === true ||
-            existingState.pendingApply !== undefined ||
-            existingState.record.deleted ||
-            existingState.record.checksum !== mergeRes.record.checksum
+            !keepsLocal &&
+            (!existingState ||
+              existingState.gated === true ||
+              existingState.pendingApply !== undefined ||
+              existingState.record.deleted ||
+              existingState.record.checksum !== mergeRes.record.checksum)
 
           const candidate =
             this.requireExecutableGate && decrypted.deviceId !== this.options.deviceId
@@ -2476,10 +2515,12 @@ export class ConfigSyncManager {
         const prevChecksum =
           existing && !existing.deleted ? computeSyncChecksum(existing.value) : null
         if (nextChecksum !== prevChecksum) {
-          state.lamport += 1
+          // A setting that is new to sync and was never changed here gives way to any other value.
+          const chosen = existing !== undefined || !this.isUntouched('settings', fieldKey, val)
+          if (chosen) state.lamport += 1
           stateGroup.fields[fieldKey] = {
             value: structuredClone(val),
-            lamport: state.lamport,
+            lamport: chosen ? state.lamport : 0,
             updatedAt: now,
             deviceId: this.options.deviceId,
           }
@@ -2703,6 +2744,10 @@ export class ConfigSyncManager {
       if (opt.kind === 'ssh_credential') {
         assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
         return sanitizeSshCredential(value as import('@shared/ssh-vault').SshCredentialMeta)
+      }
+      if (opt.kind === 'agent_providers') {
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        return portableAgentProviders((opt as { agentId?: unknown }).agentId, opt)
       }
     }
 

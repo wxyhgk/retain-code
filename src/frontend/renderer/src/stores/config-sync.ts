@@ -208,6 +208,7 @@ export interface ConfigSyncStore {
   resolveConflict: (id: string, strategy: ConfigSyncConflictStrategy) => Promise<void>
   restoreSnapshot: (snapshotId: string) => Promise<void>
   resetCloudVault: () => Promise<void>
+  signOutOwnAccount: () => Promise<void>
 }
 
 function errorMessageOf(error: unknown): string {
@@ -345,6 +346,11 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
       runAction('reset-vault', async () => {
         const state = await window.kettu.configSync.resetCloudVault()
         set({ state, latestRecovery: null, loaded: true })
+      }),
+    signOutOwnAccount: () =>
+      runAction('own-sign-out', async () => {
+        await window.kettu.configSync.ownAccount?.signOut()
+        set({ latestRecovery: null })
       }),
   }
 })

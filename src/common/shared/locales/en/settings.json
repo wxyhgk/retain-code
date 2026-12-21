@@ -5532,6 +5532,16 @@
     }
   },
   "sync": {
+    "account": {
+      "group": "Sync account",
+      "name": "Sync account",
+      "description": "Sync uses this computer's account. It can sign in to your own server instead, and your connected computers stay as they are.",
+      "using": "{{email}} at {{server}}. Relay settings do not sync.",
+      "signedOut": "The sign-in at {{server}} has ended, so sync has stopped.",
+      "leave": "Stop using",
+      "title": "Sync with your own server",
+      "intro": "Only sync signs in to this server. This computer's account and the computers connected to it do not change."
+    },
     "keywords": "cloud sync e2ee encryption recovery key master gate approval conflict snapshot rollback settings themes skills mcp workflows commands roles plugins bot routines ssh providers vault",
     "badges": {
       "pro": "Pro"
@@ -5582,7 +5592,7 @@
       "description": "Every domain is end-to-end encrypted with an independent HKDF subkey derived from your 256-bit Sync Master Key. Host and device private identity keys never leave this computer.",
       "settings": {
         "name": "Interface & interaction preferences",
-        "description": "Language, color mode, fonts, conversation width, sidebar and tray widgets, notifications and sending preferences (excludes window bounds and local paths)."
+        "description": "Language, color mode, fonts, conversation width, sidebar, toolbar and tray widgets, keyboard shortcuts, notifications and sending preferences (excludes window bounds and local paths)."
       },
       "themes": {
         "name": "Themes",
@@ -5658,7 +5668,7 @@
       },
       "modelProviders": {
         "name": "Model provider definitions",
-        "description": "Syncs provider endpoints, custom model lists and pricing; pairs automatically with API keys in the E2EE Credentials Vault."
+        "description": "Syncs provider endpoints, custom model lists and pricing, and which provider each agent uses; pairs automatically with API keys in the E2EE Credentials Vault."
       }
     },
     "crypto": {

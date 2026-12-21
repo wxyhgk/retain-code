@@ -3,7 +3,8 @@
 // optional.routines、optional.providers）的快照读取与应用载荷，严格隔离敏感凭据。
 
 import { sha256 } from '@noble/hashes/sha2.js'
-import type { AgentId, HarnessId } from './agents'
+import { isHarnessId, type AgentId, type HarnessId } from './agents'
+import type { AgentDefaultProviderChoice, AgentProviderBinding } from './agent-providers'
 import type { Bot, BotAvatar, BotRelocationInfo, BotSyncMode } from './bots'
 import type { MemoryProvidersConfig, MemorySource } from './memory'
 import type { InstalledKettuPlugin, PluginSettingValue } from './plugins'
@@ -211,6 +212,74 @@ export interface HostSyncModelProviderItem {
   needsCredentials: boolean
 }
 
+/**
+ * Which model providers an agent uses and what its new sessions start with. Whether they are also
+ * written to the agent's own configuration files is each computer's own choice and stays out.
+ */
+export interface HostSyncAgentProvidersItem {
+  kind: 'agent_providers'
+  agentId: HarnessId
+  bindings: Omit<AgentProviderBinding, 'terminal'>[]
+  defaultSelection?: AgentDefaultProviderChoice
+  officialDisabled?: true
+}
+
+const textOf = (value: unknown): string | null =>
+  typeof value === 'string' && value !== '' ? value : null
+
+/**
+ * An agent's providers as they sync, from its own settings or from another computer's item, or null
+ * for an added agent, which only this computer has, and for one that uses no provider.
+ */
+export function portableAgentProviders(
+  agentId: unknown,
+  config: unknown,
+): HostSyncAgentProvidersItem | null {
+  if (typeof agentId !== 'string' || !isHarnessId(agentId)) return null
+  const { bindings, defaultSelection, officialDisabled } = (config ?? {}) as Record<string, unknown>
+  const portable: HostSyncAgentProvidersItem['bindings'] = []
+  for (const raw of Array.isArray(bindings) ? (bindings as unknown[]) : []) {
+    const binding = (raw ?? {}) as Record<string, unknown>
+    const providerId = textOf(binding.providerId)
+    if (!providerId || portable.some((item) => item.providerId === providerId)) continue
+    const { contextWindow, convert } = binding
+    const mainModel = textOf(binding.mainModel)
+    const fastModel = textOf(binding.fastModel)
+    const subagentModel = textOf(binding.subagentModel)
+    portable.push({
+      providerId,
+      ...(mainModel ? { mainModel } : {}),
+      ...(fastModel ? { fastModel } : {}),
+      ...(subagentModel ? { subagentModel } : {}),
+      ...(typeof contextWindow === 'number' &&
+      Number.isSafeInteger(contextWindow) &&
+      contextWindow > 0
+        ? { contextWindow }
+        : {}),
+      ...(typeof convert === 'boolean' ? { convert } : {}),
+    })
+  }
+  if (portable.length === 0) return null
+  const choice = (defaultSelection ?? {}) as Record<string, unknown>
+  const model = textOf(choice.model)
+  const providerId = textOf(choice.providerId)
+  const start: AgentDefaultProviderChoice | null =
+    choice.kind === 'official'
+      ? { kind: 'official', ...(model ? { model } : {}) }
+      : choice.kind === 'provider' &&
+          providerId &&
+          portable.some((item) => item.providerId === providerId)
+        ? { kind: 'provider', providerId, ...(model ? { model } : {}) }
+        : null
+  return {
+    kind: 'agent_providers',
+    agentId,
+    bindings: portable,
+    ...(start ? { defaultSelection: start } : {}),
+    ...(officialDisabled === true ? { officialDisabled: true } : {}),
+  }
+}
+
 /** 跨机可移植记忆条目（Global / Project / Bot 三层，项目层以仓库或目录名索引，不含本机绝对路径）。 */
 export interface HostSyncMemoryEntry {
   kind: 'memory'
@@ -254,6 +323,7 @@ export interface HostSyncSnapshot {
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]
   modelProviders: ModelProvider[]
+  agentProviders?: HostSyncAgentProvidersItem[]
   memories?: HostSyncMemoryEntry[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig
@@ -283,6 +353,8 @@ export interface HostSyncApplyRequest {
   routineDeletes?: string[]
   providerUpserts?: HostSyncModelProviderItem[]
   providerDeletes?: string[]
+  agentProviderUpserts?: HostSyncAgentProvidersItem[]
+  agentProviderDeletes?: HarnessId[]
   memoryUpserts?: HostSyncMemoryEntry[]
   memoryDeletes?: Array<{
     layer: 'global' | 'project' | 'bot'
@@ -322,6 +394,7 @@ export interface HostSyncApplyOutcomes {
   botUpserts?: HostSyncApplyItemOutcome[]
   routineUpserts?: HostSyncApplyItemOutcome[]
   providerUpserts?: HostSyncApplyItemOutcome[]
+  agentProviderUpserts?: HostSyncApplyItemOutcome[]
   memoryUpserts?: HostSyncApplyItemOutcome[]
   projectMetaUpserts?: HostSyncApplyItemOutcome[]
 }

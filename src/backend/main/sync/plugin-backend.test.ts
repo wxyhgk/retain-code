@@ -78,7 +78,7 @@ function makeFreeAccount(): AccountStatus {
 
 class MemoryLocalAdapter implements LocalSyncAdapter {
   settings: Record<string, unknown> = {
-    appearance: { theme: 'solarized-secret-theme', zoom: 1 },
+    appearance: { theme: 'solarized-secret-theme', zoom: 1.25 },
   }
   commandsRoles = new Map<string, LocalCommandRoleInput>([
     [
@@ -457,7 +457,7 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
     expect(restoredState.lastSyncAt).not.toBeNull()
     expect(resolveSyncPageMode(restoredState)).toBe('active')
     expect(adapterB.settings).toMatchObject({
-      appearance: { theme: 'solarized-secret-theme', zoom: 1 },
+      appearance: { theme: 'solarized-secret-theme', zoom: 1.25 },
     })
     expect(adapterB.commandsRoles.get('deploy')?.content).toBe(
       'TOP_SECRET_DEPLOY_PLAYBOOK_PLAINTEXT',

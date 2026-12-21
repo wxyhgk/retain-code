@@ -225,7 +225,7 @@ export function App() {
   const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
   const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
-  const serverDialogMounted = useMountedOnce(useAccountStore((s) => s.serverDialog))
+  const serverDialogMounted = useMountedOnce(useAccountStore((s) => s.serverDialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
   const boardDragMounted = useMountedOnce(
     useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null),

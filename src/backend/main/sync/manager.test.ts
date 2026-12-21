@@ -750,6 +750,105 @@ describe('KettuCloudSyncBackend REST contract', () => {
   })
 })
 
+describe('ConfigSyncManager first sync of a computer in use', () => {
+  const untouched: LocalSyncInput = {
+    settings: {
+      appearance: { theme: 'system', zoom: 1, textSize: 'default' },
+      general: { sendKey: 'enter' },
+      shortcuts: { toggleWindow: '' },
+    },
+    mcp: { kettuBuiltin: {} },
+  }
+
+  async function pair(skipsItem?: (domain: ConfigSyncDomain, itemId: string) => boolean) {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_700_000_000_000
+    const key = randomBytes(32)
+    const computer = async (deviceId: string, skips?: typeof skipsItem) => {
+      const adapter = new InMemoryHostAdapter()
+      const keyStore = new InMemorySyncKeyStore()
+      await keyStore.saveKey('acc_first', key)
+      const manager = new ConfigSyncManager({
+        accountId: 'acc_first',
+        deviceId,
+        dataDir: await makeTempDir(`kettu-first-${deviceId}-`),
+        keyStore,
+        backend: vault,
+        adapter,
+        untouched,
+        ...(skips ? { skipsItem: skips } : {}),
+        now: () => (clock += 100),
+      })
+      return { adapter, manager }
+    }
+    return {
+      vault,
+      server: await computer('server'),
+      desktop: await computer('desktop', skipsItem),
+    }
+  }
+
+  it('keeps what was chosen here over what nobody chose there', async () => {
+    const { server, desktop } = await pair()
+    server.adapter.settings = {
+      appearance: { theme: 'system', zoom: 1.25, textSize: 'default' },
+      general: { sendKey: 'enter' },
+      shortcuts: { toggleWindow: '' },
+    }
+    desktop.adapter.settings = {
+      appearance: { theme: 'dark', zoom: 1.1, textSize: 'default' },
+      general: { sendKey: 'mod-enter' },
+      shortcuts: { toggleWindow: 'Mod+Shift+K' },
+    }
+    expect((await server.manager.sync()).status).toBe('ok')
+    expect((await desktop.manager.sync()).status).toBe('ok')
+    // Only the zoom was chosen on both, where the account's value goes first.
+    const settled = {
+      appearance: { theme: 'dark', zoom: 1.25, textSize: 'default' },
+      general: { sendKey: 'mod-enter' },
+      shortcuts: { toggleWindow: 'Mod+Shift+K' },
+    }
+    expect(desktop.adapter.settings).toEqual(settled)
+    expect((await server.manager.sync()).status).toBe('ok')
+    expect(server.adapter.settings).toEqual(settled)
+  })
+
+  it('lets a chosen value win over a default from before the setting synced', async () => {
+    const { server, desktop } = await pair()
+    server.adapter.settings = { appearance: { theme: 'dark' } }
+    await server.manager.sync()
+    await desktop.manager.sync()
+    // Both take a version that syncs one setting more; the one that never changed it goes last.
+    desktop.adapter.settings = {
+      appearance: { theme: 'dark' },
+      shortcuts: { toggleWindow: 'Mod+J' },
+    }
+    await desktop.manager.sync()
+    server.adapter.settings = { appearance: { theme: 'dark' }, shortcuts: { toggleWindow: '' } }
+    await server.manager.sync()
+    expect(server.adapter.settings).toMatchObject({ shortcuts: { toggleWindow: 'Mod+J' } })
+    await desktop.manager.sync()
+    expect(desktop.adapter.settings).toMatchObject({ shortcuts: { toggleWindow: 'Mod+J' } })
+  })
+
+  it('leaves skipped items alone in the vault and on the computer', async () => {
+    const { vault, server, desktop } = await pair(
+      (domain, itemId) => domain === 'hosts-network' && itemId.startsWith('relay-prefs:'),
+    )
+    server.adapter.hostsNetwork = { relayPrefs: { relayRegions: ['eu'] } }
+    desktop.adapter.hostsNetwork = { relayPrefs: { relayRegions: ['asia'] } }
+    await server.manager.sync()
+    const before = (await vault.list({ domain: 'hosts-network' })).items
+    expect(before).toHaveLength(1)
+    for (let run = 0; run < 2; run++) expect((await desktop.manager.sync()).status).toBe('ok')
+    expect((await vault.list({ domain: 'hosts-network', includeDeleted: true })).items).toEqual(
+      before,
+    )
+    const applied = desktop.adapter.appliedBatches.flatMap((batch) => batch.upserts)
+    expect(applied.filter((item) => item.domain === 'hosts-network')).toEqual([])
+  })
+})
+
 describe('ConfigSyncManager end-to-end two-device sync', () => {
   it('syncs two devices with key handoff, executable gate, routine forced-pause, backup rollback, 412 retry, 409 reset, and 403 Pro gate', async () => {
     const dirA = await makeTempDir('kettu-sync-a-')

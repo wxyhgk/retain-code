@@ -13,6 +13,7 @@ import { Pill, SettingSwitch } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { SyncDialogsHost } from './sync-dialogs'
 import {
+  SyncAccountRow,
   SyncAutoTrustHandoffRow,
   SyncBackendRow,
   SyncExecutableGateRow,
@@ -124,6 +125,19 @@ export function useSyncSection(): SectionDef {
     icon: CloudUploadIcon,
   }
 
+  const accountRows: RowDef[] =
+    state?.ownAccount === undefined
+      ? []
+      : [
+          {
+            id: 'sync-account',
+            setting: 'sync.account',
+            group: group('account', t('sync.account.group')),
+            layout: 'custom',
+            render: () => <SyncAccountRow />,
+          },
+        ]
+
   // ---- 形态一：Free 或未登录态
   if (mode === 'free') {
     const heroGroup = group('free-hero', t('sync.free.heroGroup'), {
@@ -158,7 +172,7 @@ export function useSyncSection(): SectionDef {
         render: () => <SyncFreePluginBackendRow />,
       },
     ]
-    return { ...base, rows }
+    return { ...base, rows: [...rows, ...accountRows] }
   }
 
   // ---- 形态二：Pro 或已选定第三方存储后端插件的首次开启引导态
@@ -230,7 +244,7 @@ export function useSyncSection(): SectionDef {
         ),
       },
     ]
-    return { ...base, rows }
+    return { ...base, rows: [...rows, ...accountRows] }
   }
 
   // ---- 形态三：Pro（或已配置第三方后端）正常开启态
@@ -275,6 +289,7 @@ export function useSyncSection(): SectionDef {
       layout: 'custom',
       render: () => <SyncQuotaRow />,
     },
+    ...accountRows,
     ...(hasPendingGate
       ? [
           {

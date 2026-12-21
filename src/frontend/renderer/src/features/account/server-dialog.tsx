@@ -17,6 +17,7 @@ import { Field, FieldDescription, FieldLabel } from '@renderer/components/ui/fie
 import { Input } from '@renderer/components/ui/input'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { closeServerDialog, useAccountStore } from '@renderer/stores/account'
+import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { PasswordForm } from './password-form'
 
 type Found = Extract<AccountServerCheck, { state: 'ok' }>
@@ -24,28 +25,32 @@ type Problem =
   | { kind: 'server'; reason: Extract<AccountServerCheck, { state: 'failed' }>['reason'] }
   | { kind: 'sign-in'; failure: SignInFailure }
 
-/** Signing in to a self-hosted account service: its address first, then the password. */
+/**
+ * Signing in to a self-hosted account service: its address first, then the password. For the
+ * computer's own account, or for config sync alone.
+ */
 export function AccountServerDialog() {
-  const open = useAccountStore((s) => s.serverDialog)
+  const target = useAccountStore((s) => s.serverDialog)
   return (
     <Dialog
       protected
       surface="sign-in"
-      open={open}
+      open={target !== null}
       onOpenChange={(next) => {
         if (!next) closeServerDialog()
       }}
     >
-      {open && <ServerDialogBody />}
+      {target && <ServerDialogBody sync={target === 'sync'} />}
     </Dialog>
   )
 }
 
-function ServerDialogBody() {
+function ServerDialogBody({ sync }: { sync: boolean }) {
   const { t } = useTranslation('settings')
   const id = useId()
   const server = useAccountStore((s) => s.server)
-  const known = server?.own ? server.url : ''
+  const synced = useConfigSyncStore((s) => s.state?.ownAccount?.server)
+  const known = (sync ? synced : server?.own ? server.url : null) ?? ''
   const [address, setAddress] = useState(known)
   const [found, setFound] = useState<Found | null>(null)
   const [busy, setBusy] = useState(known !== '')
@@ -84,6 +89,12 @@ function ServerDialogBody() {
     setBusy(true)
     setProblem(null)
     try {
+      if (sync) {
+        const failure = await window.kettu.configSync.ownAccount!.signIn(found.url, form)
+        if (failure) setProblem({ kind: 'sign-in', failure })
+        else closeServerDialog()
+        return
+      }
       const result = await window.kettu.account.server!.signIn(found.url, form, letIn)
       if (result.state === 'failed') return setProblem({ kind: 'sign-in', failure: result.failure })
       closeServerDialog()
@@ -99,11 +110,11 @@ function ServerDialogBody() {
   return (
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
-        <DialogTitle>{t('account.server.title')}</DialogTitle>
+        <DialogTitle>{t(sync ? 'sync.account.title' : 'account.server.title')}</DialogTitle>
         <DialogDescription>
           {found
             ? t('account.server.at', { server: new URL(found.url).host })
-            : t('account.server.intro')}
+            : t(sync ? 'sync.account.intro' : 'account.server.intro')}
         </DialogDescription>
       </DialogHeader>
 
@@ -124,21 +135,23 @@ function ServerDialogBody() {
             busy={busy}
             onSubmit={(form) => void signIn(form)}
             extra={
-              <label className="flex items-start gap-2.5 text-sm" htmlFor={`${id}-let`}>
-                <Checkbox
-                  id={`${id}-let`}
-                  checked={letIn}
-                  disabled={busy}
-                  onCheckedChange={(next) => setLetIn(next === true)}
-                />
-                <span className="flex flex-col gap-0.5">
-                  <span>{t('account.server.letIn')}</span>
-                  <span className="text-xs text-secondary">{t('account.server.letInHint')}</span>
-                </span>
-              </label>
+              !sync && (
+                <label className="flex items-start gap-2.5 text-sm" htmlFor={`${id}-let`}>
+                  <Checkbox
+                    id={`${id}-let`}
+                    checked={letIn}
+                    disabled={busy}
+                    onCheckedChange={(next) => setLetIn(next === true)}
+                  />
+                  <span className="flex flex-col gap-0.5">
+                    <span>{t('account.server.letIn')}</span>
+                    <span className="text-xs text-secondary">{t('account.server.letInHint')}</span>
+                  </span>
+                </label>
+              )
             }
           />
-          {found.url !== server?.url && (
+          {!sync && found.url !== server?.url && (
             <p className="text-xs text-secondary">{t('account.server.restarts')}</p>
           )}
         </>
@@ -153,7 +166,7 @@ function ServerDialogBody() {
               spellCheck={false}
               placeholder="https://kettu.example.com"
               value={address}
-              disabled={busy || server?.fixed === true}
+              disabled={busy || (!sync && server?.fixed === true)}
               onChange={(event) => setAddress(event.target.value)}
             />
             <FieldDescription className="text-xs">

@@ -5447,6 +5447,16 @@
     }
   },
   "sync": {
+    "account": {
+      "group": "同步账号",
+      "name": "同步账号",
+      "description": "默认和这台电脑用同一个账号。也可以只让同步登录自己的服务器，已连接的电脑不受影响。",
+      "using": "{{email}}，在 {{server}}。中继设置不参与同步。",
+      "signedOut": "{{server}} 上的登录已失效，同步已停止。",
+      "leave": "不再使用",
+      "title": "用自己的服务器同步",
+      "intro": "只有同步会登录这台服务器。这台电脑的账号和已连接的电脑都不变。"
+    },
     "keywords": "云同步 端到端 加密 e2ee 恢复码 主密钥 门禁 冲突 快照 回滚 配置 主题 skills mcp workflows 命令 角色 插件 bot routines ssh API sync recovery vault",
     "badges": {
       "pro": "Pro"
@@ -5497,7 +5507,7 @@
       "description": "每个同步域均由 256-bit 同步主密钥经 HKDF 派生独立子密钥端到端加密；主机与设备身份私钥永远不会离开本机。",
       "settings": {
         "name": "界面与交互偏好",
-        "description": "语言、外观模式、字体字号、对话宽度、侧边栏与菜单栏小组件布局、通知与发送偏好（不含窗口坐标与本机路径）。"
+        "description": "语言、外观模式、字体字号、对话宽度、侧边栏、工具栏与菜单栏小组件布局、快捷键、通知与发送偏好（不含窗口坐标与本机路径）。"
       },
       "themes": {
         "name": "主题",
@@ -5572,7 +5582,7 @@
       },
       "modelProviders": {
         "name": "模型 API 定义",
-        "description": "同步 API 地址、自定义模型清单与价格，与「E2EE 凭据库」中的 API Key 自动配对。"
+        "description": "同步 API 地址、自定义模型清单与价格，以及各智能体使用哪个 API；与「E2EE 凭据库」中的 API Key 自动配对。"
       }
     },
     "crypto": {

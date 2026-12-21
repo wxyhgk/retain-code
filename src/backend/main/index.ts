@@ -83,7 +83,8 @@ import {
   type ZoomStep,
 } from '@shared/settings'
 import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
-import { Account, NotSignedIn } from './account'
+import type { AccountKeys } from '@shared/account-key'
+import { Account, NotSignedIn, type AccountOptions } from './account'
 import {
   ACCOUNT_URL,
   AccountApi,
@@ -249,6 +250,7 @@ import {
   PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
 } from './sync'
+import { SyncAccount } from './sync/own-account'
 import { SshKeyFiles } from './sync/ssh-key-files'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
@@ -526,14 +528,17 @@ async function start(): Promise<void> {
   // The Kettu account's requests and avatars, on a session of their own for the same reasons.
   const accountSession = session.fromPartition('kettu-account')
   let accountProxy = accountSession.setProxy(sessionProxy(settings.get().proxy))
-  const accountFetch = guardKettuFetch(
-    async (url, init) => {
-      await accountProxy
-      return accountSession.fetch(url, init) as unknown as Promise<Response>
-    },
-    cloudOn,
-    [accountBase],
-  )
+  /** `origins`: the addresses that count as Kettu's services too while those are off. */
+  const accountFetchFor = (origins: string[]) =>
+    guardKettuFetch(
+      async (url, init) => {
+        await accountProxy
+        return accountSession.fetch(url, init) as unknown as Promise<Response>
+      },
+      cloudOn,
+      origins,
+    )
+  const accountFetch = accountFetchFor([accountBase])
   const accountAvatars = new Avatars(accountFetch, (url) =>
     accountAvatarRequestUrl(url, accountBase),
   )
@@ -1717,9 +1722,7 @@ async function start(): Promise<void> {
         return undefined
       },
     )
-  const account = await Account.load({
-    file: accountFile(userDataPath),
-    api: new AccountApi(accountBase, accountFetch),
+  const accountOptions = {
     cipher: identityCipher,
     clientInfo: async () => {
       const [osRelease, deviceId] = await Promise.all([systemReleaseForRun(), accountDeviceId()])
@@ -1742,9 +1745,15 @@ async function start(): Promise<void> {
       // A window's focus alone leaves the app behind the browser on macOS.
       if (process.platform === 'darwin') app.focus({ steal: true })
     },
+    failureText: () => t('account.browserFailed'),
+    log: accountLog,
+  } satisfies Partial<AccountOptions>
+  const account = await Account.load({
+    ...accountOptions,
+    file: accountFile(userDataPath),
+    api: new AccountApi(accountBase, accountFetch),
     avatar: (url) => accountAvatars.load(url),
     resetAvatarRetry: () => accountAvatars.resetRetryState(),
-    failureText: () => t('account.browserFailed'),
     cloud: cloudOn,
     changed: (status) => {
       agentHost.pushAccount(activeAccountId())
@@ -1755,7 +1764,6 @@ async function start(): Promise<void> {
       accountChanged()
       agentHost.pushMarketAccount(marketAccount())
     },
-    log: accountLog,
   })
   accountRef = account
   const accountServers = new AccountServers({
@@ -1763,18 +1771,7 @@ async function start(): Promise<void> {
     fixed: Boolean(process.env[ACCOUNT_URL_ENV]?.trim()),
     dataPath: userDataPath,
     account,
-    api: (base) =>
-      new AccountApi(
-        base,
-        guardKettuFetch(
-          async (url, init) => {
-            await accountProxy
-            return accountSession.fetch(url, init) as unknown as Promise<Response>
-          },
-          cloudOn,
-          [base],
-        ),
-      ),
+    api: (base) => new AccountApi(base, accountFetchFor([base])),
     letDevicesIn: () =>
       settings.update({ remote: { enabled: true, communityRelay: true, discoverable: true } }),
     restart: () => void quitFlow.restart(() => prepareRelaunch(isDebugRun())),
@@ -2473,9 +2470,32 @@ async function start(): Promise<void> {
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     return accountFetch(url, init ?? {})
   }) as typeof fetch
+  // Sync may sign in to a server of the user's own, apart from the account computers connect by.
+  const syncAccount = await SyncAccount.load({
+    dataPath: userDataPath,
+    load: (server, file, changed) =>
+      Account.load({
+        ...accountOptions,
+        file,
+        api: new AccountApi(server, accountFetchFor([])),
+        avatar: async () => null,
+        cloud: () => true,
+        changed,
+      }),
+    changed: () => void configSyncRef?.onAccountChanged(),
+    log: configSyncLog,
+  })
+  /** The keys of the account sync goes by; none while signed out or without a password. */
+  const syncKeys = (): AccountKeys | null =>
+    syncAccount.account
+      ? syncAccount.account.accountKeys()
+      : accountInUse()
+        ? account.accountKeys()
+        : null
   const configSyncAccessToken = async (): Promise<string | null> => {
-    if (!accountInUse()) return null
-    return (await account.currentToken().catch(() => null))?.token ?? null
+    if (!syncAccount.account && !accountInUse()) return null
+    const from = syncAccount.account ?? account
+    return (await from.currentToken().catch(() => null))?.token ?? null
   }
   const ownRelaySyncConfigs = () =>
     resolveOwnRelaySyncConfigs({
@@ -2503,10 +2523,11 @@ async function start(): Promise<void> {
       const bytes = pub ? Buffer.from(pub, 'base64') : null
       return bytes && bytes.length === 32 ? deviceId(bytes) : null
     },
-    getAccountStatus: () => account.status(),
-    isCloudEnabled: cloudOn,
+    getAccountStatus: () => (syncAccount.account ?? account).status(),
+    isCloudEnabled: () => syncAccount.account !== null || cloudOn(),
     getAccessToken: configSyncAccessToken,
-    getAccountSyncKey: () => (accountInUse() ? (account.accountKeys()?.sync ?? null) : null),
+    getAccountSyncKey: () => syncKeys()?.sync ?? null,
+    ownAccount: () => syncAccount.status(),
     accountBaseUrl: accountBase,
     identityCipher,
     adapter: new DesktopLocalSyncAdapter({
@@ -2516,7 +2537,7 @@ async function start(): Promise<void> {
       sshVault,
       marketKeys,
       sshSecrets,
-      sshKeyFiles: new SshKeyFiles({ enabled: () => account.accountKeys() !== null }),
+      sshKeyFiles: new SshKeyFiles({ enabled: () => syncKeys() !== null }),
       ownRelayKeys: {
         read: async () => ({ ...ownRelayKeys }),
         set: async (id, key) => {
@@ -2608,7 +2629,7 @@ async function start(): Promise<void> {
     createBackend: (backendId) => {
       if (backendId === 'kettu-cloud') {
         return new KettuCloudSyncBackend({
-          accountUrl: accountBase,
+          accountUrl: syncAccount.server ?? accountBase,
           getAccessToken: configSyncAccessToken,
           deviceId: resolvedAccountDeviceId,
           fetch: configSyncFetch,
@@ -2643,7 +2664,9 @@ async function start(): Promise<void> {
           name: hostDisplayName(host),
           platform: host.platform,
         })),
-    sendPeerNotification: (notification) => remoteHost.sendSyncPeerNotification(notification),
+    // The computers connected here sync with the computer's account, so sync's own is not theirs.
+    sendPeerNotification: (notification) =>
+      syncAccount.account === null && remoteHost.sendSyncPeerNotification(notification),
     requestRemoteKeyHandoff: (params) => remoteHost.requestSyncKeyHandoff(params),
     answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
       remoteHost.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
@@ -2655,6 +2678,11 @@ async function start(): Promise<void> {
     broadcast('config-sync:changed', state)
     hostAdmin?.syncChanged(state)
   })
+  const syncAccountChanged = (change: Promise<void>): void => {
+    change.catch((error: unknown) => {
+      configSyncLog.warn(`Could not switch the account of config sync: ${String(error)}`)
+    })
+  }
   void configSync.start().catch((error: unknown) => {
     configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
   })
@@ -2822,6 +2850,7 @@ async function start(): Promise<void> {
       betaVerificationRef?.stop()
       configSync.stop()
       account.stop()
+      syncAccount.account?.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
       await Promise.all([
@@ -3280,6 +3309,7 @@ async function start(): Promise<void> {
       accountAvatars.resetRetryState()
       void accountProxy.then(() => {
         account.onProxyChanged()
+        syncAccount.account?.onProxyChanged()
         relayToken.resume()
       })
       void browserProxy.sync(next.proxy, next.browser.proxy)
@@ -3345,6 +3375,18 @@ async function start(): Promise<void> {
     chooseInboxDir,
     openInboxDir,
     configSync,
+    syncAccount: {
+      signIn: async (address, form) => {
+        const failure = await syncAccount.signIn(address, form)
+        // The first sync may take a while; the sync page shows how it goes.
+        if (!failure) syncAccountChanged(configSync.useOwnAccount())
+        return failure
+      },
+      signOut: async () => {
+        await syncAccount.signOut()
+        await configSync.leaveOwnAccount()
+      },
+    },
     hostsStatus: () => {
       void readComputerModel()
       return hostsStatus()
@@ -3590,6 +3632,7 @@ async function start(): Promise<void> {
     avatars.resetRetryState()
     accountAvatars.resetRetryState()
     account.onResume(jumpMs)
+    syncAccount.account?.onResume(jumpMs)
     configSyncRef?.syncSoon()
     account.retryAvatar()
     relayToken.resume()

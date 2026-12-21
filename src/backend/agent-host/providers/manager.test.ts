@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
+import { portableAgentProviders } from '@shared/config-sync-bridge'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../agent-config/config-backup'
@@ -119,6 +120,68 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
     })
     expect(second.launch.claudeFlagEnv).toEqual(first.launch.claudeFlagEnv)
+  })
+
+  it('takes the providers an agent uses on another computer, but not what writes to its files', async () => {
+    const root = await makeTempDir()
+    const relay = makeProvider({ id: 'relay', name: 'Relay' })
+    const here = new Map<string, ModelProvider>()
+    let codex: AgentProvidersConfig = { bindings: [] }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: () => codex,
+        write: async (_, config) => void (codex = config),
+        readAll: () => ({ codex, 'codex~work': codex }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [...here.values()],
+        getProvider: async (id) => here.get(id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'key',
+        importProvider: async () => relay,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => null,
+      }),
+    })
+    const item = portableAgentProviders('codex', {
+      bindings: [{ providerId: 'relay', mainModel: 'gpt', terminal: { enabled: true } }],
+      defaultSelection: { kind: 'provider', providerId: 'relay', model: 'gpt' },
+    })!
+    expect(JSON.stringify(item)).not.toContain('terminal')
+
+    // The provider itself may arrive in a later sync.
+    expect(await manager.syncApply('codex', item)).toBe(false)
+    expect(codex).toEqual({ bindings: [] })
+
+    here.set('relay', relay)
+    expect(await manager.syncApply('codex', item)).toBe(true)
+    expect(codex).toEqual({
+      bindings: [{ providerId: 'relay', mainModel: 'gpt' }],
+      defaultSelection: { kind: 'provider', providerId: 'relay', model: 'gpt' },
+    })
+    // An added agent is this computer's own.
+    expect(manager.listForSync()).toEqual([item])
+
+    codex = { ...codex, bindings: [{ ...codex.bindings[0]!, terminal: { enabled: false } }] }
+    expect(manager.listForSync()).toEqual([item])
+    expect(await manager.syncApply('codex', item)).toBe(true)
+    expect(codex.bindings[0]!.terminal).toEqual({ enabled: false })
+
+    expect(await manager.syncApply('codex', null)).toBe(true)
+    expect(manager.listForSync()).toEqual([])
   })
 
   it('OpenCode 绑定和底层密钥变更时实时刷新 OPENCODE_CONFIG_CONTENT 镜像并触发 env 刷新回调', async () => {
