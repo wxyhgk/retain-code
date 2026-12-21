@@ -4,6 +4,7 @@
 // The refresh token is kept like the host's private key: in a file only the user can read.
 
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { SignInFailure } from '@shared/account'
 import type { AccountAttachParams, AccountAttachResult } from '@shared/remote/host-admin'
 import type { Account } from '../../backend/main/account'
 import type { IdentityCipher } from '../../common/node/remote-identity'
@@ -64,8 +65,8 @@ export function accountLine(stored: StoredAccount | null): string {
 const message = (error: unknown): string => (error as Error)?.message ?? String(error)
 
 /** Why the server took no password sign-in, in the CLI's words. */
-function refusal(error: unknown): string {
-  switch (signInFailure(error)) {
+export function refusal(failure: SignInFailure, detail: string): string {
+  switch (failure) {
     case 'password':
       return 'The email address or the password is wrong.'
     case 'attempts':
@@ -77,7 +78,7 @@ function refusal(error: unknown): string {
     case 'sign-up-code':
       return 'The sign-up code is wrong. Ask whoever runs the server.'
     default:
-      return `Could not sign in: ${message(error)}`
+      return `Could not sign in: ${detail}`
   }
 }
 
@@ -150,7 +151,7 @@ export async function passwordLogin(
     return 0
   } catch (error) {
     if (tokens) await api.revoke(DAEMON_CLIENT, tokens.refreshToken).catch(() => undefined)
-    deps.error(refusal(error))
+    deps.error(refusal(signInFailure(error), message(error)))
     return 1
   }
 }

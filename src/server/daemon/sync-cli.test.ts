@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncState } from '@shared/config-sync'
 import { HELP, parseCommand } from './args'
+import { callControl, serveControl, type ControlHandlers } from './control'
 import { formatSyncBytes, syncInitReport, syncStatusReport } from './sync-cli'
 
 function makeState(overrides: Partial<ConfigSyncState> = {}): ConfigSyncState {
@@ -112,6 +116,11 @@ describe('kettu sync CLI parsing', () => {
     expect(parseCommand(['sync', 'reset'])).toEqual({ kind: 'sync-reset', yes: false })
     expect(parseCommand(['sync', 'reset', '--yes'])).toEqual({ kind: 'sync-reset', yes: true })
     expect(parseCommand(['sync', 'reset', '-y'])).toEqual({ kind: 'sync-reset', yes: true })
+    expect(parseCommand(['sync', 'sign-in', '--server', 'https://kettu.example.com'])).toEqual({
+      kind: 'sync-sign-in',
+      server: 'https://kettu.example.com',
+    })
+    expect(parseCommand(['sync', 'sign-out'])).toEqual({ kind: 'sync-sign-out' })
     expect(HELP).toContain('sync [status]')
     expect(HELP).toContain('sync handoff [<host-id>]')
   })
@@ -125,7 +134,37 @@ describe('kettu sync CLI parsing', () => {
     expect(parseCommand(['sync', 'auto-trust', 'yes']).kind).toBe('usage')
     expect(parseCommand(['sync', 'gate']).kind).toBe('usage')
     expect(parseCommand(['sync', 'status', '-y']).kind).toBe('usage')
+    expect(parseCommand(['sync', 'sign-in']).kind).toBe('usage')
+    // A password as an argument would stay in the shell's history.
+    expect(parseCommand(['sync', 'sign-in', 'me@example.com', 'secret']).kind).toBe('usage')
+    expect(parseCommand(['pair', '--server', 'https://kettu.example.com']).kind).toBe('usage')
     expect(parseCommand(['sync', 'status', '--accept-reset']).kind).toBe('usage')
+  })
+})
+
+describe('kettu sync sign-in over the control socket', () => {
+  it('passes a password on only for an address it may go to', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-sync-cli-'))
+    const socket = path.join(dir, 'control.sock')
+    const signIn = vi.fn(async () => ({ failure: null }))
+    const handlers = { 'sync.signIn': signIn } as unknown as ControlHandlers
+    const server = await serveControl(socket, handlers, () => {})
+    const form = { email: 'me@example.com', password: 'correct horse battery' }
+    try {
+      for (const params of [
+        { server: 'http://example.com', form },
+        { server: 'https://kettu.example.com', form: { email: form.email } },
+        { server: 'https://kettu.example.com', form: { ...form, signUp: { code: null } } },
+      ]) {
+        await expect(callControl(socket, 'sync.signIn', params as never)).rejects.toThrow('must be')
+      }
+      expect(signIn).not.toHaveBeenCalled()
+      await callControl(socket, 'sync.signIn', { server: 'https://kettu.example.com', form })
+      expect(signIn).toHaveBeenCalledOnce()
+    } finally {
+      await server.close()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

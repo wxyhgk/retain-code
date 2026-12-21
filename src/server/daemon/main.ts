@@ -6,6 +6,7 @@ import { constants } from 'node:fs'
 import { access, copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { parsePasswordSignIn } from '@shared/account-password'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import { addressText } from '@shared/remote/address'
@@ -44,7 +45,7 @@ import { accountFile, loadAccountDeviceId, readAccount } from '../../backend/mai
 import { readJsonFile } from '../../common/node/json-file'
 import { parseSettingsFile } from '../../backend/main/settings-schema'
 import { nodeSystemReleaseForRun } from '../../common/node/system-name'
-import { accountLine, login, logout, passwordLogin } from './account'
+import { accountLine, login, logout, passwordLogin, refusal } from './account'
 import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
 import {
   AlreadyRunning,
@@ -1237,7 +1238,11 @@ async function run(
     case 'sync-set-auto-trust':
     case 'sync-set-gate':
     case 'sync-reset':
+    case 'sync-sign-out':
       return configSyncCli(socket, command)
+
+    case 'sync-sign-in':
+      return syncSignIn(socket, command.server)
 
     case 'relay':
     case 'relay-list':
@@ -1549,6 +1554,7 @@ async function configSyncCli(
         | 'sync-set-auto-trust'
         | 'sync-set-gate'
         | 'sync-reset'
+        | 'sync-sign-out'
     }
   >,
 ): Promise<number> {
@@ -1650,11 +1656,60 @@ async function configSyncCli(
         out(syncStatusReport(state))
         return 0
       }
+      case 'sync-sign-out': {
+        const { server } = await callControl(socket, 'sync.signOut', undefined, 60_000)
+        out(
+          server
+            ? `Signed sync out of ${server}. Sync is off.\n`
+            : 'Sync has no account of its own.\n',
+        )
+        return 0
+      }
     }
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
     if (error instanceof ControlError) throw new Failure(error.message)
     throw error
+  }
+}
+
+/** `kettu sync sign-in`: sync alone uses an account at the user's own server. */
+async function syncSignIn(socket: string, named: string | undefined): Promise<number> {
+  const server = parseAccountServer(named)
+  if (!server || server === ACCOUNT_URL) {
+    throw new Failure(
+      `'${named}' is no account server of your own: give its https address, or an http one on your own network`,
+      2,
+    )
+  }
+  const questions = terminalQuestions(process.stdin, process.stdout)
+  try {
+    const { ownAccount } = await callControl(socket, 'sync.status', undefined)
+    if (ownAccount?.email) {
+      out(
+        `Sync is signed in as ${ownAccount.email} at ${ownAccount.server} already. ` +
+          'To use another account, run kettu sync sign-out first.\n',
+      )
+      return 0
+    }
+    const form = parsePasswordSignIn({
+      email: await questions.ask('Email: '),
+      password: await questions.askHidden('Password: '),
+    })
+    if (!form) throw new Failure('Give an email address and a password.')
+    const { failure } = await callControl(socket, 'sync.signIn', { server, form }, 60_000)
+    if (failure) throw new Failure(refusal(failure, `${server} did not answer as expected`))
+    out(
+      `Sync is signed in as ${form.email} at ${server}, and on.\n` +
+        'The account this computer connects by is as it was. kettu sync shows how sync goes.\n',
+    )
+    return 0
+  } catch (error) {
+    if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+    if (error instanceof ControlError) throw new Failure(error.message)
+    throw error
+  } finally {
+    questions.close()
   }
 }
 

@@ -50,6 +50,7 @@ export type ConfigSyncIpcHost = Pick<
 export interface ConfigSyncOwnAccountHost {
   signIn(address: unknown, form: unknown): Promise<SignInFailure | null>
   signOut(): Promise<void>
+  share(enabled: boolean): Promise<void>
 }
 
 /** 与 `src/backend/main/ipc.ts` 内 `handle` 一致的安全 IPC 注册签名。 */
@@ -194,6 +195,9 @@ export function registerConfigSyncIpc(
   // The address and the form are checked where they are used, before any request.
   handle('config-sync:own-sign-in', 2, (_, address, form) => ownAccount.signIn(address, form))
   handle('config-sync:own-sign-out', 0, () => ownAccount.signOut())
+  handle('config-sync:own-share', 1, (_, enabled) =>
+    ownAccount.share(booleanArg(enabled, 'enabled')),
+  )
   handle('config-sync:get-state', 0, () => service.getState())
   handle('config-sync:enable-fresh', 0, () => service.enableFresh())
   handle('config-sync:restore-recovery-code', 1, (_, code) =>

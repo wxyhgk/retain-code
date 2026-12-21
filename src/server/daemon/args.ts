@@ -136,6 +136,8 @@ export type Command =
   | { kind: 'sync-set-auto-trust'; enabled: boolean }
   | { kind: 'sync-set-gate'; enabled: boolean }
   | { kind: 'sync-reset'; yes: boolean }
+  | { kind: 'sync-sign-in'; server?: string }
+  | { kind: 'sync-sign-out' }
   /** What was wrong with the command line, in a short sentence. */
   | { kind: 'usage'; message: string }
 
@@ -225,6 +227,9 @@ Commands:
   sync auto-trust on|off       Auto-approve paired device key handoff over Noise
   sync gate on|off             Require explicit approval for synced executable assets
   sync reset --yes             Reset the encrypted remote sync vault and increment generation
+  sync sign-in --server <url>  Sync with an account on your own server, asked for as at login; the
+                               account this computer connects by stays as it is
+  sync sign-out                Leave that account and turn sync off
 
 Options:
   --debug                      With run, serve or restart: open the daemon's and its hosts' Node.js
@@ -241,7 +246,7 @@ Options:
   --link                       kettu pair: omit the terminal QR code (print short code and link only)
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
   --server <url>               kettu login: your own account server; https://www.kettu.sh goes back
-                               to Kettu's
+                               to Kettu's. kettu sync sign-in: the account server sync goes to
   --listen <address:port>      kettu serve: where to listen, such as 0.0.0.0:8799 for the whole
                                network; 127.0.0.1:8799, this computer alone, without it
   --create                     kettu login: make the account on that server first
@@ -357,7 +362,6 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   beta: 'update',
   channel: 'update',
   link: 'pair',
-  server: 'login',
   listen: 'serve',
   create: 'login',
   watch: 'requests',
@@ -454,6 +458,13 @@ export function parseCommand(argv: readonly string[]): Command {
       message: `${quote(forceOption.raw)} is only for kettu restart and kettu update`,
     }
   }
+  const serverOption = given.get('server')
+  if (serverOption && command.kind !== 'login' && command.kind !== 'sync-sign-in') {
+    return {
+      kind: 'usage',
+      message: `${quote(serverOption.raw)} is only for kettu login and kettu sync sign-in`,
+    }
+  }
   const debug = given.has('debug')
   if (command.kind === 'run') return { ...command, debug }
   if (command.kind === 'serve') {
@@ -511,6 +522,12 @@ export function parseCommand(argv: readonly string[]): Command {
   if (command.kind === 'relay-add') {
     const label = given.get('name')?.value
     return label !== undefined ? { ...command, name: label } : command
+  }
+  if (command.kind === 'sync-sign-in') {
+    const server = serverOption?.value
+    return server !== undefined
+      ? { ...command, server }
+      : { kind: 'usage', message: 'Name your account server with --server <url>' }
   }
   if (command.kind === 'sync-now') {
     return { ...command, acceptReset: given.has('accept-reset') }
@@ -1027,6 +1044,10 @@ function parseSync(rest: string[], yes: boolean): Command {
   if (action === 'reset') {
     if (arg1 !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
     return { kind: 'sync-reset', yes }
+  }
+  if (action === 'sign-in' || action === 'sign-out') {
+    if (arg1 !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+    return { kind: action === 'sign-in' ? 'sync-sign-in' : 'sync-sign-out' }
   }
   return { kind: 'usage', message: `Unknown sync command ${quote(action)}` }
 }

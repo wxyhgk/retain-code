@@ -98,6 +98,8 @@ async function startProxyControl(
     'sync.setAutoTrustHandoff': stub,
     'sync.setRequireExecutableGate': stub,
     'sync.reset': stub,
+    'sync.signIn': stub,
+    'sync.signOut': stub,
     'proxy.get': stub,
     'proxy.set': stub,
     ...overrides,

@@ -369,7 +369,11 @@ afterEach(async () => {
 
 function buildHarness(
   service: ConfigSyncService,
-  ownAccount: ConfigSyncOwnAccountHost = { signIn: async () => null, signOut: async () => {} },
+  ownAccount: ConfigSyncOwnAccountHost = {
+    signIn: async () => null,
+    signOut: async () => {},
+    share: async () => {},
+  },
 ) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const register: SafeConfigSyncHandle = (channel, arity, fn) => {

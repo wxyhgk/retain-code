@@ -30,6 +30,7 @@ import {
   SyncRelayPushRow,
   SyncRemoteBotBackupsRow,
   SyncResetVaultRow,
+  SyncShareRow,
   SyncSnapshotsRow,
 } from './sync-section'
 
@@ -125,8 +126,9 @@ export function useSyncSection(): SectionDef {
     icon: CloudUploadIcon,
   }
 
+  // Another computer's sync account is only shown: it is signed in to on that computer.
   const accountRows: RowDef[] =
-    state?.ownAccount === undefined
+    !state?.ownAccount && !(state && window.kettu.configSync.ownAccount)
       ? []
       : [
           {
@@ -136,6 +138,17 @@ export function useSyncSection(): SectionDef {
             layout: 'custom',
             render: () => <SyncAccountRow />,
           },
+          ...(state?.ownAccount?.email && state.ownAccount.shared
+            ? [
+                {
+                  id: 'sync-share',
+                  setting: 'sync.account' as const,
+                  group: group('account', t('sync.account.group')),
+                  layout: 'custom' as const,
+                  render: () => <SyncShareRow />,
+                } satisfies RowDef,
+              ]
+            : []),
         ]
 
   // ---- 形态一：Free 或未登录态

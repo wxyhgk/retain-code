@@ -78,6 +78,7 @@ export interface DaemonAdminOptions {
   submitReport?: HostAdminDeps['submitReport']
   /** 为未登录的 daemon 挂载代签发账号凭证。 */
   attachAccount?: HostAdminDeps['attachAccount']
+  syncJoin?: HostAdminDeps['syncJoin']
   /** Daemon diagnostics state and verbose record cleanup (no desktop recording or restart). */
   diagnostics?: HostAdminDeps['diagnostics']
   /** Lossless local storage scanning and safe cleanup on this daemon host. */
@@ -129,6 +130,7 @@ export async function startDaemonAdmin({
   report,
   submitReport,
   attachAccount,
+  syncJoin,
   diagnostics,
   storage = null,
   updates = null,
@@ -304,6 +306,7 @@ export async function startDaemonAdmin({
     report,
     submitReport,
     attachAccount,
+    syncJoin,
     send: (event, deviceId, except) => hosts.adminEvent(event, deviceId, except),
   })
   settings.onChange((next, changed) => {

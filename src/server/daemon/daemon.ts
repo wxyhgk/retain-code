@@ -56,6 +56,7 @@ import {
   type OwnRelayInput,
   type UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
+import type { SyncJoinable } from '@shared/remote/sync-join'
 import { orderedEnabledOwnRelays, type OwnRelayConfig } from '@shared/settings'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import {
@@ -70,14 +71,15 @@ import {
   setAccessKeyFor,
 } from '../../common/node/remote-identity'
 import { checkRelayHere, createPinnedRelayFetch } from '../../common/node/relay-net'
-import type { HostAdmin } from '../../backend/main/host-admin'
-import { Account, NotSignedIn } from '../../backend/main/account'
+import type { HostAdmin, HostAdminDeps } from '../../backend/main/host-admin'
+import { Account, NotSignedIn, type AccountOptions } from '../../backend/main/account'
 import {
   ACCOUNT_URL,
   ACCOUNT_URL_ENV,
   accountBaseUrl,
   AccountApi,
   clientInfo,
+  type ClientInfo,
   DAEMON_CLIENT,
 } from '../../backend/main/account/service'
 import { accountEnv, hasOwnAccountServer } from '../../backend/main/account/server'
@@ -98,6 +100,7 @@ import { SharingStore } from '../../backend/main/sharing/store'
 import { KettuCloudSyncBackend } from '../../backend/main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../../backend/main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../../backend/main/sync/plugin-backend'
+import { SyncAccount } from '../../common/node/sync-account'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../../backend/main/sync/service'
 import { SshKeyFiles } from '../../backend/main/sync/ssh-key-files'
 import {
@@ -281,6 +284,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let stopping = false
   let hosts: Hosts | null = null
   let configSync: ConfigSyncService | null = null
+  let syncAccount: SyncAccount<Account> | null = null
+  let syncClientInfo: (() => Promise<ClientInfo>) | null = null
   let debugPorts: DebugPortsFile | null = null
 
   const starting = (): Hosts => {
@@ -725,6 +730,27 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'sync.setRequireExecutableGate': ({ enabled }) =>
       runSyncAction((service) => service.setRequireExecutableGate(enabled)),
     'sync.reset': () => runSyncAction((service) => service.resetCloudVault()),
+    'sync.signIn': ({ server, form }) =>
+      runSyncAction(async (service) => {
+        if (!syncAccount) throw new ControlError('unavailable', 'Cloud sync is starting')
+        const failure = await syncAccount.signIn(server, form)
+        // The first sync may take a while; `kettu sync` shows how it goes.
+        if (!failure) {
+          service.useOwnAccount().catch((error: unknown) => {
+            log.warn(`Could not switch the account of config sync: ${String(error)}`)
+          })
+        }
+        return { failure }
+      }),
+    'sync.signOut': () =>
+      runSyncAction(async (service) => {
+        const signedIn = syncAccount?.status() ?? null
+        if (signedIn) {
+          await syncAccount?.signOut()
+          await service.leaveOwnAccount()
+        }
+        return { server: signedIn?.server ?? null }
+      }),
     'ssh.setup': async ({ device }) => {
       const running = starting()
       // Throws while nothing listens, before the device is added.
@@ -871,16 +897,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           return undefined
         },
       )
-    account = await Account.load({
-      file: accountFile(options.dataPath),
-      api: new AccountApi(
-        accountBase,
-        proxiedFetch(
-          () => settings.get().proxy,
-          options.env,
-          () => ownRelayBypassUrls(settings.get()),
-        ),
-      ),
+    const accountOptions = {
       client: DAEMON_CLIENT,
       cipher: NO_SYSTEM_ENCRYPTION,
       clientInfo: async () => {
@@ -905,6 +922,18 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       failureText: () => '',
       // The daemon has no switch for Kettu's services.
       cloud: () => true,
+      log: accountLog,
+    } satisfies Partial<AccountOptions>
+    syncClientInfo = accountOptions.clientInfo
+    const accountFetch = proxiedFetch(
+      () => settings.get().proxy,
+      options.env,
+      () => ownRelayBypassUrls(settings.get()),
+    )
+    account = await Account.load({
+      ...accountOptions,
+      file: accountFile(options.dataPath),
+      api: new AccountApi(accountBase, accountFetch),
       changed: () => {
         relayToken?.update()
         hosts?.accountChanged()
@@ -913,9 +942,48 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         hosts?.marketAccountChanged()
         void configSync?.onAccountChanged()
       },
+    })
+    // Sync may sign in to a server of the user's own, apart from the account computers connect by.
+    syncAccount = await SyncAccount.load({
+      dataPath: options.dataPath,
+      load: (server, file, changed) =>
+        Account.load({
+          ...accountOptions,
+          file,
+          api: new AccountApi(server, accountFetch),
+          changed,
+        }),
+      changed: () => void configSync?.onAccountChanged(),
       log: accountLog,
     })
   }
+  /** Config sync's own account, for a paired desktop app that signs its user's computers in. */
+  const syncJoinOf = (
+    own: SyncAccount<Account>,
+    client: () => Promise<ClientInfo>,
+  ): NonNullable<HostAdminDeps['syncJoin']> => {
+    const joinable = async (): Promise<SyncJoinable> => {
+      const found = own.joinable()
+      // Sync that runs by the computer's account or a relay is not to be moved elsewhere.
+      if (!configSync) throw new Error('Cloud sync is starting')
+      const elsewhere = !own.account && (await configSync.getState()).enabled
+      return { ...found, ...(elsewhere ? { state: 'other' as const } : {}), client: await client() }
+    }
+    return {
+      joinable,
+      join: async (params) => {
+        const { state } = await joinable()
+        if ((state !== 'open' && state !== 'ended') || !(await own.join(params))) return false
+        log.info(`A paired computer signed sync in at ${own.server}`)
+        configSync?.useOwnAccount().catch((error: unknown) => {
+          log.warn(`Could not switch the account of config sync: ${String(error)}`)
+        })
+        return true
+      },
+    }
+  }
+  /** The account sync goes by. */
+  const syncedBy = (): Account | null => syncAccount?.account ?? account
   const signedIn = (): boolean => account?.status().state === 'signed-in'
   const marketAccount = (): MarketAccount | null => {
     const status = account?.status()
@@ -1281,8 +1349,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     return updaterFetch(url, init ?? {})
   }) as typeof fetch
   const configSyncAccessToken = async (): Promise<string | null> => {
-    if (!signedIn() || !account) return null
-    return (await account.currentToken().catch(() => null))?.token ?? null
+    const from = syncedBy()
+    if (from?.status().state !== 'signed-in') return null
+    return (await from.currentToken().catch(() => null))?.token ?? null
   }
   const ownRelaySyncConfigs = () => {
     const remote = settings.get().remote
@@ -1314,10 +1383,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       return bytes && bytes.length === 32 ? deviceId(bytes) : null
     },
     getAccountStatus: () =>
-      account?.status() ?? { state: 'signed-out', reason: null, failure: null },
-    isCloudEnabled: () => settings.get().cloud.enabled,
+      syncedBy()?.status() ?? { state: 'signed-out', reason: null, failure: null },
+    isCloudEnabled: () => (syncAccount?.account ?? null) !== null || settings.get().cloud.enabled,
     getAccessToken: configSyncAccessToken,
-    getAccountSyncKey: () => account?.accountKeys()?.sync ?? null,
+    getAccountSyncKey: () => syncedBy()?.accountKeys()?.sync ?? null,
+    ownAccount: () => syncAccount?.status() ?? null,
     ...(accountBase ? { accountBaseUrl: accountBase } : {}),
     identityCipher: NO_SYSTEM_ENCRYPTION,
     adapter: new DesktopLocalSyncAdapter({
@@ -1327,7 +1397,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       sshVault,
       marketKeys,
       sshSecrets,
-      sshKeyFiles: new SshKeyFiles({ enabled: () => (account?.accountKeys() ?? null) !== null }),
+      sshKeyFiles: new SshKeyFiles({ enabled: () => (syncedBy()?.accountKeys() ?? null) !== null }),
       ownRelayKeys: {
         read: async () => ({ ...accessKeys }),
         set: async (id, key) => {
@@ -1443,9 +1513,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       })),
     createBackend: (backendId) => {
       if (backendId === 'kettu-cloud') {
-        if (!accountBase) throw new Error('Account service URL is not configured')
+        const accountUrl = syncAccount?.server ?? accountBase
+        if (!accountUrl) throw new Error('Account service URL is not configured')
         return new KettuCloudSyncBackend({
-          accountUrl: accountBase,
+          accountUrl,
           getAccessToken: configSyncAccessToken,
           deviceId: resolvedDaemonDeviceId,
           fetch: configSyncFetch,
@@ -1473,7 +1544,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       throw new Error(`Unsupported sync storage backend: ${backendId}`)
     },
     listOnlinePeers: () => running.onlinePeers(),
-    sendPeerNotification: (notification) => running.sendSyncPeerNotification(notification),
+    // The computers connected here sync with the computer's account, so sync's own is not theirs.
+    sendPeerNotification: (notification) =>
+      (syncAccount?.account ?? null) === null && running.sendSyncPeerNotification(notification),
     requestRemoteKeyHandoff: (params) => running.requestSyncKeyHandoff(params),
     answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
       running.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
@@ -1583,6 +1656,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       return submitBundle(shelved.file, shelved.request.description, options.version, account)
     },
     attachAccount: (params) => attachAccount(params),
+    ...(syncAccount && syncClientInfo ? { syncJoin: syncJoinOf(syncAccount, syncClientInfo) } : {}),
     diagnostics: {
       status: () => daemonDiagnosticsStatus(),
       clearVerbose: async () => {
@@ -1630,6 +1704,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   const clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
     account?.onResume(jumpMs)
+    syncAccount?.account?.onResume(jumpMs)
     relayToken?.resume()
     running.resume()
     configSync?.syncSoon()
@@ -1779,6 +1854,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         configSync?.stop()
         relayToken?.stop()
         account?.stop()
+        syncAccount?.account?.stop()
         await Promise.all([nativePlugins.dispose(), running.stop()])
         await Promise.all([
           settings.flush(),

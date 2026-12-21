@@ -449,6 +449,7 @@ const api: KettuApi = {
     ownAccount: {
       signIn: (address, form) => invoke('config-sync:own-sign-in', address, form),
       signOut: () => invoke('config-sync:own-sign-out'),
+      share: (enabled) => invoke('config-sync:own-share', enabled),
     },
     onChange: onConfigSyncChanged,
   },

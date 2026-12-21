@@ -5539,6 +5539,9 @@
       "using": "{{email}} at {{server}}. Relay settings do not sync.",
       "signedOut": "The sign-in at {{server}} has ended, so sync has stopped.",
       "leave": "Stop using",
+      "shareName": "Sign in my other computers",
+      "shareDesc": "Connected computers on your Kettu account sign in by themselves, now and when you add one. Your SSH keys and API keys are then stored on them too; servers and NAS boxes keep them unencrypted, in files only your system user can read.",
+      "shared": "Signed in: {{computers}}",
       "title": "Sync with your own server",
       "intro": "Only sync signs in to this server. This computer's account and the computers connected to it do not change."
     },

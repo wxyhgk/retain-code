@@ -209,6 +209,7 @@ export interface ConfigSyncStore {
   restoreSnapshot: (snapshotId: string) => Promise<void>
   resetCloudVault: () => Promise<void>
   signOutOwnAccount: () => Promise<void>
+  shareOwnAccount: (enabled: boolean) => Promise<void>
 }
 
 function errorMessageOf(error: unknown): string {
@@ -351,6 +352,10 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
       runAction('own-sign-out', async () => {
         await window.kettu.configSync.ownAccount?.signOut()
         set({ latestRecovery: null })
+      }),
+    shareOwnAccount: (enabled) =>
+      runAction('own-share', async () => {
+        await window.kettu.configSync.ownAccount?.share(enabled)
       }),
   }
 })

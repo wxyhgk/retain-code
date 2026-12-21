@@ -137,6 +137,7 @@ import type {
   UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
 import { isOwnRelayId, type RelayRoutingMode } from '@shared/remote/relay'
+import type { SyncJoinable } from '@shared/remote/sync-join'
 import type { SshAuditLog } from '../../common/node/ssh-audit'
 import { inspectLocalSshKeyFile } from './ssh-key-file'
 import type { SshVault } from './ssh-vault'
@@ -433,6 +434,8 @@ export interface HostAdminDeps {
   submitReport?: (ref: string) => Promise<ReportSubmitResult>
   /** 为未登录的 daemon 挂载代签发账号凭证；桌面端不提供此回调，直接返回 unsupported。 */
   attachAccount?: (params: AccountAttachParams) => Promise<AccountAttachResult>
+  /** Config sync's own account on a daemon, which a paired desktop app may sign in. */
+  syncJoin?: { joinable(): Promise<SyncJoinable>; join(params: unknown): Promise<boolean> }
   /** Remote access is always on, as under the daemon, so a device may not turn it off. */
   remoteAlwaysOn?: boolean
   /** Allows paired native desktop apps to open pairing codes for this headless daemon host. */
@@ -1511,6 +1514,19 @@ export class HostAdmin {
           account: { id, email, name, avatarUrl },
           subscription,
           refreshToken,
+        })
+      }
+      case 'sync.joinable':
+      case 'sync.join': {
+        const { syncJoin } = this.deps
+        if (!syncJoin) throw new AdminError('unknown_method', `Unknown method "${method}"`)
+        // The sign-in decides where this computer's keys go: never for a phone or a page to choose.
+        if (!isDesktopPairingDevice(this.deviceOf(deviceId))) {
+          throw new AdminError('unavailable', 'Only a paired desktop app signs sync in')
+        }
+        if (method === 'sync.joinable') return syncJoin.joinable()
+        return syncJoin.join(params).catch((error: unknown) => {
+          throw invalid((error as Error).message)
         })
       }
       case 'sshVault.get': {

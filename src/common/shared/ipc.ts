@@ -856,6 +856,7 @@ export interface IpcInvokeContract {
     result: SignInFailure | null
   }
   'config-sync:own-sign-out': { args: []; result: void }
+  'config-sync:own-share': { args: [enabled: boolean]; result: void }
   'config-sync:resolve-gate-items': {
     args: [input: ConfigSyncResolveGateInput]
     result: ConfigSyncState

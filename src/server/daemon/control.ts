@@ -3,6 +3,8 @@
 // ports, framed as their sockets frame it.
 
 import type { Server } from 'node:net'
+import type { SignInFailure } from '@shared/account'
+import { parsePasswordSignIn, type PasswordSignIn } from '@shared/account-password'
 import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
@@ -49,6 +51,7 @@ import type { RelayReport } from '@shared/remote/status'
 import type { OwnRelayCheck } from '@shared/remote/own-relay'
 import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import { connectPort, listenPorts } from '@shared/socket-port'
+import { parseAccountServer } from '../../common/node/account-address'
 import { publicKeyBytes } from '../../backend/remote-host/devices'
 import type { HostState } from './forked-host'
 
@@ -271,6 +274,13 @@ export interface ControlCalls {
   'sync.setRequireExecutableGate': { params: { enabled: boolean }; result: ConfigSyncState }
   /** 重置云端 E2EE 加密库并递增代次。 */
   'sync.reset': { params: undefined; result: ConfigSyncState }
+  /** Signs sync alone in to a self-hosted account service; answers why not, or null once in. */
+  'sync.signIn': {
+    params: { server: string; form: PasswordSignIn }
+    result: { failure: SignInFailure | null }
+  }
+  /** Goes back to the computer's account with sync off; the server it left, or null for none. */
+  'sync.signOut': { params: undefined; result: { server: string | null } }
   /** Reads the daemon's current proxy configuration and effective runtime proxy state. */
   'proxy.get': { params: undefined; result: ProxyReport }
   /** Updates the daemon's proxy configuration in settings.json and applies it live. */
@@ -740,6 +750,17 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     return { enabled }
   },
   'sync.reset': none,
+  'sync.signIn': (raw) => {
+    const { server, form } = record(raw)
+    const address = parseAccountServer(server)
+    if (!address) throw new ControlError('invalid_params', 'server must be an account server')
+    const parsed = parsePasswordSignIn(form)
+    if (!parsed || parsed.signUp) {
+      throw new ControlError('invalid_params', 'form must be an email address and a password')
+    }
+    return { server: address, form: parsed }
+  },
+  'sync.signOut': none,
   'proxy.get': none,
   'proxy.set': (raw) => {
     const { proxy } = record(raw)

@@ -10,9 +10,10 @@ import type {
   SignedOutReason,
   SignInFailure,
 } from '@shared/account'
-import type { AccountKeys } from '@shared/account-key'
+import { parseAccountKeys, type AccountKeys } from '@shared/account-key'
 import { signInWithPassword, type PasswordSignIn } from '@shared/account-password'
 import type { Locale } from '@shared/locale'
+import type { SyncJoin } from '@shared/remote/sync-join'
 import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import type { ReportSubmitFailure } from '@shared/report'
 import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
@@ -586,6 +587,26 @@ export class Account {
       this.options.log.warn(`Could not sign in with a password: ${(error as Error).message}`)
       return signInFailure(error)
     }
+  }
+
+  /**
+   * Takes a sign-in another computer of the account got for this one, keys and all; false when the
+   * service does not know it. While the service is out of reach it is kept, to be checked later.
+   */
+  async adopt(given: SyncJoin): Promise<boolean> {
+    const keys = parseAccountKeys(given.keys)
+    if (this.stored || this.signingIn || this.checkingPassword || !keys) return false
+    const { cipher, file, api } = this.options
+    const stored: StoredAccount = {
+      server: api.base,
+      profile: given.account,
+      subscription: given.subscription,
+      ...(await sealToken(given.refreshToken, cipher)),
+      keys: await sealKeys(keys, cipher),
+    }
+    await this.enqueuePersist(() => writeAccount(file, stored))
+    await this.reload()
+    return (await this.check()).state === 'signed-in'
   }
 
   cancelSignIn(): void {

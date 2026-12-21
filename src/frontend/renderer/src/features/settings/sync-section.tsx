@@ -52,6 +52,7 @@ export function SyncAccountRow() {
   const busy = useConfigSyncStore((s) => s.busy)
   const signOut = useConfigSyncStore((s) => s.signOutOwnAccount)
   const server = own ? new URL(own.server).host : ''
+  const here = window.kettu.configSync.ownAccount !== undefined
 
   return (
     <div className="ui-sg-row">
@@ -67,7 +68,7 @@ export function SyncAccountRow() {
       </span>
       <span className="ui-sg-control">
         <span className="ks-inline-actions ks-inline-actions--wrap">
-          {own && (
+          {here && own && (
             <SetButton
               variant="ghost"
               size="sm"
@@ -77,12 +78,40 @@ export function SyncAccountRow() {
               {t('sync.account.leave')}
             </SetButton>
           )}
-          {!own?.email && (
+          {here && !own?.email && (
             <SetButton variant="secondary" size="sm" onClick={openSyncServerDialog}>
               {t(own ? 'account.signIn' : 'account.server.useOwn')}
             </SetButton>
           )}
         </span>
+      </span>
+    </div>
+  )
+}
+
+/** Signs the user's other computers in to the same sync account, so its password is typed once. */
+export function SyncShareRow() {
+  const { t, i18n } = useTranslation('settings')
+  const shared = useConfigSyncStore((s) => s.state?.ownAccount?.shared)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const share = useConfigSyncStore((s) => s.shareOwnAccount)
+  if (!shared) return null
+  const computers = new Intl.ListFormat(i18n.language).format(shared.computers)
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.account.shareName')}</b>
+        <small>{t('sync.account.shareDesc')}</small>
+        {computers && <small>{t('sync.account.shared', { computers })}</small>}
+      </span>
+      <span className="ui-sg-control">
+        <SettingSwitch
+          label={t('sync.account.shareName')}
+          checked={shared.enabled}
+          disabled={busy === 'own-share'}
+          onChange={(next) => void share(next)}
+        />
       </span>
     </div>
   )

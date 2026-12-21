@@ -28,6 +28,10 @@ export function syncStatusReport(state: ConfigSyncState): string {
 
   lines.push(`Cloud sync: ${state.enabled ? 'on' : 'off'} (${state.status})`)
   lines.push(`Backend:    ${backendLabel}`)
+  if (state.ownAccount) {
+    const { email, server } = state.ownAccount
+    lines.push(`Account:    ${email ?? 'signed out'} at ${server}, for sync alone`)
+  }
   if (state.availableBackends.length > 1) {
     lines.push(
       `Available:  ${state.availableBackends

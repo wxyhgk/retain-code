@@ -96,6 +96,7 @@ import type {
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS } from './relay'
 import { isRegionId } from './relay-regions'
 import type { RemoteStatus } from './status'
+import type { SyncJoin, SyncJoinable } from './sync-join'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './user-forwards'
 
 /**
@@ -1243,6 +1244,10 @@ export interface HostAdminContract {
   'host.submitReport': { params: { ref: string }; result: ReportSubmitResult }
   /** Attaches pre-issued account credentials to an unsigned-in daemon; desktop returns unsupported. */
   'account.attach': { params: AccountAttachParams; result: AccountAttachResult }
+  /** Whether a desktop app may sign the daemon's config sync in, and how to name the daemon. */
+  'sync.joinable': { params: undefined; result: SyncJoinable }
+  /** Signs the daemon's config sync in; false when it did not take the sign-in. */
+  'sync.join': { params: SyncJoin; result: boolean }
   /** Host-local Managed SSH Servers vault, credentials, import and audit log operations. */
   'sshVault.get': { params: undefined; result: SshVaultSnapshot }
   'sshVault.setEnabled': { params: { enabled: boolean }; result: SshVaultSnapshot }
@@ -1392,6 +1397,8 @@ const METHODS: Record<HostAdminMethod, true> = {
   'host.report': true,
   'host.submitReport': true,
   'account.attach': true,
+  'sync.joinable': true,
+  'sync.join': true,
   'sshVault.get': true,
   'sshVault.setEnabled': true,
   'sshVault.upsertServer': true,

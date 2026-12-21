@@ -689,6 +689,14 @@ export interface ConfigSyncOwnAccount {
   server: string
   /** Null after the server ended the sign-in. */
   email: string | null
+  /** Signing the user's other computers in too; absent where it is not offered. */
+  shared?: ConfigSyncShare
+}
+
+export interface ConfigSyncShare {
+  enabled: boolean
+  /** The names of the computers signed in this way. */
+  computers: string[]
 }
 
 /** 渲染层 `window.kettu.configSync` 统一接口契约。 */
@@ -722,6 +730,8 @@ export interface ConfigSyncApi {
     signIn(address: string, form: PasswordSignIn): Promise<SignInFailure | null>
     /** Goes back to the computer's account, with sync off. */
     signOut(): Promise<void>
+    /** Whether the user's other computers are signed in too, now and as they connect. */
+    share(enabled: boolean): Promise<void>
   }
   onChange(listener: (state: ConfigSyncState) => void): () => void
 }

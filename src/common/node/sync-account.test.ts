@@ -1,9 +1,10 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Account } from '../account'
-import { SyncAccount } from './own-account'
+import type { AccountStatus } from '@shared/account'
+import type { SyncJoin } from '@shared/remote/sync-join'
+import { SyncAccount } from './sync-account'
 
 const SERVER = 'https://kettu.example.com'
 const form = { email: 'me@example.com', password: 'correct horse battery' }
@@ -15,7 +16,7 @@ describe('SyncAccount', () => {
   let opened: { server: string; file: string }[]
   let changed: ReturnType<typeof vi.fn<() => void>>
 
-  const load = (): Promise<SyncAccount> =>
+  const load = () =>
     SyncAccount.load({
       dataPath: dir,
       changed,
@@ -24,13 +25,18 @@ describe('SyncAccount', () => {
         opened.push({ server, file })
         return {
           signedIn: () => (kept?.server === server ? { id: 'a', email: kept.email } : null),
-          signInWithPassword: async (given: typeof form) => {
+          signInWithPassword: async (given: typeof form): Promise<AccountStatus> => {
             if (refuse) return { state: 'signed-out', reason: null, failure: 'password' }
             kept = { server, email: given.email }
-            return { state: 'signed-in' }
+            return { state: 'signed-in' } as AccountStatus
+          },
+          adopt: async (given: SyncJoin) => {
+            if (refuse) return false
+            kept = { server, email: given.account.email }
+            return true
           },
           signOut: async () => void (kept = null),
-        } as unknown as Account
+        }
       },
     })
 
@@ -69,7 +75,60 @@ describe('SyncAccount', () => {
     expect((await load()).status()).toEqual({ server: SERVER, email: null })
     await own.signOut()
     expect(own.status()).toBeNull()
-    expect(await readdir(join(dir, 'sync'))).toEqual([])
+    expect((await load()).status()).toBeNull()
+  })
+
+  describe('signed in by another computer', () => {
+    const key = Buffer.alloc(32, 7).toString('base64url')
+    const handed: SyncJoin = {
+      server: SERVER,
+      account: { id: 'acc_me', email: form.email, name: null, avatarUrl: null },
+      subscription: 'active',
+      refreshToken: 'made-up',
+      keys: { pairing: key, sync: key },
+    }
+
+    it('takes the sign-in and keeps it', async () => {
+      const own = await load()
+      expect(own.joinable()).toEqual({ state: 'open', server: null })
+      expect(await own.join(handed)).toBe(true)
+      expect((await load()).joinable()).toEqual({ state: 'signed-in', server: SERVER })
+    })
+
+    it('keeps nothing the service does not know', async () => {
+      refuse = true
+      const own = await load()
+      expect(await own.join(handed)).toBe(false)
+      expect((await load()).joinable().state).toBe('open')
+    })
+
+    it('stays with the account it has, and out once its user signed out', async () => {
+      const own = await load()
+      await own.signIn(SERVER, form)
+      expect(await own.join({ ...handed, server: 'https://other.example.com' })).toBe(false)
+      kept = null
+      expect(own.joinable().state).toBe('ended')
+      expect(await own.join({ ...handed, server: 'https://other.example.com' })).toBe(false)
+      expect(await own.join(handed)).toBe(true)
+      await own.signOut()
+      expect((await load()).joinable().state).toBe('left')
+      expect(await own.join(handed)).toBe(false)
+      expect(kept).toBeNull()
+    })
+
+    it('refuses what is no sign-in, or one for an address not to be used', async () => {
+      const own = await load()
+      for (const bad of [
+        null,
+        { ...handed, server: 'http://example.com' },
+        { ...handed, server: 'https://www.kettu.sh' },
+        { ...handed, keys: { pairing: key } },
+        { ...handed, refreshToken: '' },
+      ]) {
+        await expect(own.join(bad)).rejects.toThrow()
+      }
+      expect(opened).toEqual([])
+    })
   })
 
   it('sends no password to an address that is not one for it', async () => {

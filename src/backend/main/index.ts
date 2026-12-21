@@ -250,7 +250,8 @@ import {
   PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
 } from './sync'
-import { SyncAccount } from './sync/own-account'
+import { SyncAccount } from '../../common/node/sync-account'
+import { SyncShare } from './sync/share'
 import { SshKeyFiles } from './sync/ssh-key-files'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
@@ -1059,6 +1060,7 @@ async function start(): Promise<void> {
       process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
   }
   let configSyncRef: ConfigSyncService | null = null
+  let syncShareRef: SyncShare | null = null
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
@@ -2184,6 +2186,7 @@ async function start(): Promise<void> {
     broadcast('hosts:changed', hostsStatus())
     relayToken.update()
     configSyncRef?.onOnlinePeersChanged()
+    syncShareRef?.offer()
   }
   const readComputerModel = async (): Promise<string> => {
     const model = await computerModelForRun()
@@ -2485,6 +2488,19 @@ async function start(): Promise<void> {
     changed: () => void configSyncRef?.onAccountChanged(),
     log: configSyncLog,
   })
+  const syncShare = await SyncShare.load({
+    file: join(userDataPath, 'sync', 'shared.json'),
+    hosts: () => remoteHost.hosts ?? [],
+    accountId: () => (accountInUse() ? (account.signedIn()?.id ?? null) : null),
+    own: () => {
+      const { server, account: own } = syncAccount
+      return server && own?.signedIn() ? { server, account: own } : null
+    },
+    call: (hostId, method, params) => hostSessions.call(hostId, method, params),
+    changed: () => configSyncRef?.onOnlinePeersChanged(),
+    log: configSyncLog,
+  })
+  syncShareRef = syncShare
   /** The keys of the account sync goes by; none while signed out or without a password. */
   const syncKeys = (): AccountKeys | null =>
     syncAccount.account
@@ -2527,7 +2543,10 @@ async function start(): Promise<void> {
     isCloudEnabled: () => syncAccount.account !== null || cloudOn(),
     getAccessToken: configSyncAccessToken,
     getAccountSyncKey: () => syncKeys()?.sync ?? null,
-    ownAccount: () => syncAccount.status(),
+    ownAccount: () => {
+      const own = syncAccount.status()
+      return own && { ...own, shared: syncShare.status() }
+    },
     accountBaseUrl: accountBase,
     identityCipher,
     adapter: new DesktopLocalSyncAdapter({
@@ -2851,6 +2870,7 @@ async function start(): Promise<void> {
       configSync.stop()
       account.stop()
       syncAccount.account?.stop()
+      syncShare.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
       await Promise.all([
@@ -3379,13 +3399,18 @@ async function start(): Promise<void> {
       signIn: async (address, form) => {
         const failure = await syncAccount.signIn(address, form)
         // The first sync may take a while; the sync page shows how it goes.
-        if (!failure) syncAccountChanged(configSync.useOwnAccount())
+        if (!failure) {
+          syncAccountChanged(configSync.useOwnAccount())
+          syncAccountChanged(syncShare.renew())
+        }
         return failure
       },
       signOut: async () => {
+        await syncShare.set(false)
         await syncAccount.signOut()
         await configSync.leaveOwnAccount()
       },
+      share: (enabled) => syncShare.set(enabled),
     },
     hostsStatus: () => {
       void readComputerModel()

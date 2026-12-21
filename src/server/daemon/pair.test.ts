@@ -107,6 +107,8 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'sync.setAutoTrustHandoff': stub,
     'sync.setRequireExecutableGate': stub,
     'sync.reset': stub,
+    'sync.signIn': stub,
+    'sync.signOut': stub,
     'proxy.get': stub,
     'proxy.set': stub,
     ...overrides,
