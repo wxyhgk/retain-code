@@ -29,10 +29,12 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { HoverCard, HoverCardContent } from '@renderer/components/ui/hover-card'
+import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SwarmSidebarMemberRows } from '@renderer/features/swarm/swarm-sidebar-rows'
 import { useSwarmSidebarMembers } from '@renderer/features/swarm/use-swarm-sidebar-members'
+import { i18n } from '@renderer/lib/i18n'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
@@ -60,6 +62,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSession, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
+import { attachFiles, useFileDrop } from '@renderer/features/session'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { RemoteHostPill } from './host-pill'
@@ -779,8 +782,24 @@ export const SessionRow = memo(function SessionRow({
     </RowBody>
   )
 
+  const takesFiles =
+    !away &&
+    summary.archivedAt === null &&
+    summary.origin !== 'subagent' &&
+    summary.origin !== 'bot_work' &&
+    summary.origin !== 'bot_main'
+  // The files wait in the session's draft, which its composer shows as it opens.
+  const fileDrop = useFileDrop(takesFiles ? summary.id : null, false, (files) => {
+    void attachFiles(summary.id, files, hostId).then((left) => {
+      if (left > 0) toast(i18n.t('composer:attachments.limit'), undefined, { tone: 'warning' })
+    })
+    openSession(summary.id, summary.projectPath)
+    onOpen?.(summary)
+  })
+
   const button = (
     <button
+      {...fileDrop.handlers}
       ref={setButtonRef}
       type="button"
       aria-description={inSplit ? t('row.inSplitView') : undefined}
@@ -790,6 +809,8 @@ export const SessionRow = memo(function SessionRow({
         context && 'kettu-activity-row__link',
         inSplit && 'kettu-row-in-view',
         away && 'text-(--faint)!',
+        fileDrop.over &&
+          'bg-(--row-picked)! outline-[1.5px] -outline-offset-2 outline-control-on outline-dashed!',
       )}
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""

@@ -6,10 +6,15 @@ const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Fi
 
 /**
  * Files and folders dropped anywhere on a column go to the composer of `draft`, a session's or New
- * session's; null takes no drop. Drag events fire on each element the pointer crosses, so a count
- * of entries tells when it has left.
+ * session's; null takes no drop. `take` gets the files instead, for a place whose composer may not
+ * show. Drag events fire on each element the pointer crosses, so a count of entries tells when it
+ * has left.
  */
-export function useFileDrop(draft: string | null, starting: boolean) {
+export function useFileDrop(
+  draft: string | null,
+  starting: boolean,
+  take?: (files: File[]) => void,
+) {
   const [over, setOver] = useState(false)
   const depth = useRef(0)
   const leave = () => {
@@ -41,7 +46,9 @@ export function useFileDrop(draft: string | null, starting: boolean) {
         event.preventDefault()
         leave()
         if (starting) return
-        emitAppEvent({ kind: 'drop-attachments', draft, files: [...event.dataTransfer.files] })
+        const files = [...event.dataTransfer.files]
+        if (take) take(files)
+        else emitAppEvent({ kind: 'drop-attachments', draft, files })
       },
     },
   }
