@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +8,7 @@ import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { RemoteStatus } from '@shared/remote/status'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
-import type { UpdateStatus } from '@shared/updates'
+import { LOCAL_UPDATE_INITIATOR, RELEASES_URL, type UpdateStatus } from '@shared/updates'
 import type { AppStateStore } from './app-state'
 import { readUpdateHandoff } from './update-handoff'
 import type { WindowsInstallOptions, WindowsInstallResult } from './windows-installer'
@@ -1579,5 +1580,66 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(updater.getStatus().channel).toBe('stable')
     expect(mockState.autoUpdater!.allowDowngrade).toBe(false)
     expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(1)
+  })
+  it("downloads this app's own release by itself and restarts into its checked installer", async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-own-release-'))
+    try {
+      const bytes = Buffer.from('an installer')
+      const name = 'RetainCode-2026.12.23-x64-setup.exe'
+      const release = {
+        tag_name: '2026.12.23',
+        assets: [
+          {
+            name,
+            browser_download_url: `${RELEASES_URL}/download/2026.12.23/${name}`,
+            digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+          },
+        ],
+      }
+      let served = Buffer.from('something else')
+      const settings = makeSettings()
+      settings.updates.automatic = 'download'
+      const runWindowsInstaller = vi.fn(async (): Promise<WindowsInstallResult> => ({
+        kind: 'launched',
+        elevated: false,
+        pid: 42,
+      }))
+      const updater = new Updater({
+        productRelease: '2026.12.22.4',
+        appState: makeAppState(),
+        settings: () => settings,
+        platform: 'win32',
+        arch: 'x64',
+        userDataDir: dir,
+        fetchReleaseNotes: async (url) =>
+          url.startsWith(RELEASES_URL)
+            ? new Response(new Uint8Array(served))
+            : Response.json([release]),
+        requestRestart: () => true,
+        waitableSessions: async () => 0,
+        requestMove: () => {},
+        runWindowsInstaller,
+      })
+      // Bytes other than the release's are never offered for a restart.
+      await updater.check()
+      await vi.waitFor(() => expect(updater.getStatus().state.kind).toBe('available'))
+      expect(await readdir(join(dir, 'updates'))).toEqual([])
+
+      served = bytes
+      await updater.check()
+      await vi.waitFor(() => expect(updater.getStatus().state.kind).toBe('ready'))
+      const restart = { requestId: null, initiator: LOCAL_UPDATE_INITIATOR }
+      expect(await updater.prepareRestartForInstall(restart)).toBe('launched')
+      expect(runWindowsInstaller).toHaveBeenCalledWith(
+        expect.objectContaining({ installerPath: join(dir, 'updates', name), isSilent: true }),
+      )
+      // The new version must not take itself for the one the installer replaces.
+      expect(await readUpdateHandoff(dir)).toMatchObject({
+        fromVersion: '2026.12.22.4',
+        toVersion: '2026.12.23',
+      })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

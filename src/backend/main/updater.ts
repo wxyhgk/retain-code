@@ -63,7 +63,14 @@ import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg
 import { guardUpdaterHttpExecutor } from './update-http'
 import { DESKTOP_RESUME_DIR_NAME } from './update-range-resume'
 import {
-  diskImageOf,
+  cleanUpdates,
+  prepareUpdate,
+  replaceApp,
+  runningApp,
+  updateFileOf,
+  type PreparedUpdate,
+} from './product-install'
+import {
   downloadReleaseFile,
   latestRelease,
   type Fetch,
@@ -99,6 +106,7 @@ import {
 } from './update-state'
 import {
   runWindowsInstaller,
+  startInstallerOnQuit,
   type WindowsInstallOptions,
   type WindowsInstallResult,
 } from './windows-installer'
@@ -419,6 +427,8 @@ export class Updater {
   private cancellation: CancellationToken | null = null
   /** The release of this app the last check found, while it is newer than this one. */
   private productUpdate: ProductRelease | null = null
+  /** This app's own release, downloaded and ready for the restart that installs it. */
+  private prepared: PreparedUpdate | null = null
   /** Stops the download of this app's own release. */
   private productDownload: AbortController | null = null
   private shuttingDown = false
@@ -501,7 +511,7 @@ export class Updater {
       log,
     })
     this.mode = deps.productRelease
-      ? 'link'
+      ? 'install'
       : updateMode(this.platform, import.meta.env.MAIN_VITE_UPDATE_MODE)
     this.status = this.compose({
       state: offReason(app.isPackaged, this.platform, process.env) ?? {
@@ -553,6 +563,11 @@ export class Updater {
           log,
         }),
       )
+    if (this.deps.productRelease) {
+      void cleanUpdates(this.productFolder(), this.status.current).catch((error: unknown) =>
+        log.warn(`Could not clean up after updates: ${errorMessage(error)}`),
+      )
+    }
     if (this.afterMove) void this.continueAfterMove()
     setTimeout(() => {
       void this.automaticCheck()
@@ -875,9 +890,12 @@ export class Updater {
     if (this.shuttingDown) return 'proceed'
 
     if (this.platform === 'win32') {
-      const updater = this.loadedUpdater ?? (await this.load().catch(() => null))
+      const updater = this.deps.productRelease
+        ? null
+        : (this.loadedUpdater ?? (await this.load().catch(() => null)))
       const nsis = updater as (AppUpdater & NsisUpdaterInternals) | null
-      const installerPath = nsis?.installerPath ?? nsis?.downloadedUpdateHelper?.file ?? null
+      const installerPath =
+        this.prepared?.file ?? nsis?.installerPath ?? nsis?.downloadedUpdateHelper?.file ?? null
       if (installerPath) {
         const isAdminRightsRequired =
           nsis?.downloadedUpdateHelper?.downloadedFileInfo?.isAdminRightsRequired === true
@@ -911,7 +929,7 @@ export class Updater {
           if (version) {
             // Write synchronously alongside markCleanExit so an immediate NSIS kill cannot race it.
             writeUpdateHandoffSync(this.userDataDir(), {
-              fromVersion: app.getVersion(),
+              fromVersion: this.status.current,
               toVersion: version,
               startedAt: this.now(),
               installerPid: result.pid ?? null,
@@ -1951,6 +1969,11 @@ export class Updater {
       app.quit()
       return
     }
+    if (this.deps.productRelease) {
+      await this.flush()
+      await this.installProduct()
+      return
+    }
     let updater: AppUpdater
     try {
       updater = await this.load()
@@ -1985,7 +2008,7 @@ export class Updater {
       const nsis = updater as AppUpdater & NsisUpdaterInternals
       const installerPath = nsis.installerPath ?? nsis.downloadedUpdateHelper?.file ?? null
       writeUpdateHandoffSync(this.userDataDir(), {
-        fromVersion: app.getVersion(),
+        fromVersion: this.status.current,
         toVersion: targetVersion,
         startedAt: this.now(),
         installerPid: null,
@@ -2020,7 +2043,11 @@ export class Updater {
    * Records a Windows NSIS update handoff marker right before a normal clean quit when
    * `electron-updater` is configured to launch the downloaded installer on `app.quit()`.
    */
-  recordPendingQuitInstall(): void {
+  recordPendingQuitInstall(restarts = false): void {
+    if (this.deps.productRelease) {
+      this.installProductOnQuit(restarts)
+      return
+    }
     if (
       this.platform !== 'win32' ||
       this.shuttingDown ||
@@ -2033,13 +2060,49 @@ export class Updater {
     const nsis = this.loadedUpdater as AppUpdater & NsisUpdaterInternals
     const installerPath = nsis.installerPath ?? nsis.downloadedUpdateHelper?.file ?? null
     writeUpdateHandoffSync(this.userDataDir(), {
-      fromVersion: app.getVersion(),
+      fromVersion: this.status.current,
       toVersion: this.status.state.version,
       startedAt: this.now(),
       installerPid: null,
       installerName: this.windowsInstallerName(installerPath),
       relaunchAfterInstall: false,
     })
+  }
+
+  /** Installs this app's own release as the app quits or restarts, when the choice says so. */
+  private installProductOnQuit(restarts: boolean): void {
+    const update = this.prepared
+    const { automatic: choice } = this.deps.settings().updates
+    if (
+      !update ||
+      this.shuttingDown ||
+      this.alreadyLaunchedInstaller ||
+      this.restartingPhase ||
+      this.status.state.kind !== 'ready' ||
+      !installOnQuit({ choice, startedBy: this.startedBy })
+    ) {
+      return
+    }
+    if (this.platform !== 'win32') {
+      try {
+        replaceApp(update, this.productFolder())
+        log.info(`Installed ${update.version} on quit`)
+      } catch (error) {
+        log.error('Could not install the update on quit', error)
+      }
+      return
+    }
+    writeUpdateHandoffSync(this.userDataDir(), {
+      fromVersion: this.status.current,
+      toVersion: update.version,
+      startedAt: this.now(),
+      installerPid: null,
+      installerName: this.windowsInstallerName(update.file),
+      relaunchAfterInstall: restarts,
+    })
+    startInstallerOnQuit(update.file, restarts, (error) =>
+      log.error('Could not install the update on quit', error),
+    )
   }
 
   private userDataDir(): string {
@@ -2103,6 +2166,16 @@ export class Updater {
           void this.check()
         }
       }
+    }
+    const { state: found } = this.status
+    if (
+      this.deps.productRelease &&
+      changed.has('updates') &&
+      this.autoDownload(settings) &&
+      found.kind === 'available'
+    ) {
+      this.manual = false
+      void this.startDownload(found.version, 'auto')
     }
     if (!this.updater) return
     void this.updater.then((updater) => {
@@ -2331,28 +2404,7 @@ export class Updater {
           // electron-updater adds its quit handler right after this event, so the choice applies
           // once it has.
           queueMicrotask(() => this.applyInstallOnQuit(autoUpdater, this.deps.settings()))
-          if (this.startedBy === 'user') {
-            const initiator = this.activeInitiator
-            const requestId = this.activeRequestId ?? undefined
-            this.acceptedPhase = true
-            this.publish()
-            const started =
-              initiator?.kind === 'remote'
-                ? this.deps.requestRestart(false, true, { initiator, requestId })
-                : this.deps.requestRestart(false, true)
-            if (!started) {
-              this.acceptedPhase = false
-              this.outcome = {
-                kind: 'failed',
-                code: 'restart_failed',
-                message: 'Another quit or restart is already in progress',
-                requestId: requestId ?? null,
-                by: 'host',
-                at: Date.now(),
-              }
-              this.publish()
-            }
-          }
+          this.restartForUser()
         })
         autoUpdater.on('error', (error) => {
           if (this.downloadActive) return
@@ -2483,9 +2535,16 @@ export class Updater {
       if (release && compareVersions(release.version, this.status.current) > 0) {
         log.info(`Release ${release.version} is newer than ${this.status.current}`)
         this.cacheUpdaterReleaseNotes(release.version, release.notes, release.publishedAt)
+        if (!this.newerThanReady(release.version)) return
         this.productUpdate = release
         this.lastAvailable = release.version
+        const automatic = this.autoDownload(this.deps.settings())
         this.dispatch({ type: 'available', version: release.version })
+        // The download outlives the check; its failures reach the state on their own.
+        if (automatic) {
+          this.manual = false
+          void this.startDownload(release.version, 'auto')
+        }
         return
       }
       this.productUpdate = null
@@ -2500,31 +2559,94 @@ export class Updater {
   }
 
   /**
-   * Update for this app's own release: on a Mac its disk image, checked and opened, so the user
-   * drags the app into Applications; elsewhere the release's page, which has the installers.
+   * Downloads this app's own release and readies it, to be installed by a restart. Where it cannot
+   * be readied, as when only an administrator may replace the app, Update opens the disk image on
+   * a Mac, so the user drags the app into Applications.
    */
   private async downloadProductRelease(version: string): Promise<void> {
     const release = this.productUpdate
     if (release?.version !== version) throw new Error(t('updates.checkFirst'))
-    if (this.platform !== 'darwin') {
-      await shell.openExternal(releaseUrl(version))
+    const file = updateFileOf(release, this.platform, this.arch)
+    if (!file) throw new Error(t('updater.noInstaller'))
+    const signal = this.productDownload!.signal
+    const folder = this.productFolder()
+    const path = await downloadReleaseFile({
+      file,
+      folder,
+      fetch: this.releasesFetch(),
+      userAgent: this.userAgent(),
+      signal,
+      progress: (percent) => this.dispatch({ type: 'progress', percent }),
+    })
+    try {
+      this.prepared = await prepareUpdate({
+        platform: this.platform,
+        file: path,
+        folder,
+        version,
+        target: runningApp(this.platform, process.execPath, process.env),
+      })
+    } catch (error) {
+      if (this.platform !== 'darwin' || this.startedBy !== 'user') throw error
+      log.warn(`Could not ready ${path}, so it opens instead: ${errorMessage(error)}`)
+      const failure = await shell.openPath(path)
+      if (failure) throw new Error(t('updater.openFailed', { reason: failure }), { cause: error })
       this.dispatch({ type: 'disk-image-opened' })
       return
     }
-    const file = diskImageOf(release, this.arch)
-    if (!file) throw new Error(t('updater.noDiskImage'))
-    const path = await downloadReleaseFile({
-      file,
-      folder: join(this.userDataDir(), 'updates'),
-      fetch: this.releasesFetch(),
-      userAgent: this.userAgent(),
-      signal: this.productDownload!.signal,
-      progress: (percent) => this.dispatch({ type: 'progress', percent }),
-    })
-    const failure = await shell.openPath(path)
-    if (failure) throw new Error(t('updater.openFailed', { reason: failure }))
-    log.info(`Opened ${path}`)
-    this.dispatch({ type: 'disk-image-opened' })
+    signal.throwIfAborted()
+    log.info(`${version} is ready to install`)
+    this.dispatch({ type: 'downloaded', version, notes: releaseHighlights(release.notes) })
+    this.restartForUser()
+  }
+
+  private productFolder(): string {
+    return join(this.userDataDir(), 'updates')
+  }
+
+  /**
+   * Installs this app's own release and starts it. On Windows the installer already runs by now;
+   * reaching here without it leaves this version, which starts again.
+   */
+  private async installProduct(): Promise<void> {
+    const update = this.prepared
+    // Asked for before the app is replaced, and carried out once it has quit.
+    app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : undefined)
+    try {
+      if (!update) throw new Error(t('updater.nothingReady'))
+      replaceApp(update, this.productFolder())
+      log.info(`Installed ${update.version}`)
+    } catch (error) {
+      log.error('Could not install the update', error)
+      await this.deps.clearUpdateResume?.()
+      if (this.platform === 'darwin' && update) await shell.openPath(update.file)
+    }
+    app.quit()
+  }
+
+  /** Once an update the user asked for is ready, restarts into it, asking about running work. */
+  private restartForUser(): void {
+    if (this.startedBy !== 'user') return
+    const initiator = this.activeInitiator
+    const requestId = this.activeRequestId ?? undefined
+    this.acceptedPhase = true
+    this.publish()
+    const started =
+      initiator?.kind === 'remote'
+        ? this.deps.requestRestart(false, true, { initiator, requestId })
+        : this.deps.requestRestart(false, true)
+    if (!started) {
+      this.acceptedPhase = false
+      this.outcome = {
+        kind: 'failed',
+        code: 'restart_failed',
+        message: 'Another quit or restart is already in progress',
+        requestId: requestId ?? null,
+        by: 'host',
+        at: Date.now(),
+      }
+      this.publish()
+    }
   }
 
   private async startDownload(version: string, startedBy: StartedBy): Promise<void> {

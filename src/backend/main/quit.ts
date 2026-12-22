@@ -51,7 +51,7 @@ export interface QuitDeps {
    */
   onExitCommitted?(): void
   /** Runs once shutdown is finished and quitting is irreversible, before handing off to quit/update. */
-  onCleanExit?(): void
+  onCleanExit?(reason: QuitReason): void
   installUpdate(): Promise<void>
   /** Update on a read-only volume: moves the app to /Applications; false when it stays. */
   moveApp(): Promise<boolean>
@@ -174,7 +174,7 @@ export class QuitFlow {
       this.hideWindowsForExit()
       await this.deps.clearUpdateResume?.().catch(() => {})
       this.phase = 'done'
-      this.deps.onCleanExit?.()
+      this.deps.onCleanExit?.(reason)
       app.quit()
     })
     return true
@@ -463,7 +463,7 @@ export class QuitFlow {
     await Promise.all([this.deps.shutDown(), pendingClearUpdateResume])
     log.info(`Hosts stopped and state flushed in ${(performance.now() - started).toFixed(1)} ms`)
     this.phase = 'done'
-    this.deps.onCleanExit?.()
+    this.deps.onCleanExit?.(reason)
     if (reason === 'update') {
       if (prepareResult === 'launched') {
         app.quit()

@@ -318,6 +318,7 @@
     "readOnlyVolume": "The app is in an Applications folder on a read-only volume",
     "stalled": "The download made no progress for {{seconds}} s",
     "noDiskImage": "This update has no installer for this Mac",
+    "noInstaller": "This update has no installer for this computer",
     "diskImageMismatch": "The downloaded installer does not match the release’s checksum",
     "openFailed": "Could not open the downloaded installer: {{reason}}",
     "invalidVersion": "Invalid release version",

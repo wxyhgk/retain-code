@@ -59,7 +59,7 @@ jobs:
       # Before the build, which lists its license in the notices.
       - name: Fetch Cua Driver
         run: node tools/install/cua-driver.mjs
-      # Updates come from Kettu's releases, so no build may install one over itself.
+      # Kettu's own updater stays off; the app installs this repository's releases by itself.
       - run: pnpm build
         env:
           MAIN_VITE_UPDATE_MODE: link

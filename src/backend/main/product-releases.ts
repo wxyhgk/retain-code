@@ -1,6 +1,6 @@
-// This app's own releases on GitHub: which is the latest, and its disk image for this Mac. They
-// carry no update files signed with Kettu's key, so nothing here goes through electron-updater: a
-// check only reads the list, and Update opens what it downloaded for the user to install.
+// This app's own releases on GitHub: which is the latest, and downloading a file of it. They carry
+// no update files signed with Kettu's key, so nothing here goes through electron-updater: a file
+// counts once its bytes match the checksum GitHub lists. product-install.ts installs it.
 
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
@@ -106,11 +106,6 @@ export async function latestRelease(
   return newestRelease(list)
 }
 
-/** The release's disk image for this Mac, or null. */
-export function diskImageOf(release: ProductRelease, arch: string): ReleaseFile | null {
-  return release.files.find((file) => file.name.endsWith(`-${arch}.dmg`)) ?? null
-}
-
 async function sha256Of(file: string): Promise<string | null> {
   const hash = createHash('sha256')
   try {
@@ -137,7 +132,7 @@ export async function downloadReleaseFile(options: {
   const { file, folder, signal } = options
   await mkdir(folder, { recursive: true })
   for (const entry of await readdir(folder)) {
-    if (entry !== file.name && /\.(?:dmg|part)$/.test(entry)) {
+    if (entry !== file.name && /\.(?:dmg|exe|AppImage|part)$/.test(entry)) {
       await rm(join(folder, entry), { force: true })
     }
   }

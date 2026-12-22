@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compareReleaseVersions, RELEASES_URL, releaseUrl } from '@shared/updates'
-import { diskImageOf, downloadReleaseFile, newestRelease } from './product-releases'
+import { cleanUpdates, replaceApp, updateFileOf } from './product-install'
+import { downloadReleaseFile, newestRelease } from './product-releases'
 
 const BYTES = Buffer.from('a disk image')
 const SHA = createHash('sha256').update(BYTES).digest('hex')
@@ -64,15 +65,17 @@ describe('releases named by their day', () => {
       { name: `../${NAME}` },
       { digest: null },
     ]) {
-      expect(diskImageOf(newestRelease([release('2026.12.23', asset)])!, 'arm64')).toBeNull()
+      expect(
+        updateFileOf(newestRelease([release('2026.12.23', asset)])!, 'darwin', 'arm64'),
+      ).toBeNull()
     }
-    expect(diskImageOf(newestRelease([release('2026.12.23')])!, 'x64')).toBeNull()
+    expect(updateFileOf(newestRelease([release('2026.12.23')])!, 'darwin', 'x64')).toBeNull()
   })
 
   it('keeps only a download that matches its checksum', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'product-releases-'))
     folders.push(folder)
-    const file = diskImageOf(newestRelease([release('2026.12.23')])!, 'arm64')!
+    const file = updateFileOf(newestRelease([release('2026.12.23')])!, 'darwin', 'arm64')!
     const get = (body: Buffer) =>
       downloadReleaseFile({
         file,
@@ -88,5 +91,26 @@ describe('releases named by their day', () => {
     expect(await readFile(path)).toEqual(BYTES)
     // The one kept is used again, whatever the network would give.
     expect(await get(Buffer.from('something else'))).toBe(path)
+  })
+  it('puts the app back when the new one cannot take its place', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'product-releases-'))
+    folders.push(folder)
+    const target = join(folder, 'App.app')
+    const staged = join(folder, 'staged', 'App.app')
+    await mkdir(target)
+    await writeFile(join(target, 'version'), 'old')
+    const update = { version: '2026.12.23', file: join(folder, NAME), staged, target }
+    expect(() => replaceApp(update, folder)).toThrow()
+    expect(await readFile(join(target, 'version'), 'utf8')).toBe('old')
+
+    await mkdir(staged, { recursive: true })
+    await writeFile(join(staged, 'version'), 'new')
+    replaceApp(update, folder)
+    expect(await readFile(join(target, 'version'), 'utf8')).toBe('new')
+    // Only a file of a version not yet installed outlives the next start.
+    await writeFile(join(folder, NAME), '')
+    await writeFile(join(folder, 'RetainCode-2026.12.22.4-x64-setup.exe'), '')
+    await cleanUpdates(folder, '2026.12.22.4')
+    expect((await readdir(folder)).sort()).toEqual(['App.app', NAME])
   })
 })

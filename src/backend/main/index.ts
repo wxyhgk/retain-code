@@ -423,7 +423,7 @@ async function start(): Promise<void> {
   const relaunchGuard = await checkWindowsUpdateRelaunchGuard()
   if (relaunchGuard.action === 'defer-exit') {
     log.info('Deferring relaunch while Windows update installer is active', {
-      currentVersion: app.getVersion(),
+      currentVersion: PRODUCT_RELEASE,
       targetVersion: relaunchGuard.toVersion,
       reason: relaunchGuard.reason,
     })
@@ -2919,11 +2919,11 @@ async function start(): Promise<void> {
       computerOverlay.setRemoteDesktop(null)
       browserViews.closeAll()
     },
-    onCleanExit: () => {
+    onCleanExit: (reason) => {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
       windowsSessionEnd?.stop()
-      updater.recordPendingQuitInstall()
+      updater.recordPendingQuitInstall(reason === 'restart')
       markCleanExit()
     },
     installUpdate: () => updater.installNow(),

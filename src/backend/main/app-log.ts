@@ -13,6 +13,7 @@ import {
   VERBOSE_PREFIX,
   writeLog,
 } from '@shared/log/process-log'
+import { PRODUCT_RELEASE } from '@shared/product'
 import { createLogger } from '../../common/node/log'
 import { readPendingUpdateVersion, updaterCacheDir } from './update-cache'
 import {
@@ -95,7 +96,7 @@ export async function checkWindowsUpdateRelaunchGuard(): Promise<PriorVersionRel
   const handoff = await readUpdateHandoff(userDataDir)
   const decision = await evaluatePriorVersionRelaunchGuard({
     platform: process.platform,
-    currentVersion: app.getVersion(),
+    currentVersion: PRODUCT_RELEASE,
     handoff,
   })
   if (decision.action === 'continue' && decision.clearHandoff) {
@@ -144,7 +145,7 @@ export function cancelPendingSessionEnd(): void {
   sessionEndingPending = false
   if (runningMarker) {
     try {
-      writeFileSync(runningMarker, formatRunningMarker(process.pid, app.getVersion()))
+      writeFileSync(runningMarker, formatRunningMarker(process.pid, PRODUCT_RELEASE))
     } catch {
       // Ignore write failures; the next run only skips the crash notice at worst.
     }
@@ -198,7 +199,7 @@ export function openAppLog(ownUserData: string | null, debug: boolean): void {
 export async function markRunning(argv: readonly string[] = process.argv): Promise<void> {
   const run = (async (): Promise<void> => {
     const userDataDir = app.getPath('userData')
-    const currentVersion = app.getVersion()
+    const currentVersion = PRODUCT_RELEASE
     const marker = join(userDataDir, RUNNING_MARKER)
     runningMarker = marker
     const [stat, handoff] = await Promise.all([

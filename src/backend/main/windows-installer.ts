@@ -327,3 +327,25 @@ export async function runWindowsInstaller(
   await options.onAwaitingHostConfirmation?.()
   return runElevated(elevatePath, options.installerPath, args, spawn)
 }
+
+/**
+ * Starts the installer from an app that is about to end, so without waiting for anything first.
+ * One that needs an administrator does not start here; Restart asks for it.
+ */
+export function startInstallerOnQuit(
+  installerPath: string,
+  isForceRunAfter: boolean,
+  failed: (error: unknown) => void,
+  spawn: WindowsSpawn = nodeSpawn,
+): void {
+  try {
+    const child = spawn(installerPath, buildNsisArgs({ isSilent: true, isForceRunAfter }), {
+      stdio: 'ignore',
+      detached: true,
+    })
+    child.once('error', failed)
+    child.unref()
+  } catch (error) {
+    failed(error)
+  }
+}
