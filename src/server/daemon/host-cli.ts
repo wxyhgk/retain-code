@@ -2,6 +2,7 @@
 // 并通过控制套接字驱动配对链接、同账号发现（含 --reverse 双向互加）以及 SSH 添加交互流程。
 
 import { platformName } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/product'
 import { addressText } from '@shared/remote/address'
 import type { DiscoveredHosts } from '@shared/remote/discovery'
 import {
@@ -26,8 +27,8 @@ const FAILURES: Record<HostPairingFailure, string> = {
   unreachable: 'Could not reach the host.',
   wrong_account: 'This computer is signed in to another Kettu account than the host.',
   signed_out: 'Sign in with `kettu login` to reach this host through the Kettu relay.',
-  update_client: 'Update Kettu on this computer to connect to this host.',
-  update_host: 'Update Kettu on that host to connect to it.',
+  update_client: `Update ${PRODUCT_NAME} on this computer to connect to this host.`,
+  update_host: `Update ${PRODUCT_NAME} on that host to connect to it.`,
   busy: 'The host is answering another pairing request right now; try again shortly.',
   cooling_down: 'The host paused new account pairing requests after repeated rejections.',
   host_offline: 'The host is offline or not discoverable right now.',

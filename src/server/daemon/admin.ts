@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { logFolder } from '@shared/log/process-log'
 import { ARTIFACT_RECORDS } from '@shared/remote/host-admin'
+import { PRODUCT_NAME } from '@shared/product'
 import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { BUILTIN_THEME_ID } from '@shared/themes'
@@ -240,7 +241,7 @@ export async function startDaemonAdmin({
     info: async () => {
       const logs = logFolder()
       return {
-        name: 'Kettu',
+        name: PRODUCT_NAME,
         version,
         system: await nodeSystemNameForRun(),
         userDataPath: dataPath,

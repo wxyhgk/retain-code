@@ -1,6 +1,7 @@
 // What `kettu status`, `kettu devices` and `kettu terminal` print.
 
 import { platformName } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/product'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { RelayStatus } from '@shared/remote/relay-host'
 import type { RelayReport } from '@shared/remote/status'
@@ -14,7 +15,7 @@ const RELAY_ERRORS: Record<string, string> = {
   too_many: 'too many connections',
   unreachable: 'it cannot be reached',
   no_answer: 'it stopped answering',
-  replaced: 'another copy of Kettu signed in as this computer',
+  replaced: `another copy of ${PRODUCT_NAME} signed in as this computer`,
 }
 
 function relayLine({ connection }: RelayStatus): string {
@@ -25,7 +26,7 @@ function relayLine({ connection }: RelayStatus): string {
       return 'connected'
     case 'conflict':
       return (
-        'stopped: another copy of Kettu signs in as this computer; ' +
+        `stopped: another copy of ${PRODUCT_NAME} signs in as this computer; ` +
         'Retry in Settings › Remote access, or restart the daemon'
       )
     case 'retrying':
@@ -93,7 +94,7 @@ export function runningReport(status: DaemonStatus, account: string): string {
       : status.remoteHosts.total === 0
         ? '0'
         : `${status.remoteHosts.online} online / ${status.remoteHosts.total} total`
-  return `Kettu daemon ${status.version} ${state} (pid ${status.pid})
+  return `${PRODUCT_NAME} daemon ${status.version} ${state} (pid ${status.pid})
 ${rows([
   ['Data folder', status.dataPath],
   ...(status.serves ? ([['Account server', status.serves]] as [string, string][]) : []),
@@ -125,7 +126,7 @@ ${debug.file ? `They are also listed in ${debug.file}.\n` : ''}`
 }
 
 export function stoppedReport(version: string, dataPath: string, account: string): string {
-  return `Kettu daemon is not running
+  return `${PRODUCT_NAME} daemon is not running
 ${rows([
   ['Version', version],
   ['Data folder', dataPath],

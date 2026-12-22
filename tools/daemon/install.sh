@@ -376,7 +376,7 @@ if [ "$service" = 1 ]; then
     fi
     # service install may exit non-zero after starting the new service, e.g. when enable-linger fails.
     case $after_status in
-      "Kettu daemon $version is running as a service"*)
+      *" daemon $version is running as a service"*)
         if [ "$after_status" != "$before_status" ]; then
           activate
           say_installed

@@ -9,6 +9,7 @@ import path from 'node:path'
 import { parsePasswordSignIn } from '@shared/account-password'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import type { ExternalMcpStatus } from '@shared/external-mcp'
+import { PRODUCT_NAME } from '@shared/product'
 import { addressText } from '@shared/remote/address'
 import type { OwnRelayProblem } from '@shared/remote/own-relay'
 import {
@@ -358,7 +359,7 @@ async function direct(
 /** 格式化输出对外开放 Kettu 内置 MCP 的状态与接入指引（stdio 桥接与本地 HTTP 端点）。 */
 function externalMcpReport(status: ExternalMcpStatus): string {
   const lines: string[] = []
-  lines.push(`External Kettu MCP: ${status.enabled ? 'on' : 'off'}`)
+  lines.push(`External ${PRODUCT_NAME} MCP: ${status.enabled ? 'on' : 'off'}`)
   lines.push(`Tools exposed: ${status.toolCount} (active connections: ${status.activeConnections})`)
   if (!status.enabled) {
     lines.push('Run `kettu mcp on` to enable external local agents to connect.')
@@ -1049,7 +1050,7 @@ async function serve(socket: string, options: ServeOptions): Promise<RunningServ
     throw error instanceof ServeError ? new Failure(error.message) : error
   })
   out(
-    `Kettu is at ${server.urls.join(' and ')}\n` +
+    `${PRODUCT_NAME} is at ${server.urls.join(' and ')}\n` +
       (server.unclaimed
         ? 'Open it and make the account now: whoever makes the first one controls this computer.\n'
         : ''),
@@ -1274,7 +1275,7 @@ async function run(
       const running = await statusOf(socket)
       if (running && !running.service) {
         throw new Failure(
-          `A Kettu daemon runs in the foreground on this data folder (pid ${running.pid}); ` +
+          `A ${PRODUCT_NAME} daemon runs in the foreground on this data folder (pid ${running.pid}); ` +
             'stop it before installing the service',
         )
       }
@@ -1318,7 +1319,7 @@ async function run(
       const running = await statusOf(socket)
       if (running && !running.service) {
         throw new Failure(
-          `A Kettu daemon runs in the foreground on this data folder (pid ${running.pid}); ` +
+          `A ${PRODUCT_NAME} daemon runs in the foreground on this data folder (pid ${running.pid}); ` +
             `stop it and start it again with kettu run${command.debug ? ' --debug' : ''}`,
         )
       }

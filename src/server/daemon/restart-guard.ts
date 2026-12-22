@@ -4,6 +4,7 @@
 
 import path from 'node:path'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
+import { PRODUCT_NAME } from '@shared/product'
 import { ControlError, NotRunning, type DaemonBusyWorkReport, type DaemonStatus } from './control'
 import { detectServiceCgroupProcesses } from './cgroup-processes'
 
@@ -73,7 +74,7 @@ export function formatRestartWarning(
   const backgroundTerminals = report.terminals.filter((terminal) => terminal.background)
   const verb = action === 'update' ? 'Updating and restarting' : 'Restarting'
   const lines: string[] = [
-    `${verb} the Kettu daemon will stop the following active work:`,
+    `${verb} the ${PRODUCT_NAME} daemon will stop the following active work:`,
     ...formatBoundedList(
       report.sessions.map(formatSessionItem),
       `Active sessions (${report.sessions.length})`,

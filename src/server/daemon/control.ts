@@ -13,6 +13,7 @@ import {
   type ConfigSyncState,
 } from '@shared/config-sync'
 import type { DebugStatus } from '@shared/debug'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   EXTERNAL_MCP_PORT_MAX,
   EXTERNAL_MCP_PORT_MIN,
@@ -370,7 +371,7 @@ export class AlreadyRunning extends Error {
     super(
       pid === null
         ? 'Something already listens on the control socket'
-        : `A Kettu daemon is already running on this data folder (pid ${pid})`,
+        : `A ${PRODUCT_NAME} daemon is already running on this data folder (pid ${pid})`,
     )
     this.name = 'AlreadyRunning'
   }

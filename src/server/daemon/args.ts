@@ -7,6 +7,7 @@ import {
   type ConfigSyncDomainKey,
 } from '@shared/config-sync'
 import type { LogLevel } from '@shared/log/process-log'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   EXTERNAL_MCP_PORT_MAX,
   EXTERNAL_MCP_PORT_MIN,
@@ -143,7 +144,7 @@ export type Command =
 
 export const HELP = `Usage: kettu <command>
 
-Runs Kettu's hosts on this computer, for Kettu's clients to connect to.
+Runs ${PRODUCT_NAME}'s hosts on this computer, for ${PRODUCT_NAME}'s clients to connect to.
 
 Commands:
   run                          Run the daemon in the foreground
@@ -208,11 +209,11 @@ Commands:
   logs                         Show the logs, filtered by the options below
   verbose on                   Turn on detailed records for 24 hours; they hold prompts and code
   verbose off                  Turn detailed records off
-  ssh-setup [<request>]        Run by Kettu's desktop app when it adds this computer over SSH
-  mcp connect <server>         Connect an MCP client that speaks stdio to a server Kettu runs
-                               (pass "kettu" to connect to Kettu's own built-in MCP server)
-  mcp [status]                 Show external Kettu MCP status, stdio command, HTTP URL and token
-  mcp on|off                   Enable or disable Kettu's built-in MCP for external local agents
+  ssh-setup [<request>]        Run by ${PRODUCT_NAME}'s desktop app when it adds this computer over SSH
+  mcp connect <server>         Connect an MCP client that speaks stdio to a server ${PRODUCT_NAME} runs
+                               (pass "kettu" to connect to ${PRODUCT_NAME}'s own built-in MCP server)
+  mcp [status]                 Show external ${PRODUCT_NAME} MCP status, stdio command, HTTP URL and token
+  mcp on|off                   Enable or disable ${PRODUCT_NAME}'s built-in MCP for external local agents
   mcp http on|off              Enable or disable the local Streamable HTTP MCP endpoint
   mcp port <port|auto>         Set the local HTTP MCP port (1024-65535, or auto for random)
   mcp rotate-token             Rotate the bearer token for the local HTTP MCP endpoint

@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { PRODUCT_NAME } from '@shared/product'
 import { DATA_ENV, logPath } from './paths'
 
 export const LAUNCH_AGENT_LABEL = 'sh.kettu.daemon'
@@ -168,7 +169,7 @@ export function systemdUnit(command: ServiceCommand): string {
     .map(([name, value]) => systemdWord(`${name}=${value}`))
     .join(' ')
   return `[Unit]
-Description=Kettu daemon
+Description=${PRODUCT_NAME} daemon
 Documentation=https://github.com/KettuAI/Kettu
 
 [Service]

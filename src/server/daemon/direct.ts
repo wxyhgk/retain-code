@@ -2,6 +2,7 @@
 // the app, and a change of the port after the app's warning.
 
 import type { DirectStatus } from '@shared/host-control'
+import { PRODUCT_NAME } from '@shared/product'
 import { addressKey, addressText } from '@shared/remote/address'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { ControlClient, DirectReport } from './control'
@@ -12,7 +13,7 @@ type Failed = Extract<DirectStatus, { state: 'failed' }>
 const CANNOT_LISTEN: Record<Failed['reason'], string> = {
   port_in_use: 'another program is using it',
   not_permitted: 'the system did not allow it',
-  other: 'something on this computer kept Kettu from it',
+  other: `something on this computer kept ${PRODUCT_NAME} from it`,
 }
 
 /** The line `kettu status` shows for direct connections. */
