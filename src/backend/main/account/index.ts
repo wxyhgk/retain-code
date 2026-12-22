@@ -599,6 +599,7 @@ export class Account {
     const { cipher, file, api } = this.options
     const stored: StoredAccount = {
       server: api.base,
+      ...(this.client === DAEMON_CLIENT ? {} : { client: DAEMON_CLIENT }),
       profile: given.account,
       subscription: given.subscription,
       ...(await sealToken(given.refreshToken, cipher)),
@@ -635,7 +636,10 @@ export class Account {
     if (!stored) return this.status()
     if (this.options.cloud()) {
       try {
-        await this.options.api.revoke(this.client, await openToken(stored, this.options.cipher))
+        await this.options.api.revoke(
+          stored.client ?? this.client,
+          await openToken(stored, this.options.cipher),
+        )
       } catch (error) {
         this.options.log.warn(
           `Signed out here, but could not sign out at the account service: ${(error as Error).message}`,
@@ -1153,6 +1157,7 @@ export class Account {
       const abort = new AbortController()
       this.refreshBackoffAbort = abort
       this.refreshStartedAt = this.now()
+      let client = this.client
       let result: { kind: 'cached'; token: string } | { kind: 'rotated'; tokens: TokenSet }
       try {
         result = await retryRefresh(
@@ -1169,7 +1174,8 @@ export class Account {
               return { kind: 'cached' as const, token: currentAccess.token }
             }
             const token = await this.loadLatestRefreshToken(generation)
-            const tokens = await this.options.api.refresh(this.client, token)
+            client = this.stored?.client ?? this.client
+            const tokens = await this.options.api.refresh(client, token)
             return { kind: 'rotated' as const, tokens }
           },
           {
@@ -1194,7 +1200,7 @@ export class Account {
       const { tokens } = result
       if (generation !== this.generation || !this.stored) {
         if (this.options.cloud()) {
-          void this.options.api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+          void this.options.api.revoke(client, tokens.refreshToken).catch(() => undefined)
         }
         throw new SignedOut()
       }
@@ -1217,7 +1223,7 @@ export class Account {
       })
       if (!committed) {
         if (this.options.cloud()) {
-          void this.options.api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+          void this.options.api.revoke(client, tokens.refreshToken).catch(() => undefined)
         }
         throw new SignedOut()
       }

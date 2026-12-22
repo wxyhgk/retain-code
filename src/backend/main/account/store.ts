@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { ACCOUNT_URL, normalizeDeviceId } from '@shared/account-api'
+import { ACCOUNT_URL, DAEMON_CLIENT, normalizeDeviceId } from '@shared/account-api'
 import { encodeAccountKeys, parseAccountKeys, type AccountKeys } from '@shared/account-key'
 import type { IdentityCipher } from '../../../common/node/remote-identity'
 import { quarantineFile, readJsonFile, writeFileAtomic } from '../../../common/node/json-file'
@@ -39,6 +39,11 @@ export interface StoredAccount {
   keys?: { value: string; encrypted: boolean }
   /** The address of the service that made the sign-in; none is the project's own service. */
   server?: string
+  /**
+   * The client the service made the sign-in for, which alone may renew it, when it is not the
+   * app's own: one handed over by another computer is a daemon's.
+   */
+  client?: string
 }
 
 /** Whether the sign-in is of the service at `base`, the only one its token may be sent to. */
@@ -108,7 +113,7 @@ const isNullableText = (value: unknown): value is string | null =>
 
 function parse(raw: unknown): StoredAccount | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
-  const { version, profile, subscription, token, encrypted, plainText, keys, server } =
+  const { version, profile, subscription, token, encrypted, plainText, keys, server, client } =
     raw as Record<string, unknown>
   if (version !== VERSION || typeof encrypted !== 'boolean' || typeof plainText !== 'boolean') {
     return null
@@ -127,6 +132,7 @@ function parse(raw: unknown): StoredAccount | null {
     plainText,
     ...(isStoredKeys(keys) ? { keys: { value: keys.value, encrypted: keys.encrypted } } : {}),
     ...(isText(server) ? { server } : {}),
+    ...(client === DAEMON_CLIENT ? { client } : {}),
   }
 }
 
