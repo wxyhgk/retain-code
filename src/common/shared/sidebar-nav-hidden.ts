@@ -44,6 +44,7 @@ export function isHiddenSidebarPageActive(
 
 const ACTION_TO_SIDEBAR_PAGE: Readonly<Record<string, SidebarPage>> = {
   openOverview: 'overview',
+  openNotes: 'notes',
   openUsage: 'usage',
   openArtifacts: 'artifacts',
   openApps: 'apps',

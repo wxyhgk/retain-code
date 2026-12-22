@@ -90,6 +90,54 @@ function makeSamplePlugin(overrides: Partial<InstalledKettuPlugin> = {}): Instal
 }
 
 describe('sync provider whitelist & sanitization', () => {
+  it('trades the sidebar pages with versions that do not know Notes', () => {
+    const older = [
+      'usage',
+      'overview',
+      'artifacts',
+      'apps',
+      'routines',
+      'marketplace',
+      'remoteDesktop',
+    ]
+    const here = {
+      appearance: {
+        sidebarOrder: [
+          'overview',
+          'artifacts',
+          'notes',
+          'apps',
+          'routines',
+          'marketplace',
+          'usage',
+          'remoteDesktop',
+        ],
+        sidebarHidden: ['notes', 'apps'],
+      },
+    }
+    const sent = extractPortableSettings(here)
+    expect(sent['appearance.sidebarOrder']).not.toContain('notes')
+    expect(sent['appearance.sidebarHidden']).toEqual(['apps'])
+
+    const next = applyPortableSettings(here, {
+      'appearance.sidebarOrder': older,
+      'appearance.sidebarHidden': ['usage'],
+    })
+    expect(next.appearance.sidebarOrder).toEqual([
+      'usage',
+      'overview',
+      'artifacts',
+      'notes',
+      'apps',
+      'routines',
+      'marketplace',
+      'remoteDesktop',
+    ])
+    expect(next.appearance.sidebarHidden).toEqual(['usage', 'notes'])
+    // What it then sends is what it got, or two computers would keep changing each other's.
+    expect(extractPortableSettings(next)['appearance.sidebarOrder']).toEqual(older)
+  })
+
   it('whitelists portable settings and strips machine paths, proxy, remote, onboarding, and added agents', () => {
     const rawSettings = {
       version: 1 as const,

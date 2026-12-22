@@ -62,6 +62,8 @@ export interface RunnableApp {
   id: string
   folder: string
   dev: AppDev
+  /** The port it gets while nothing else has it; another free one otherwise, and without it. */
+  port?: number
 }
 
 export interface AppAddress {
@@ -340,7 +342,7 @@ export class AppRunner {
     try {
       // What an earlier run of it left is gone before its port or files are wanted again.
       if (target.program) await this.end(target.program)
-      const port = await freePort()
+      const port = await freePort(app.port)
       const command = part === 'page' ? app.dev.command : app.dev.backend!.command
       const started = await this.launch(
         app,
@@ -578,7 +580,15 @@ export function isWithin(folder: string, file: string): boolean {
   )
 }
 
-function freePort(): Promise<number> {
+async function freePort(wanted?: number): Promise<number> {
+  // A server told `localhost` may take either loopback, so the port must be free on both.
+  if (
+    wanted !== undefined &&
+    !(await connects(LOOPBACK, wanted, 1_000)) &&
+    !(await connects('::1', wanted, 1_000))
+  ) {
+    return wanted
+  }
   return new Promise((resolve, reject) => {
     const probe = net.createServer()
     probe.once('error', reject)

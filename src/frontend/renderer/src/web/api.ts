@@ -1045,6 +1045,17 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       openSettings: () => unsupported('open System Settings'),
       startAppDrag: async () => false,
     },
+    notes: {
+      folder: async () => null,
+      chooseFolder: () => unsupported('open RetainNote'),
+      open: () => unsupported('open RetainNote'),
+      show: () => unsupported('open RetainNote'),
+      setBounds: async () => {},
+      hide: async () => {},
+      freeze: async () => null,
+      thaw: async () => {},
+      onState: () => () => {},
+    },
     browser: {
       show: () => unsupported('show the browser'),
       hide: async () => {},

@@ -265,6 +265,7 @@ const onRemoteDiscovery = subscribe('remote:discovery')
 const onRemoteOffer = subscribe('remote:offer')
 const onHostsChanged = subscribe('hosts:changed')
 const onHostPairing = subscribe('hosts:pairing')
+const onNotesState = subscribe('notes:state')
 const onBrowserState = subscribe('browser:state')
 const onBrowserExternalState = subscribe('browser:external-state')
 const onBrowserExternalNotice = subscribe('browser:external-notice')
@@ -669,6 +670,17 @@ const api: KettuApi = {
     status: () => invoke('file-access:status'),
     openSettings: () => invoke('file-access:open-settings'),
     startAppDrag: () => invoke('file-access:start-app-drag'),
+  },
+  notes: {
+    folder: () => invoke('notes:folder'),
+    chooseFolder: () => invoke('notes:choose-folder'),
+    open: () => invoke('notes:open'),
+    show: (url, bounds, reload) => invoke('notes:show', url, bounds, reload),
+    setBounds: (bounds) => invoke('notes:bounds', bounds),
+    hide: () => invoke('notes:hide'),
+    freeze: () => invoke('notes:freeze'),
+    thaw: () => invoke('notes:thaw'),
+    onState: onNotesState,
   },
   browser: {
     show: (id, agent, readOnly = false) => invoke('browser:show', id, agent, Boolean(readOnly)),

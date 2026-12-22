@@ -670,6 +670,7 @@ export type OpenLinksIn = LinkDestination | 'ask'
 /** The pages under New session in the sidebar, in their default order. */
 export const SIDEBAR_PAGES = [
   'overview',
+  'notes',
   'artifacts',
   'apps',
   'routines',

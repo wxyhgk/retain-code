@@ -309,6 +309,7 @@ export class HostLifecycle {
           )
         }),
         this.parts.control.miniApps.stop(),
+        this.parts.control.notes.stop(),
         this.parts.control.appPages.dispose(),
         this.parts.workflows.autofix.dispose(),
         this.parts.computer.computer?.shutdown(),

@@ -864,7 +864,7 @@ function useActionEntries(): SearchEntry[] {
       ]),
     )
     const listed = (action: SearchAction): boolean =>
-      !(isWeb && action === 'openProject') &&
+      !(isWeb && (action === 'openProject' || action === 'openNotes')) &&
       !(starred && action === 'starKettu') &&
       !(!remoteDesktopAvailable && action === 'openRemoteDesktop')
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {

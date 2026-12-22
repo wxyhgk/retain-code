@@ -53,6 +53,7 @@
     "chooseRepository": "选择仓库目录",
     "chooseAgentProgram": "选择智能体程序",
     "chooseShell": "选择 Shell",
+    "chooseNotes": "选择 RetainNote 所在的文件夹",
     "saveReport": "保存问题报告",
     "saveReportWarning": "报告请自己留着：贴进公开的 GitHub issue 的文件谁都能下载。",
     "programs": "程序",

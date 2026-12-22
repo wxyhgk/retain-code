@@ -1,0 +1,18 @@
+{
+  "title": "Notes",
+  "reload": "Reload notes",
+  "starting": "Opening RetainNote…",
+  "loading": "Loading notes…",
+  "setUp": "Use RetainNote here",
+  "setUpHint": "Choose the folder RetainNote’s code is in. Its server runs on this computer and starts by itself when you open Notes.",
+  "choose": "Choose folder…",
+  "chooseOther": "Choose another folder…",
+  "wrongFolder": "That is not RetainNote’s folder. Choose the one with its package.json.",
+  "gone": "RetainNote was not found",
+  "goneHint": "Its folder was moved, renamed or changed. Choose where it is now.",
+  "failed": "RetainNote did not start",
+  "failedHint": "Its server did not answer. Try again, or start RetainNote’s own app and come back.",
+  "pageFailed": "The notes did not load",
+  "pageFailedHint": "RetainNote may have closed. Try again to start it.",
+  "retry": "Try again"
+}

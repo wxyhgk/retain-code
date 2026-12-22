@@ -1379,6 +1379,7 @@ const ENTRIES = {
     ),
   },
   'appearance.sidebar-overview': sidebarPage('overview'),
+  'appearance.sidebar-notes': sidebarPage('notes'),
   'appearance.sidebar-artifacts': sidebarPage('artifacts'),
   'appearance.sidebar-apps': sidebarPage('apps'),
   'appearance.sidebar-routines': sidebarPage('routines'),

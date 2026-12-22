@@ -61,7 +61,14 @@ import type {
 } from '@shared/routines'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { isOwnRelayId } from '@shared/remote/relay'
-import type { OwnRelayConfig, RelayRoutingMode, SettingsFile } from '@shared/settings'
+import {
+  readSidebarOrder,
+  readSidebarPages,
+  type OwnRelayConfig,
+  type RelayRoutingMode,
+  type SettingsFile,
+  type SidebarPage,
+} from '@shared/settings'
 import type {
   ManagedSshServer,
   SshCredentialMeta,
@@ -890,6 +897,25 @@ function setNestedValue(root: Record<string, unknown>, dottedKey: string, value:
 }
 
 /**
+ * The page each computer places for itself: versions before it take only a list of the pages they
+ * know, and refuse every setting that comes with another.
+ */
+const OWN_PAGE: SidebarPage = 'notes'
+
+function withoutOwnPage(pages: unknown): SidebarPage[] {
+  return readSidebarPages(pages).filter((page) => page !== OWN_PAGE)
+}
+
+/** Another computer's order, with this one's own page after the page it follows here. */
+function orderWithOwnPage(incoming: unknown, current: unknown): SidebarPage[] {
+  const here = readSidebarOrder(current)
+  const order = readSidebarOrder(incoming).filter((page) => page !== OWN_PAGE)
+  const before = here[here.indexOf(OWN_PAGE) - 1]
+  order.splice(before === undefined ? 0 : order.indexOf(before) + 1, 0, OWN_PAGE)
+  return order
+}
+
+/**
  * 严格按白名单从 `SettingsFile` 中提取可跨机移植的偏好设置，自动剥离窗口坐标、本机路径、
  * 代理、直连端口、本地模式开关、开机自启、诊断状态及本机添加 Agent 的随机 ID。
  */
@@ -950,6 +976,11 @@ export function extractPortableSettings(
       continue
     }
 
+    if (key === 'appearance.sidebarOrder' || key === 'appearance.sidebarHidden') {
+      out[key] = withoutOwnPage(raw)
+      continue
+    }
+
     out[key] = cloneJson(raw)
   }
 
@@ -966,6 +997,15 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
   const next = cloneJson(currentSettings)
   for (const [key, value] of Object.entries(portable)) {
     if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
+    if (key === 'appearance.sidebarOrder') {
+      setNestedValue(next, key, orderWithOwnPage(value, getNestedValue(currentSettings, key)))
+      continue
+    }
+    if (key === 'appearance.sidebarHidden') {
+      const hidden = readSidebarPages(getNestedValue(currentSettings, key)).includes(OWN_PAGE)
+      setNestedValue(next, key, [...withoutOwnPage(value), ...(hidden ? [OWN_PAGE] : [])])
+      continue
+    }
     setNestedValue(next, key, value)
   }
   return next

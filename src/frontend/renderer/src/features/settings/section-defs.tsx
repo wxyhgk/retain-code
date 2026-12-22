@@ -578,9 +578,9 @@ export function useAppearanceSection(): SectionDef {
   })
   const sidebarOrder = useHostScope().useSettingsStore((s) => s.settings.appearance.sidebarOrder)
   const remoteDesktopAvailable = useRemoteDesktopAvailability().available
-  const visibleSidebarOrder = remoteDesktopAvailable
-    ? sidebarOrder
-    : sidebarOrder.filter((page) => page !== 'remoteDesktop')
+  const visibleSidebarOrder = sidebarOrder.filter(
+    (page) => (page !== 'remoteDesktop' || remoteDesktopAvailable) && (page !== 'notes' || !isWeb),
+  )
   const toolbarLeft = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const appIconDescription = t(

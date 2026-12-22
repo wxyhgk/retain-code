@@ -12,6 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { APPS_ICON } from '@renderer/features/apps/icon'
+import { NOTES_ICON } from '@renderer/features/notes'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
@@ -72,6 +73,8 @@ function PageIcon({ place }: { place: HistoryPlace }) {
     case 'apps':
     case 'app':
       return <Glyph icon={APPS_ICON} size={15} />
+    case 'notes':
+      return <Glyph icon={NOTES_ICON} size={15} />
     case 'artifacts':
     case 'artifact':
       return <Glyph icon={StackStarIcon} size={15} />

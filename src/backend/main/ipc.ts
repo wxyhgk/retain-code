@@ -111,6 +111,8 @@ import { FILE_EDITOR_FRAME_CSP, type GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
 import type { BrowserViews } from './browser/views'
+import type { NotesFolder } from './notes/folder'
+import type { NotesView } from './notes/view'
 import type { ExternalBrowserManager } from './browser/external'
 import type { SiteIcons } from './browser/site-icons'
 import { originOf } from './browser/origins'
@@ -228,6 +230,8 @@ export interface IpcDeps {
   connectRemoteDesktop(sender: WebContents): void
   artifacts: Artifacts
   genUiFrames: GenUiFrames
+  notesFolder: NotesFolder
+  notesView: NotesView
   browserViews: BrowserViews
   externalBrowser: ExternalBrowserManager
   siteIcons: SiteIcons
@@ -897,6 +901,8 @@ export function registerIpcHandlers({
   connectRemoteDesktop,
   artifacts,
   genUiFrames,
+  notesFolder,
+  notesView,
   browserViews,
   externalBrowser,
   siteIcons,
@@ -1905,6 +1911,37 @@ export function registerIpcHandlers({
     return manageSsh(id, { kind: 'uninstall', data })
   })
 
+  handle('notes:folder', 0, () => notesFolder.get())
+  handle('notes:choose-folder', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseNotes'),
+      properties: ['openDirectory', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return notesFolder.choose(result.canceled ? null : (result.filePaths[0] ?? null))
+  })
+  handle('notes:open', 0, async () => {
+    const folder = await notesFolder.get()
+    return folder === null ? { failure: 'no_folder' } : agentHost.notesOpen(folder)
+  })
+  handle('notes:show', 3, ({ window }, url, bounds, reload) => {
+    if (typeof url !== 'string' || typeof reload !== 'boolean') {
+      throw new Error('"notes:show" takes an address, bounds and a boolean')
+    }
+    if (window) notesView.show(window, url, browserBounds(bounds), reload)
+  })
+  handle('notes:bounds', 1, ({ window }, bounds) => {
+    if (window) notesView.setBounds(window, browserBounds(bounds))
+  })
+  handle('notes:hide', 0, ({ window }) => {
+    if (window) notesView.hide(window)
+  })
+  handle('notes:freeze', 0, ({ window }) => (window ? notesView.freeze(window) : null))
+  handle('notes:thaw', 0, ({ window }) => {
+    if (window) notesView.thaw(window)
+  })
   handle('browser:show', 3, (_, id, agent, readOnly) => {
     if (typeof readOnly !== 'boolean')
       throw new Error('"browser:show" takes a boolean readOnly flag')
@@ -2158,7 +2195,10 @@ export function registerIpcHandlers({
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
 
   registerWindowReloadIpc((window) => {
-    reloadMainWindow(window, (target) => browserViews.hideWindow(target))
+    reloadMainWindow(window, (target) => {
+      browserViews.hideWindow(target)
+      notesView.hide(target)
+    })
   })
 
   on('app:quit-shortcut', (event) => {

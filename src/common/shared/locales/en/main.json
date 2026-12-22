@@ -53,6 +53,7 @@
     "chooseRepository": "Choose Repository Folder",
     "chooseAgentProgram": "Choose Agent Program",
     "chooseShell": "Choose Shell",
+    "chooseNotes": "Choose RetainNote’s Folder",
     "saveReport": "Save Problem Report",
     "saveReportWarning": "Keep the report to yourself: anyone can download a file attached to a public GitHub issue.",
     "programs": "Programs",

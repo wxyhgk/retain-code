@@ -12,10 +12,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { APPS_ICON } from '@renderer/features/apps/icon'
+import { NOTES_ICON } from '@renderer/features/notes'
 import {
   openApps,
   openArtifacts,
   openMarketplace,
+  openNotes,
   openOverview,
   openRemoteDesktopHub,
   openRoutines,
@@ -26,6 +28,7 @@ import {
 /** Each page's icon, the same wherever the page is named. */
 export const PAGE_ICON: Record<SidebarPage, IconSvgElement> = {
   overview: KanbanIcon,
+  notes: NOTES_ICON,
   artifacts: StackStarIcon,
   apps: APPS_ICON,
   routines: TimeScheduleIcon,
@@ -36,6 +39,7 @@ export const PAGE_ICON: Record<SidebarPage, IconSvgElement> = {
 
 export const OPEN_PAGE: Record<SidebarPage, () => void> = {
   overview: openOverview,
+  notes: openNotes,
   artifacts: openArtifacts,
   apps: openApps,
   routines: openRoutines,

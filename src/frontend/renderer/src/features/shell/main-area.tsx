@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
+import { NotesPage } from '@renderer/features/notes'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET } from '@renderer/features/shell/sheet'
@@ -392,6 +393,15 @@ function MainAreaContent() {
           hostId={main.hostId ?? null}
         />
       </Suspense>
+    )
+  }
+  if (main.kind === 'notes') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <NotesPage />
+        </Suspense>
+      </PageSheet>
     )
   }
   if (main.kind === 'remote-desktop-hub') {

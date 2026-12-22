@@ -58,6 +58,7 @@ import type { HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
 import type { MarketKeysPatch, MarketKeyState } from './marketplace'
 import type { CarriedMedia } from './media'
+import type { NotesBounds, NotesFolderChoice, NotesOpened, NotesPageState } from './notes'
 import type { NotificationSoundPreset } from './notification-sounds'
 import type { Platform } from './platform'
 import type { DeviceActivity } from './remote/activity'
@@ -921,6 +922,17 @@ export interface IpcInvokeContract {
   'hosts:change-ssh': { args: [id: string, address: SshAddress]; result: SshManageResult }
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
+  /** The folder of the user's RetainNote; null until they choose one. */
+  'notes:folder': { args: []; result: string | null }
+  /** The system's dialog, the only way to choose it, since what is in it gets run. */
+  'notes:choose-folder': { args: []; result: NotesFolderChoice }
+  /** Finds or starts RetainNote's server in the chosen folder. */
+  'notes:open': { args: []; result: NotesOpened }
+  'notes:show': { args: [url: string, bounds: NotesBounds, reload: boolean]; result: void }
+  'notes:bounds': { args: [bounds: NotesBounds]; result: void }
+  'notes:hide': { args: []; result: void }
+  'notes:freeze': { args: []; result: string | null }
+  'notes:thaw': { args: []; result: void }
   // The session's agent names the page's pill while a turn uses it.
   'browser:show': {
     args: [sessionId: string, agent: ControlAgent | null, readOnly: boolean]
@@ -1154,6 +1166,7 @@ export interface IpcEventContract {
   'hosts:changed': HostsStatus
   /** Sent only to the page that pasted the link. */
   'hosts:pairing': HostPairingEvent
+  'notes:state': NotesPageState
   'browser:state': BrowserState
   /** Updated external browser state (tabs, connection, control, private count) for a session. */
   'browser:external-state': ExternalBrowserSessionState
@@ -1901,6 +1914,20 @@ export interface KettuApi {
     status(): Promise<FileAccessStatus>
     openSettings(): Promise<void>
     startAppDrag(): Promise<boolean>
+  }
+  /** RetainNote's page, which main draws over the Notes page. */
+  notes: {
+    folder(): Promise<string | null>
+    chooseFolder(): Promise<NotesFolderChoice>
+    open(): Promise<NotesOpened>
+    show(url: string, bounds: NotesBounds, reload: boolean): Promise<void>
+    setBounds(bounds: NotesBounds): Promise<void>
+    /** Takes the page off screen, kept as it is. */
+    hide(): Promise<void>
+    /** Hides the page behind the still it answers, for what must lie over it. */
+    freeze(): Promise<string | null>
+    thaw(): Promise<void>
+    onState(listener: (state: NotesPageState) => void): () => void
   }
   /** The side panel's browser, one per session with its tabs, all in one profile. */
   browser: {

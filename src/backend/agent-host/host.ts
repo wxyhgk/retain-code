@@ -693,6 +693,10 @@ export class AgentHost {
     return this.parts.artifacts.artifactExport(requestId, id, version, format, sheet, results)
   }
 
+  notesOpen(requestId: number, folder: string): Promise<void> {
+    return this.parts.control.notesOpen(requestId, folder)
+  }
+
   artifactImport(requestId: number, file: string, project: string | null): Promise<void> {
     return this.parts.artifacts.artifactImport(requestId, file, project)
   }

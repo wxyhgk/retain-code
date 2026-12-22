@@ -40,6 +40,7 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { AppIcon } from '@renderer/features/apps/app-icon'
 import { askNewApp } from '@renderer/features/apps/dialogs-store'
 import { APPS_ICON } from '@renderer/features/apps/icon'
+import { NOTES_ICON } from '@renderer/features/notes'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { WORKFLOW_ICON } from '@renderer/features/session/new-session/workflow-picks'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
@@ -69,6 +70,7 @@ import {
   openBotEditor,
   openMarketplace,
   openOverview,
+  openNotes,
   openRemoteDesktopHub,
   openRoutine,
   openRoutines,
@@ -149,6 +151,9 @@ function runAction(action: SearchAction): void {
       break
     case 'openOverview':
       openOverview()
+      break
+    case 'openNotes':
+      openNotes()
       break
     case 'openUsage':
       openUsage()
@@ -551,6 +556,7 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   newRole: Add01Icon,
   openProject: FolderOpenIcon,
   openOverview: KanbanIcon,
+  openNotes: NOTES_ICON,
   openUsage: PieChartIcon,
   openArtifacts: StackStarIcon,
   openApps: APPS_ICON,

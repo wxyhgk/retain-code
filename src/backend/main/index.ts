@@ -124,6 +124,8 @@ import { HostPartitions } from './browser/host-partitions'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
+import { NotesFolder } from './notes/folder'
+import { NotesView } from './notes/view'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { BrowserOriginStore } from './browser/origins'
@@ -913,6 +915,11 @@ async function start(): Promise<void> {
     createDevToolsWindow: (title) => createDevToolsWindow(title),
   })
   browserViewsRef.current = browserViews
+  const notesFolder = new NotesFolder(userDataPath)
+  const notesView = new NotesView({
+    shortcuts: () => settings.get().shortcuts.overrides,
+    send: (state) => broadcast('notes:state', state),
+  })
   const externalBrowser = new ExternalBrowserManager({
     env: {
       platform: process.platform,
@@ -1602,6 +1609,7 @@ async function start(): Promise<void> {
       localServicePort = port
       if (externalPort !== undefined) externalServicePort = externalPort
       browserViews.setServicePort(port, externalPort)
+      notesView.setServicePorts([port, externalServicePort])
     },
     onOriginDecided: (sessionId, requestId, decision) =>
       browserViews.answerOrigin(sessionId, requestId, decision),
@@ -3162,7 +3170,11 @@ async function start(): Promise<void> {
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
     enterThemeSafeMode,
   }
-  reloadAppWindow = (target) => reloadMainWindow(target, (win) => browserViews.hideWindow(win))
+  reloadAppWindow = (target) =>
+    reloadMainWindow(target, (win) => {
+      browserViews.hideWindow(win)
+      notesView.hide(win)
+    })
   const applyDiagnostics = (until: number | null): void =>
     applyVerbose(
       until,
@@ -3379,6 +3391,8 @@ async function start(): Promise<void> {
     },
     artifacts,
     genUiFrames,
+    notesFolder,
+    notesView,
     browserViews,
     externalBrowser,
     siteIcons,
@@ -3585,6 +3599,7 @@ async function start(): Promise<void> {
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(window.webContents, url),
       onRevoked: () => {
         browserViews.hideWindow(window)
+        notesView.hide(window)
         agentHost.revoke(window.webContents)
         terminalHost.revoke(window.webContents)
         deviceHost.revoke(window.webContents)

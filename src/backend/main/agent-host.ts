@@ -62,6 +62,7 @@ import {
 import { isControlOutcome, type ControlOutcome } from '@shared/control'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { isMediaType, MEDIA_TOKEN, type MediaGrantRecord } from '@shared/media'
+import type { NotesOpened } from '@shared/notes'
 import {
   isNotificationSoundScenario,
   type NotificationSoundScenario,
@@ -299,6 +300,8 @@ const GRANT_TIMEOUT_MS = 5_000
 const CONTENT_TIMEOUT_MS = 10_000
 /** How long an import waits for the host to make the artifact. */
 const IMPORT_TIMEOUT_MS = 10_000
+/** RetainNote's server may take a minute to take connections and another to answer. */
+const NOTES_TIMEOUT_MS = 150_000
 /** How long main waits for the host to list its artifacts. */
 const LIST_TIMEOUT_MS = 10_000
 /** How long an export may take the host, which converts a whole version. */
@@ -325,6 +328,7 @@ const IMPORT_FAILURES: ReadonlySet<string> = new Set<ArtifactImportFailure>([
   'unavailable',
 ])
 const UNAVAILABLE: ImportAnswer = { failed: 'unavailable' }
+const NO_NOTES: NotesOpened = { failure: 'unavailable' }
 
 /** The copy beside app.asar that a packaged build unpacks a file into; the path itself in dev. */
 function unpackedPath(file: string): string {
@@ -553,6 +557,8 @@ export class AgentHost {
   private readonly contentRequests = new Map<number, (result: ArtifactContentResult) => void>()
   private nextContentId = 1
   private readonly contents = new ContentCache((id, version) => this.askContent(id, version))
+  private readonly notesRequests = new Map<number, (result: NotesOpened) => void>()
+  private nextNotesId = 1
   private readonly importRequests = new Map<number, (result: ImportAnswer) => void>()
   private nextImportId = 1
   private readonly exportRequests = new Map<number, (result: ArtifactExportResult) => void>()
@@ -1210,6 +1216,22 @@ export class AgentHost {
     })
   }
 
+  /** Has the host find or start RetainNote's server in the folder the user chose. */
+  notesOpen(folder: string): Promise<NotesOpened> {
+    if (this.host.state !== 'ready') return Promise.resolve(NO_NOTES)
+    const requestId = this.nextNotesId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => settle(NO_NOTES), NOTES_TIMEOUT_MS)
+      const settle = (result: NotesOpened): void => {
+        clearTimeout(timer)
+        this.notesRequests.delete(requestId)
+        resolve(result)
+      }
+      this.notesRequests.set(requestId, settle)
+      if (!this.host.post({ type: 'host:notes-open', requestId, folder })) settle(NO_NOTES)
+    })
+  }
+
   /** A typed version converted by the host, for a save dialog's file; `failed` without a host. */
   artifactExport(
     id: string,
@@ -1844,6 +1866,9 @@ export class AgentHost {
         resolve(isImportAnswer(message.result) ? message.result : UNAVAILABLE)
         break
       }
+      case 'host:notes-opened':
+        this.notesRequests.get(message.requestId)?.(message.result)
+        break
       case 'host:artifact-runtime-answer': {
         const deliver = this.runtimeRequests.get(message.requestId)
         if (!deliver) break
@@ -2030,6 +2055,7 @@ export class AgentHost {
     this.contents.clear()
     for (const resolve of this.importRequests.values()) resolve(UNAVAILABLE)
     this.importRequests.clear()
+    for (const settle of [...this.notesRequests.values()]) settle(NO_NOTES)
     for (const resolve of this.exportRequests.values()) resolve(failedExport())
     this.exportRequests.clear()
     for (const resolve of this.listRequests.values()) resolve(null)

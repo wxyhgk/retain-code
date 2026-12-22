@@ -422,6 +422,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:artifact-import-request':
         withHost((h) => h.artifactImport(message.requestId, message.path, message.project))
         break
+      case 'host:notes-open':
+        withHost((h) => h.notesOpen(message.requestId, message.folder))
+        break
       case 'host:artifact-runtime':
         if (
           Number.isSafeInteger(message.requestId) &&

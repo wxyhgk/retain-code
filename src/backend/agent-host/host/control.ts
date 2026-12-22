@@ -11,8 +11,9 @@ import { SWITCH_EXTENSION } from '../marketplace/extension-tools'
 import { appControls } from '../mini-apps/controls'
 import { appHandlers } from '../mini-apps/handlers'
 import { appPageHandlers, AppPages } from '../mini-apps/pages'
-import { appEnvironment, AppRunner } from '../mini-apps/runner'
+import { appEnvironment, AppRunner, type AppRunnerOptions } from '../mini-apps/runner'
 import { MiniApps } from '../mini-apps/service'
+import { NotesServer } from '../notes/server'
 import { createBinaryHttpsTransport } from '../plugin-runtime/network'
 import { processControl } from '../system/process-tree'
 import { CHANGE_SETTINGS } from '../settings/tools'
@@ -25,6 +26,7 @@ export class HostControl {
   private _controlTree!: ControlTreeService
   private _miniApps!: MiniApps
   private _appPages!: AppPages
+  private _notes!: NotesServer
 
   constructor(
     private readonly options: HostOptions,
@@ -47,6 +49,17 @@ export class HostControl {
     return this._appPages
   }
 
+  /** RetainNote's server, for the Notes page. */
+  get notes(): NotesServer {
+    return this._notes
+  }
+
+  /** `host:notes-open`: only main asks, for the folder the user chose in its dialog. */
+  async notesOpen(requestId: number, folder: string): Promise<void> {
+    const result = await this._notes.open(folder)
+    this.options.send({ type: 'host:notes-opened', requestId, result })
+  }
+
   /** Builds `controlTree`. */
   buildTree(): void {
     const { options } = this
@@ -67,7 +80,7 @@ export class HostControl {
     })
   }
 
-  /** Builds `miniApps` and `appPages`. */
+  /** Builds `miniApps`, `appPages` and `notes`. */
   buildApps(): void {
     const { options } = this
     const { platform } = options
@@ -76,6 +89,31 @@ export class HostControl {
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.core.resolveSystemProxy(url)
         : undefined
+    const control = processControl(platform)
+    const running = {
+      platform,
+      env: () => this.core.env.agentEnv(),
+      control,
+      trees: {
+        launched: (root) => this.parts.agents.trees.launched(root),
+        reap: (root, label, reaping) => this.parts.agents.trees.reap(root, label, reaping),
+      },
+      node: options.nodeRuntime,
+      log,
+    } satisfies Partial<AppRunnerOptions>
+    // Choosing the folder in the system's dialog is the user's yes to running what is in it.
+    this._notes = new NotesServer({
+      runner: new AppRunner({ ...running, allowed: () => true, changed: () => {} }),
+      alive: (pid) => {
+        try {
+          control.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      },
+      delay: (ms) => control.delay(ms),
+    })
     let appRunner!: AppRunner
     this._miniApps = new MiniApps({
       root: options.userDataPath,
@@ -83,20 +121,12 @@ export class HostControl {
       env: async () => appEnvironment(await this.core.env.agentEnv(), platform),
       runner: (hooks) => {
         appRunner = new AppRunner({
-          platform,
-          env: () => this.core.env.agentEnv(),
+          ...running,
           allowed: hooks.allowed,
-          control: processControl(platform),
-          trees: {
-            launched: (root) => this.parts.agents.trees.launched(root),
-            reap: (root, label, reaping) => this.parts.agents.trees.reap(root, label, reaping),
-          },
-          node: options.nodeRuntime,
           changed: (id) => {
             hooks.changed(id)
             this._appPages.runChanged(id)
           },
-          log,
         })
         return appRunner
       },

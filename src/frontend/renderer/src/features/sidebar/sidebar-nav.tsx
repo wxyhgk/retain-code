@@ -16,6 +16,7 @@ import {
   signalText,
 } from '@renderer/features/routines/model'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { isWeb } from '@renderer/lib/platform'
 import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -46,6 +47,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     newSession: t('nav.newSession'),
     more: t('nav.more'),
     overview: t('nav.overview'),
+    notes: t('nav.notes'),
     artifacts: t('nav.artifacts'),
     apps: t('nav.apps'),
     routines: t('nav.routines'),
@@ -76,6 +78,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     const main = s.main
     if (main.kind === 'new') return 'newSession'
     if (main.kind === 'overview') return 'overview'
+    if (main.kind === 'notes') return 'notes'
     if (main.kind === 'artifacts' || (main.kind === 'artifact' && main.back.kind === 'artifacts'))
       return 'artifacts'
     if (main.kind === 'apps' || main.kind === 'app') return 'apps'
@@ -100,6 +103,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       end:
         overviewBadge.waiting > 0 ? <OverviewBadge waiting={overviewBadge.waiting} /> : undefined,
     },
+    notes: {},
     artifacts: {},
     apps: {},
     routines: { end: routines.end, ariaLabel: routines.name },
@@ -117,7 +121,11 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ),
     },
   }
-  const unavailable: SidebarPage[] = remoteDesktop.available ? [] : ['remoteDesktop']
+  // RetainNote's page is drawn by the desktop app, over its own window.
+  const unavailable: SidebarPage[] = [
+    ...(remoteDesktop.available ? [] : ['remoteDesktop' as const]),
+    ...(isWeb ? ['notes' as const] : []),
+  ]
   const { visible: visiblePages, hidden: hiddenPages } = partitionSidebarPages(
     order,
     hidden,

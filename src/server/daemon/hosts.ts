@@ -2872,6 +2872,7 @@ export class Hosts {
       case 'host:artifact-content':
       case 'host:artifact-list':
       case 'host:artifact-import':
+      case 'host:notes-opened':
         break
       case 'host:sync-snapshot': {
         const resolve = this.syncSnapshotRequests.get(message.requestId)

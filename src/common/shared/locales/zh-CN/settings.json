@@ -646,6 +646,7 @@
     },
     "sidebarPages": {
       "overview": "总览",
+      "notes": "笔记",
       "artifacts": "产物",
       "apps": "小程序",
       "routines": "定时任务",

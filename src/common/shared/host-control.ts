@@ -24,6 +24,7 @@ import type { SshAuditRecord, SshSecretsPush, SshTestResult, SshVaultSnapshot } 
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
 import type { MediaGrantRecord } from './media'
+import type { NotesOpened } from './notes'
 import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { RemoteDesktopBinaryViewerOpenParams } from './remote-desktop'
@@ -243,6 +244,9 @@ export type MainToHost =
       path: string
       project: string | null
     }
+  // The Notes page opens: RetainNote's server in `folder`, which the user chose in main's dialog,
+  // is found or started, and host:notes-opened answers under the same id.
+  | { type: 'host:notes-open'; requestId: number; folder: string }
   // A page's message to the runtime, from the artifact origin main serves it on: answered by
   // host:artifact-runtime-answer under the same id, once, or for a stream with each event and the end.
   | { type: 'host:artifact-runtime'; requestId: number; artifactId: string; message: unknown }
@@ -671,6 +675,7 @@ export type HostToMain =
   | { type: 'host:artifact-content'; requestId: number; result: ArtifactContentResult }
   | { type: 'host:artifact-list'; requestId: number; result: ArtifactListResult }
   | { type: 'host:artifact-import'; requestId: number; result: NonNullable<ArtifactImportResult> }
+  | { type: 'host:notes-opened'; requestId: number; result: NotesOpened }
   | { type: 'host:artifact-runtime-answer'; requestId: number; answer: RuntimeAnswer }
   | { type: 'host:artifact-export'; requestId: number; result: ArtifactExportResult }
   | { type: 'host:media-grant'; grant: MediaGrantRecord }

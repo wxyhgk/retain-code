@@ -647,6 +647,7 @@
     },
     "sidebarPages": {
       "overview": "Overview",
+      "notes": "Notes",
       "artifacts": "Artifacts",
       "apps": "Apps",
       "routines": "Routines",

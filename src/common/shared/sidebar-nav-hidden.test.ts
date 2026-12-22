@@ -33,6 +33,7 @@ describe('sidebar hidden pages temporary access (#4730)', () => {
     const result = partitionSidebarPages(SIDEBAR_PAGES, ['remoteDesktop'], ['remoteDesktop'])
     expect(result.visible).toEqual([
       'overview',
+      'notes',
       'artifacts',
       'apps',
       'routines',
@@ -42,6 +43,7 @@ describe('sidebar hidden pages temporary access (#4730)', () => {
     expect(result.hidden).toEqual([])
     expect(partitionSidebarPages(SIDEBAR_PAGES, [], ['remoteDesktop']).visible).toEqual([
       'overview',
+      'notes',
       'artifacts',
       'apps',
       'routines',
@@ -60,6 +62,7 @@ describe('sidebar hidden pages temporary access (#4730)', () => {
 
   it('maps command palette navigation actions to their sidebar pages', () => {
     expect(sidebarPageForSearchAction('openOverview')).toBe('overview')
+    expect(sidebarPageForSearchAction('openNotes')).toBe('notes')
     expect(sidebarPageForSearchAction('openUsage')).toBe('usage')
     expect(sidebarPageForSearchAction('openArtifacts')).toBe('artifacts')
     expect(sidebarPageForSearchAction('openRoutines')).toBe('routines')

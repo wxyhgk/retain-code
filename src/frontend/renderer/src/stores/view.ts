@@ -132,6 +132,8 @@ type PageView =
     }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
+  // The user's RetainNote, opened from the sidebar.
+  | { kind: 'notes' }
   // The Apps page, opened from the sidebar, and one app filling the main area; `hostId` is the
   // computer it is on, null being this one.
   | { kind: 'apps' }
@@ -2667,6 +2669,14 @@ export function openRemoteDesktopHub(options?: { forceList?: boolean }): void {
 
   useViewStore.setState((s) => ({
     main: { kind: 'remote-desktop-hub' },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
+/** Opens the Notes page. */
+export function openNotes(): void {
+  useViewStore.setState((s) => ({
+    main: { kind: 'notes' },
     settings: { ...s.settings, open: false },
   }))
 }

@@ -1,0 +1,18 @@
+{
+  "title": "笔记",
+  "reload": "重新加载笔记",
+  "starting": "正在打开 RetainNote…",
+  "loading": "正在加载笔记…",
+  "setUp": "在这里使用 RetainNote",
+  "setUpHint": "选择 RetainNote 代码所在的文件夹。它的服务只在这台电脑上运行，打开“笔记”时会自动启动。",
+  "choose": "选择文件夹…",
+  "chooseOther": "换一个文件夹…",
+  "wrongFolder": "这不是 RetainNote 的文件夹，请选择它的 package.json 所在的那一层。",
+  "gone": "找不到 RetainNote",
+  "goneHint": "它的文件夹被移动、改名或改动过。请重新选择现在的位置。",
+  "failed": "RetainNote 没能启动",
+  "failedHint": "它的服务没有响应。可以重试，或先打开 RetainNote 自己的应用再回来。",
+  "pageFailed": "笔记没有加载出来",
+  "pageFailedHint": "RetainNote 可能已经关闭。重试会重新启动它。",
+  "retry": "重试"
+}

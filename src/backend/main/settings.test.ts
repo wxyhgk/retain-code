@@ -1567,7 +1567,16 @@ describe('the fonts the user picks', () => {
 })
 
 describe('the pages the sidebar lists', () => {
-  const ALL = ['overview', 'artifacts', 'apps', 'routines', 'marketplace', 'usage', 'remoteDesktop']
+  const ALL = [
+    'overview',
+    'notes',
+    'artifacts',
+    'apps',
+    'routines',
+    'marketplace',
+    'usage',
+    'remoteDesktop',
+  ]
 
   it('shows every page in its default order until the user changes them', async () => {
     const { appearance } = (await SettingsStore.load(dir)).get()
@@ -1580,6 +1589,7 @@ describe('the pages the sidebar lists', () => {
       'usage',
       'marketplace',
       'overview',
+      'notes',
       'routines',
       'artifacts',
       'apps',
@@ -1604,6 +1614,7 @@ describe('the pages the sidebar lists', () => {
       'usage',
       'remoteDesktop',
       'overview',
+      'notes',
       'artifacts',
       'apps',
       'routines',
@@ -1630,6 +1641,7 @@ describe('the pages the sidebar lists', () => {
     const order = [
       'routines',
       'overview',
+      'notes',
       'usage',
       'artifacts',
       'apps',
@@ -1649,9 +1661,10 @@ describe('the pages the sidebar lists', () => {
 
   it('refuses an order that leaves out, repeats or adds a page', () => {
     for (const bad of [
-      ['overview', 'artifacts', 'apps', 'routines', 'marketplace', 'usage'],
+      ['overview', 'notes', 'artifacts', 'apps', 'routines', 'marketplace', 'usage'],
       [
         'overview',
+        'notes',
         'artifacts',
         'apps',
         'routines',
@@ -1660,9 +1673,10 @@ describe('the pages the sidebar lists', () => {
         'remoteDesktop',
         'usage',
       ],
-      ['overview', 'artifacts', 'apps', 'routines', 'marketplace', 'usage', 'newSession'],
+      ['overview', 'notes', 'artifacts', 'apps', 'routines', 'marketplace', 'usage', 'newSession'],
       [
         'overview',
+        'notes',
         'artifacts',
         'apps',
         'routines',
@@ -1672,6 +1686,7 @@ describe('the pages the sidebar lists', () => {
         'later-page',
       ],
       'overview',
+      'notes',
       null,
     ]) {
       expect(() => validateSettingsPatch({ appearance: { sidebarOrder: bad } })).toThrow()
