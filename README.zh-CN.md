@@ -3,7 +3,7 @@
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/lockup-horizontal-dark.svg">
-    <img src="./assets/lockup-horizontal.svg" alt="Kettu — 编码 Agent 的桌面工作台" width="230">
+    <img src="./assets/lockup-horizontal.svg" alt="RetainCode — 编码 Agent 的桌面工作台" width="230">
   </picture>
 </p>
 
@@ -38,6 +38,8 @@
 </p>
 
 </div>
+
+> **RetainCode 是在 [Kettu](https://github.com/KettuAI/Kettu) 基础上修改的版本**，沿用同样的 [AGPL-3.0 许可](./LICENSE)。它增加了：用自己的服务器、一个账号管理所有电脑，网页版用密码登录，设置、SSH 主机和密钥自动同步，以及文件插件。本页其余内容来自 Kettu，其中的链接、下载和服务都属于原项目。
 
 <p align="center">
   <picture>

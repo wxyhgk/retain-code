@@ -1,7 +1,9 @@
 appId: sh.kettu.app
-productName: Kettu
+# The name people see. package.json keeps `productName: Kettu`, which Electron names the data folder
+# and the keychain entry after, so the app still finds what Kettu stored.
+productName: RetainCode
 protocols:
-  - name: Kettu
+  - name: RetainCode
     schemes:
       - kettu
 directories:

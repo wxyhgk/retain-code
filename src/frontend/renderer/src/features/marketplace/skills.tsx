@@ -24,6 +24,7 @@ import type {
   SkillTrust,
 } from '@shared/marketplace'
 import { displayTitle } from '@shared/marketplace'
+import { PRODUCT_NAME } from '@shared/product'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -294,7 +295,7 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
             {disabledByGroup && <span className="k-v2-tag">{t('skills.disabledByMcp')}</span>}
           </span>
           <span className="k-mkt-head__pub">
-            Kettu
+            {PRODUCT_NAME}
             <OfficialBadge />
             <span className="k-mkt-head__trust" aria-hidden>
               {t('listing.official')}

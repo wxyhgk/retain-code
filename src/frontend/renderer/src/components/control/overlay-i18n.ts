@@ -4,6 +4,7 @@
 import i18next from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import { i18nOptions, resolveLocale, type LanguageSetting, type Locale } from '@shared/locale'
+import { withProductNames } from '@shared/product'
 
 const controlCatalogs = Object.fromEntries(
   Object.entries(
@@ -25,7 +26,7 @@ export async function applyOverlayLanguage(language: LanguageSetting): Promise<v
   const locale = resolveLocale(language, systemLocale)
   if (!overlayI18n.hasResourceBundle(locale, 'control')) {
     const load = controlCatalogs[locale] ?? controlCatalogs.en!
-    overlayI18n.addResourceBundle(locale, 'control', await load())
+    overlayI18n.addResourceBundle(locale, 'control', withProductNames('control', await load()))
   }
   if (typeof document !== 'undefined') document.documentElement.lang = locale
   if (overlayI18n.language !== locale) await overlayI18n.changeLanguage(locale)

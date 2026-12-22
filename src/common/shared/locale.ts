@@ -1,6 +1,7 @@
 // The interface languages and how one is chosen.
 
 import type { i18n, InitOptions, Resource } from 'i18next'
+import { resourcesWithProductNames } from './product'
 
 /** The languages the interface is translated into. English is the source and the fallback. */
 export const LOCALES = ['en', 'zh-CN'] as const
@@ -47,7 +48,7 @@ export function i18nOptions(locale: Locale, resources: Resource, defaultNS: stri
     lng: locale,
     fallbackLng: 'en',
     supportedLngs: LOCALES,
-    resources,
+    resources: resourcesWithProductNames(resources),
     defaultNS,
     ns: Object.keys(resources.en ?? {}),
     // Resources are bundled, so init and language changes finish synchronously.

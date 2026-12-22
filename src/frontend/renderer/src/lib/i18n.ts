@@ -7,6 +7,7 @@ import {
   type LanguageSetting,
   type Locale,
 } from '@shared/locale'
+import { withProductNames } from '@shared/product'
 import { loadMessages, onMessages, startLocale, startMessages } from '@renderer/lib/locale-messages'
 
 // Tests run without the preload.
@@ -17,7 +18,7 @@ void i18next
   .init(i18nOptions(startLocale(systemLocale), startMessages(), 'common'))
 onMessages((locale, messages) => {
   for (const [ns, resources] of Object.entries(messages)) {
-    i18next.addResourceBundle(locale, ns, resources)
+    i18next.addResourceBundle(locale, ns, withProductNames(ns, resources))
   }
 })
 addLocaleFormats(i18next)

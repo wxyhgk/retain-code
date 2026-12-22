@@ -469,12 +469,12 @@
       "nameMac": "菜单栏图标",
       "nameWindows": "通知区域图标",
       "nameLinux": "系统托盘图标",
-      "descriptionMac": "显示在系统顶部菜单栏。默认由系统随壁纸着色，也可切换彩色狐狸或自定义颜色。",
+      "descriptionMac": "显示在系统顶部菜单栏。默认由系统随壁纸着色，也可切换彩色图标或自定义颜色。",
       "descriptionWindows": "显示在任务栏右下角通知区域。可按任务栏背景自由切换样式或自定义配色。",
       "descriptionLinux": "显示在系统托盘中。可按桌面面板背景切换样式或自定义配色。",
       "colorName": "托盘图标颜色",
       "colorDescription": "当菜单栏或托盘图标样式设为「自定义颜色」时使用的十六进制颜色。",
-      "keywords": "菜单栏 托盘 通知区域 图标 颜色 调色 换色 单色 纯白 纯黑 彩色狐狸 跟随应用图标 menu bar tray icon color",
+      "keywords": "菜单栏 托盘 通知区域 图标 颜色 调色 换色 单色 纯白 纯黑 彩色图标 跟随应用图标 menu bar tray icon color",
       "colorKeywords": "菜单栏 托盘 图标 颜色 十六进制 调色 color hex",
       "previewGroup": "预览背景",
       "defaultBadge": "默认",
@@ -483,7 +483,7 @@
         "default": "系统默认",
         "auto": "自动单色",
         "autoMac": "自动（模板）",
-        "brand": "彩色狐狸",
+        "brand": "彩色",
         "app-icon": "跟随应用图标",
         "white": "纯白",
         "black": "纯黑",
@@ -512,7 +512,7 @@
       },
       "swatches": {
         "label": "精选配色",
-        "fox": "狐狸橙",
+        "fox": "品牌橙",
         "blue": "控件蓝",
         "mint": "松青绿",
         "violet": "紫罗兰",
@@ -524,7 +524,7 @@
       "contrast": {
         "low": "对比度偏低",
         "warning": "当前颜色 {{color}} 与此背景对比度仅 {{ratio}}:1，可能不易看清。",
-        "suggestFox": "改用狐狸橙",
+        "suggestFox": "改用品牌橙",
         "suggestWhite": "改用纯白",
         "suggestBlack": "改用纯黑"
       },
@@ -2447,6 +2447,7 @@
   },
   "about": {
     "version": {
+      "basedOn": "基于开源项目 Kettu 修改，遵循 AGPL-3.0 许可。",
       "description": "面向 Claude Code、Codex、opencode 和 Pi 的桌面工作台。",
       "line": "版本 {{version}} · {{system}}",
       "webLine": "网页客户端 {{version}} · {{mode}}",

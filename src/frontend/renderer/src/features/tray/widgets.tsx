@@ -22,6 +22,7 @@ import TimeScheduleIcon from '@hugeicons/core-free-icons/TimeScheduleIcon'
 import VolumeHighIcon from '@hugeicons/core-free-icons/VolumeHighIcon'
 import VolumeOffIcon from '@hugeicons/core-free-icons/VolumeOffIcon'
 import type { IconSvgElement } from '@hugeicons/react'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   matchingTrayPreset,
   TRAY_WIDGET_CATALOG,
@@ -165,7 +166,7 @@ function OpenKettuWidget({ size, editing }: { size: TrayWidgetSize; editing: boo
         <span className="tray-sw-icon">
           <Glyph icon={ComputerIcon} size={16} />
         </span>
-        <span className="tray-mini-label">Kettu</span>
+        <span className="tray-mini-label">{PRODUCT_NAME}</span>
       </button>
     )
   }

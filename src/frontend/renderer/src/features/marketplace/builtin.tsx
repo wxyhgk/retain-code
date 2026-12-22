@@ -40,6 +40,7 @@ import {
 } from '@shared/kettu-builtin'
 import { displayTitle, type BuiltinSkill } from '@shared/marketplace'
 import { tokensOf } from '@shared/mcp-insight'
+import { PRODUCT_NAME } from '@shared/product'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -322,12 +323,12 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
         <BrandIcon size={64} icon="kettu" className="k-pub-kettu" />
         <span className="k-mkt-head__title">
           <span className="k-mkt-head__name">
-            <h1>Kettu</h1>
+            <h1>{PRODUCT_NAME}</h1>
             <KindTag kind="mcp" />
             <Pill>{t('kettu.builtIn')}</Pill>
           </span>
           <span className="k-mkt-head__pub">
-            Kettu
+            {PRODUCT_NAME}
             <OfficialBadge />
             <span className="k-mkt-head__trust" aria-hidden>
               {t('listing.official')}
@@ -895,7 +896,7 @@ function Side({
         <dl>
           <dt>{t('listing.side.publisher')}</dt>
           <dd>
-            Kettu
+            {PRODUCT_NAME}
             <OfficialBadge />
           </dd>
           <dt>{t('published.listing.side.kind')}</dt>

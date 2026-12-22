@@ -30,6 +30,7 @@ import {
   type FileAccessCopiedFile,
   type FileAccessOutcome,
 } from '@shared/file-access'
+import { PRODUCT_NAME } from '@shared/product'
 import type { FileAccessEntry as FileAccessEntryModel, ThreadState } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
@@ -145,7 +146,7 @@ function FdaListPicture({ waiting }: { waiting: boolean }) {
       </span>
       <span className="flex h-6 min-w-0 items-center gap-1.75 rounded-lg bg-card px-1.75 text-key whitespace-nowrap shadow-tile-on">
         <BrandIcon size={12} />
-        <span className="min-w-0 truncate">Kettu</span>
+        <span className="min-w-0 truncate">{PRODUCT_NAME}</span>
         <MiniSwitch on />
       </span>
       <span className="flex h-6 min-w-0 items-center gap-1.75 rounded-lg bg-card px-1.75 text-key whitespace-nowrap opacity-50 shadow-sunk">
@@ -213,7 +214,7 @@ function DraggableKettuTile() {
       </span>
       <BrandIcon size={22} />
       <span>
-        <b>Kettu</b> <small>{t('fileAccess.step1.dragIntoList')}</small>
+        <b>{PRODUCT_NAME}</b> <small>{t('fileAccess.step1.dragIntoList')}</small>
       </span>
     </span>
   )

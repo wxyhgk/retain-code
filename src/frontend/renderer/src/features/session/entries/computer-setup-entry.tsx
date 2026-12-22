@@ -8,6 +8,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ComputerSetupStep, ComputerUseStatus } from '@shared/computer-use'
+import { PRODUCT_NAME } from '@shared/product'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -115,7 +116,7 @@ function Picture({ step, waiting }: { step: ComputerSetupStep; waiting: boolean 
         <Icon icon={glyph} size={12} />
         <span className="truncate">{t(`computerSetup.${step}.pane`)}</span>
       </span>
-      <PictureRow icon={<BrandIcon size={12} />} label="Kettu" on marked />
+      <PictureRow icon={<BrandIcon size={12} />} label={PRODUCT_NAME} on marked />
       <PictureRow icon={blank} label="" on />
     </div>
   )

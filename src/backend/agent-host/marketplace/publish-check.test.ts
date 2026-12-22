@@ -80,7 +80,7 @@ describe('checkFolder', () => {
       expect(plugin.convertible).toBe(harness)
       expect(plugin.files).toEqual([])
       expect(plugin.problems.map((p) => p.message)).toEqual([
-        expect.stringContaining('plugin. The Kettu Marketplace takes Kettu plugins'),
+        expect.stringContaining('plugin. The Kettu Marketplace takes RetainCode plugins'),
       ])
     }
     const other = await put({ 'README.md': 'hi' }, path.join(root, 'other'))

@@ -2,6 +2,7 @@
 // window renders no translated strings and never loads this module).
 
 import { resolveLocale, type LanguageSetting, type Locale } from '@shared/locale'
+import { withProductNames } from '@shared/product'
 import { applyOverlayLanguage, overlayI18n } from '@renderer/components/control/overlay-i18n'
 
 const sessionCatalogs = Object.fromEntries(
@@ -20,7 +21,7 @@ export async function applyLabelLanguage(language: LanguageSetting): Promise<voi
     const load = sessionCatalogs[locale] ?? sessionCatalogs.en!
     const data = await load()
     overlayI18n.addResourceBundle(locale, 'session', {
-      computerBar: { stopLabel: data.computerBar?.stopLabel ?? '' },
+      computerBar: { stopLabel: withProductNames('session', data.computerBar?.stopLabel ?? '') },
     })
   }
   await applyOverlayLanguage(language)

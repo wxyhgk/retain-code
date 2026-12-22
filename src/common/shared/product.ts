@@ -1,0 +1,98 @@
+// This fork's name. The catalogs keep the original's, so fixes from Kettu still apply to them, and
+// it is replaced as they load. What Kettu itself runs or makes keeps its name: its accounts, cloud,
+// relay, marketplace, releases and phone apps, and its project on GitHub.
+
+import type { Resource, ResourceLanguage } from 'i18next'
+
+/** The app's name, as the interface shows it. */
+export const PRODUCT_NAME = 'RetainCode'
+
+// What follows the name where it is Kettu's own service: an account, the cloud, a relay, the
+// marketplace, something official, in English and Chinese. Before or after it, part of a longer
+// name, such as KettuAI/Kettu or X-Kettu-Key.
+const SERVICE = [
+  ' (?:[Aa]ccounts?|[Cc]loud|[Rr]elays?|[Mm]arketplace|[Oo]fficial|Pro|services)\\b',
+  "['\u2019]s (?:official|account|cloud|relay|[Mm]arketplace|services?|download service)\\b",
+  ' ?(?:\u8d26\u53f7|\u4e91|\u4e2d\u7ee7|\u5e02\u573a|\u5b98\u65b9)',
+  ' \u7684(?:\u670d\u52a1(?!\u5668)|\u4e2d\u7ee7|\u4e91)',
+]
+const OURS = new RegExp(`(?<![\\w/@-])Kettu(?![\\w/@]|${SERVICE.join('|')})`, 'g')
+const OFFICIAL = /\b(?:official|Official) $|\u5b98\u65b9 ?$/
+
+// Messages about Kettu's services, phone apps, browser extension, releases or project in other
+// words, by key or the start of one.
+const THEIRS = [
+  'artifacts.share.',
+  'bots.manage.webhook',
+  'marketplace.redesign.publisher.',
+  'onboarding.choose.account.note',
+  'onboarding.choose.account.web',
+  'onboarding.choose.selfHosted.',
+  'report.notSubmitted.',
+  'report.signInToSubmit',
+  'report.submit',
+  'session.problemReport.',
+  'settings.about.source.',
+  'settings.about.updates.',
+  'settings.about.version.basedOn',
+  'settings.about.x.',
+  'settings.account.note',
+  'settings.account.storage.',
+  'settings.agentSettings.warning.cloud',
+  'settings.browser.engine.connectionDescription',
+  'settings.browser.engine.extension',
+  'settings.general.cloud.',
+  'settings.hosts.connectPhone.',
+  'settings.hosts.load.note',
+  'settings.pages.sharing',
+  'settings.remote.devices.emptyHint',
+  'settings.remote.pair.scan',
+  'settings.remote.relay.',
+  'settings.sharing.',
+  'settings.sync.backend.',
+  'settings.sync.crypto.description',
+  'settings.sync.free.signInAction',
+  'settings.sync.dialogs.key.zeroKnowledgeWarn',
+  'sidebar.search.action.starKettu',
+  'star.',
+  'updates.',
+  'web.hosted.problem.unreachable',
+]
+// Of those, the ones that say what this app does.
+const STILL_OURS = ['updates.quit.']
+
+/** Text with the original's name replaced where it means this app. */
+export function withProductName(text: string): string {
+  if (!text.includes('Kettu')) return text
+  return text.replace(OURS, (name: string, at: number) =>
+    OFFICIAL.test(text.slice(0, at)) ? name : PRODUCT_NAME,
+  )
+}
+
+function renamed(value: unknown, key: string): unknown {
+  const under = (prefix: string): boolean => key.startsWith(prefix)
+  if (typeof value === 'string') {
+    if (!value.includes('Kettu')) return value
+    return THEIRS.some(under) && !STILL_OURS.some(under) ? value : withProductName(value)
+  }
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map((item, i) => renamed(item, `${key}.${i}`))
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, renamed(v, `${key}.${k}`)]))
+}
+
+/** A namespace's messages with this app's name in them; the catalog itself is left as it is. */
+export function withProductNames<T>(namespace: string, messages: T): T {
+  return renamed(messages, namespace) as T
+}
+
+/** The same for every language and namespace an i18next instance starts with. */
+export function resourcesWithProductNames(resources: Resource): Resource {
+  return Object.fromEntries(
+    Object.entries(resources).map(([locale, namespaces]) => [
+      locale,
+      Object.fromEntries(
+        Object.entries(namespaces).map(([ns, messages]) => [ns, withProductNames(ns, messages)]),
+      ) as ResourceLanguage,
+    ]),
+  )
+}

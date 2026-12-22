@@ -28,6 +28,7 @@ import {
   type NativePluginRecord,
 } from '@shared/native-plugins'
 import { missingSettings, pluginState, type InstalledKettuPlugin } from '@shared/plugins'
+import { PRODUCT_NAME } from '@shared/product'
 import type { AgentId } from '@shared/thread'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -1044,6 +1045,7 @@ export function InstalledView({
     (filter === 'all' || filter === 'mcp' || filter === 'skills') &&
     matchesText(
       [
+        PRODUCT_NAME,
         'Kettu',
         'MCP',
         'skills',
@@ -1442,7 +1444,7 @@ function BuiltIntoKettuSection({ summary }: { summary: string }) {
           <BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />
           <button type="button" className="mx-row__btn" onClick={open}>
             <span className="mx-row__text">
-              <b>Kettu</b>
+              <b>{PRODUCT_NAME}</b>
               <small>{summary}</small>
             </span>
           </button>
@@ -1450,7 +1452,7 @@ function BuiltIntoKettuSection({ summary }: { summary: string }) {
             <button
               type="button"
               className="mx-row__chev-btn"
-              aria-label={t('mcp.openNamed', { name: 'Kettu' })}
+              aria-label={t('mcp.openNamed', { name: PRODUCT_NAME })}
               onClick={open}
             >
               <Icon icon={ArrowRight01Icon} size={15} />

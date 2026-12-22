@@ -53,7 +53,7 @@ import { cancelSignIn, openServerDialog, signIn, useAccountStore } from '@render
 import { OnboardingStar } from '@renderer/features/github-star/star-prompts'
 import { menuAgents, useAgentsStore } from '@renderer/stores/agents'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
-import { AgentsStage, BrowserStage, CloudDiagram, FoxStage, NoAgentsStage } from './stage'
+import { AgentsStage, BrowserStage, CloudDiagram, HeroStage, NoAgentsStage } from './stage'
 
 type Choice = 'account' | 'self-hosted'
 
@@ -205,7 +205,7 @@ function Welcome({ onStart }: { onStart: () => void }) {
   const { t } = useTranslation('onboarding')
   return (
     <Split
-      stage={<FoxStage />}
+      stage={<HeroStage />}
       foot={
         <div className="kob-lang" aria-label={t('welcome.language')}>
           <Language />

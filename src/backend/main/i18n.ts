@@ -76,7 +76,7 @@ export function islandHelperStrings(): Record<string, string> {
     }
   }
   // English first, so a word the language lacks falls back as `t()` does.
-  walk(islandEn.helper, '')
+  walk((i18n.getResourceBundle('en', 'island') as { helper?: unknown }).helper, '')
   const bundle = i18n.getResourceBundle(i18n.language, 'island') as { helper?: unknown }
   walk(bundle?.helper, '')
   return flat

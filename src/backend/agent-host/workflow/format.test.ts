@@ -356,7 +356,7 @@ steps:
     expect(read.problems).toEqual([])
     const problems = toolProblems(read.workflow!, { mcp: new Set(['figma']), skills: new Set() })
     expect(problems).toEqual([
-      { at: 'steps[0].tools.skills[0]', message: 'no Skill "pdf" is installed in Kettu' },
+      { at: 'steps[0].tools.skills[0]', message: 'no Skill "pdf" is installed in RetainCode' },
     ])
   })
 

@@ -1,5 +1,7 @@
-import foxUrl from '@renderer/assets/kettu-fox.svg'
+import type { CSSProperties } from 'react'
+import markUrl from '@renderer/assets/kettu-fox.svg'
 import { lockupGeometry, WORDMARK, type LockupLayout } from '@shared/brand'
+import { PRODUCT_NAME } from '@shared/product'
 import type { AppIcon } from '@shared/settings'
 import { appIconUrl } from '@renderer/lib/app-icons'
 import { cn } from '@renderer/lib/utils'
@@ -9,10 +11,16 @@ function isWebRuntime(): boolean {
   return typeof window !== 'undefined' && window.kettu?.client === 'web'
 }
 
-/** The icon's shaded fox without its tile; one drawing holds on light and dark grounds. Decorative. */
-export function BrandFox({ className }: { className?: string }) {
+/** The icon's tile without the margin around it; it holds on light and dark grounds. Decorative. */
+export function BrandMark({ className, style }: { className?: string; style?: CSSProperties }) {
   return (
-    <img alt="" src={foxUrl} draggable={false} className={cn('inline-block shrink-0', className)} />
+    <img
+      alt=""
+      src={markUrl}
+      draggable={false}
+      className={cn('inline-block shrink-0', className)}
+      style={style}
+    />
   )
 }
 
@@ -59,7 +67,7 @@ export function BrandLockup({
   return (
     <svg
       role="img"
-      aria-label="Kettu"
+      aria-label={PRODUCT_NAME}
       viewBox={`0 0 ${g.width} ${g.height}`}
       width={g.width * scale}
       height={g.height * scale}

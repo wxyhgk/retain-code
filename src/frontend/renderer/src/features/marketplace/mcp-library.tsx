@@ -17,6 +17,7 @@ import { isBuiltinToolDisabled, type KettuBuiltinGroup } from '@shared/kettu-bui
 import type { McpCheck, McpDiscoveryRow } from '@shared/mcp-discovery'
 import { tokensOf } from '@shared/mcp-insight'
 import type { MarketServer, McpSpec } from '@shared/marketplace'
+import { PRODUCT_NAME } from '@shared/product'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -435,7 +436,7 @@ export function McpLibrary({
   const [target, setTarget] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const kept = useKeptServers(query)
-  const showKettu = !query.trim() || matchesText(['Kettu', t('kettu.builtIn')], query)
+  const showKettu = !query.trim() || matchesText([PRODUCT_NAME, 'Kettu', t('kettu.builtIn')], query)
   const all = discovery?.servers ?? []
   const needle = query.trim().toLocaleLowerCase()
   const matches = all.filter(

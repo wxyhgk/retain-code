@@ -3,6 +3,7 @@
 
 import i18next from 'i18next'
 import { i18nOptions, type Locale } from '@shared/locale'
+import { withProductNames } from '@shared/product'
 
 const catalogs = Object.fromEntries(
   Object.entries(
@@ -18,7 +19,7 @@ void panelI18n.init({ ...i18nOptions('en', {}, 'tray'), ns: ['tray'], fallbackLn
 export async function showLanguage(locale: Locale): Promise<void> {
   if (!panelI18n.hasResourceBundle(locale, 'tray')) {
     const load = catalogs[locale] ?? catalogs.en!
-    panelI18n.addResourceBundle(locale, 'tray', await load())
+    panelI18n.addResourceBundle(locale, 'tray', withProductNames('tray', await load()))
   }
   document.documentElement.lang = locale
   if (panelI18n.language !== locale) await panelI18n.changeLanguage(locale)

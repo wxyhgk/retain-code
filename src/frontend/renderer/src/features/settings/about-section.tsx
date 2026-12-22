@@ -11,6 +11,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
+import { PRODUCT_NAME } from '@shared/product'
 import type { SettingsFile } from '@shared/settings'
 import { deriveAboutUpdatesSummary, type UpdateStatus } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -80,8 +81,9 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
       <div className="k-about">
         <BrandIcon size={48} />
         <span className="ui-sg-label">
-          <b>Kettu</b>
+          <b>{PRODUCT_NAME}</b>
           <small>{t('about.version.description')}</small>
+          <small>{t('about.version.basedOn')}</small>
           {isWeb && webVersion && webMode && (
             <small data-selectable="" className="k-num">
               {t('about.version.webLine', {

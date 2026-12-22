@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, posix } from 'node:path'
 import { app } from 'electron'
 import type { LoginItemStatus } from '@shared/ipc'
+import { PRODUCT_NAME } from '@shared/product'
 import { createLogger } from '../../common/node/log'
 
 const log = createLogger('login-item')
@@ -54,7 +55,7 @@ export function autostartEntry(execPath: string): string {
   return [
     '[Desktop Entry]',
     'Type=Application',
-    'Name=Kettu',
+    `Name=${PRODUCT_NAME}`,
     `Exec=${execArgument(execPath)} ${OPENED_AT_LOGIN_FLAG}`,
     'Terminal=false',
     'X-GNOME-Autostart-enabled=true',

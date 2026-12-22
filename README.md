@@ -3,7 +3,7 @@
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/lockup-horizontal-dark.svg">
-    <img src="./assets/lockup-horizontal.svg" alt="Kettu — The desktop workbench for coding agents" width="230">
+    <img src="./assets/lockup-horizontal.svg" alt="RetainCode — The desktop workbench for coding agents" width="230">
   </picture>
 </p>
 
@@ -38,6 +38,8 @@
 </p>
 
 </div>
+
+> **RetainCode is a modified version of [Kettu](https://github.com/KettuAI/Kettu)**, under the same [AGPL-3.0 license](./LICENSE). It adds one account for all your computers with your own server, password sign-in on the web, settings, SSH hosts and keys kept in sync, and file plugins. The rest of this page is Kettu's own: its links, downloads and services are the original project's.
 
 <p align="center">
   <picture>

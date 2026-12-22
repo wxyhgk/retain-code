@@ -22,16 +22,14 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import driftDay from '@renderer/assets/onboarding/snow-drift-day.webp'
 import driftNight from '@renderer/assets/onboarding/snow-drift-night.webp'
-import foxLookingUp from '@renderer/assets/onboarding/fox-looking-up.webp'
-import foxWaving from '@renderer/assets/onboarding/fox-waving.webp'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
-import { BrandFox, BrandIcon } from '@renderer/components/brand'
+import { BrandMark, BrandIcon } from '@renderer/components/brand'
 import { useThisComputerName } from '@renderer/features/account/use-account'
 import { useAccountStore } from '@renderer/stores/account'
 
 const BOARD = { width: 720, height: 776 }
-// Where a fox picture's own contact shadow meets the drift's crest, on the board.
+// Where the icon meets the drift's crest, on the board.
 const FOOT = 702
 
 /** Scales its board to fit the stage, resting on the stage's foot. */
@@ -66,26 +64,14 @@ const at = (left: number, top: number, extra?: CSSProperties): CSSProperties => 
   ...extra,
 })
 
-function Fox({
-  src,
-  width,
-  height,
-  center = 360,
-}: {
-  src: string
-  width: number
-  height: number
-  center?: number
-}) {
+/** The app's icon standing in the snow. */
+function Hero({ size, center = 360 }: { size: number; center?: number }) {
   return (
     <>
-      <span className="kob-glow" style={at(center - 280, FOOT - height / 2 - 280)} />
-      <img
-        className="kob-fox"
-        src={src}
-        alt=""
-        draggable={false}
-        style={at(center - width / 2, FOOT - height, { width })}
+      <span className="kob-glow" style={at(center - 280, FOOT - size / 2 - 280)} />
+      <BrandMark
+        className="kob-hero"
+        style={at(center - size / 2, FOOT - size, { width: size, height: size })}
       />
     </>
   )
@@ -109,13 +95,13 @@ function Chip({
   )
 }
 
-/** Welcome: the fox waves, among the marks of some of the agents Kettu works with. */
-export function FoxStage() {
+/** Welcome: the icon, among the marks of some of the agents Kettu works with. */
+export function HeroStage() {
   const { t } = useTranslation('onboarding')
   return (
     <Board>
-      <Fox src={foxWaving} width={406} height={460} />
-      <span className="kob-bubble" style={at(424, 176)}>
+      <Hero size={240} />
+      <span className="kob-bubble" style={at(462, 404)}>
         {t('welcome.hello')}
       </span>
       <Chip agent="claude-code" left={92} top={150} turn={-8} />
@@ -128,7 +114,7 @@ export function FoxStage() {
   )
 }
 
-/** No agent yet: the fox looks up at the agents it could drive. */
+/** No agent yet: the icon beside the agents it could drive. */
 export function NoAgentsStage() {
   const { t } = useTranslation('onboarding')
   return (
@@ -141,7 +127,7 @@ export function NoAgentsStage() {
       <Chip agent="codex" left={540} top={250} turn={6} />
       <Chip agent="opencode" left={596} top={352} turn={-4} />
       <Chip agent="pi" left={486} top={398} turn={8} />
-      <Fox src={foxLookingUp} width={330} height={330} center={300} />
+      <Hero size={200} center={300} />
     </Board>
   )
 }
@@ -163,7 +149,7 @@ export function AgentsStage({ agents }: { agents: AgentStatus[] }) {
         style={at(120, 262, { width: 480, rotate: '-2deg' })}
       >
         <div className="kob-pic__greet">
-          <BrandFox className="size-7" />
+          <BrandMark className="size-7" />
           <Line width={180} strong />
         </div>
         <div className="kob-pic__box">
@@ -230,7 +216,7 @@ export function BrowserStage({ page }: { page: 'sign-in' | 'confirm' | 'devices'
           </span>
         </div>
         <div className="kob-pic__page">
-          <BrandFox className="kob-pic__logo" />
+          <BrandMark className="kob-pic__logo" />
           <Line width={164} strong />
           <Line width={214} />
           {page === 'sign-in' && (

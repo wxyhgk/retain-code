@@ -146,8 +146,9 @@ describe('runtime BGRA tinting & adaptive hairline', () => {
     expect(needsAppIconAdaptiveOutline('ink', false)).toBe(false)
     expect(needsAppIconAdaptiveOutline('paper', false)).toBe(true)
     expect(needsAppIconAdaptiveOutline('paper', true)).toBe(false)
-    expect(needsAppIconAdaptiveOutline('kettu', true)).toBe(false)
+    expect(needsAppIconAdaptiveOutline('kettu', true)).toBe(true)
     expect(needsAppIconAdaptiveOutline('kettu', false)).toBe(false)
+    expect(needsAppIconAdaptiveOutline('origami-kettu', true)).toBe(false)
   })
 })
 

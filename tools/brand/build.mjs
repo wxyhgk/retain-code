@@ -1,31 +1,23 @@
-// Builds the app icons, the tray's images, the renderer's icon, fox and glyphs, the README's lockups
-// and the macOS disk image's backgrounds from the icon's drawing in tools/brand/fox.mjs, Kettu's
-// daytime snowfield illustration in tools/brand/snowfield-day.jpg and the wordmark in
-// src/common/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`. No dependencies but the
+// Builds the app icons, the tray's images, the renderer's and the web client's icons, the README's
+// lockups and the macOS disk image's backgrounds from the icon's drawing in tools/brand/mark.mjs, the
+// foxes in tools/brand/fox.mjs, Kettu's daytime snowfield illustration in
+// tools/brand/snowfield-day.jpg and the wordmark in src/common/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`. No dependencies but the
 // Inter font the backgrounds' text is set in.
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { app, BrowserWindow } from 'electron'
-import { lockupGeometry, WORDMARK } from '../../src/common/shared/brand.ts'
+import { lockupGeometry, MARK, WORDMARK } from '../../src/common/shared/brand.ts'
 import { DMG_LAYOUT } from './dmg-layout.mjs'
-import {
-  APP_ICON_VARIANTS,
-  appIconSvg,
-  foxMarkSvg,
-  foxSvg,
-  GLYPH_CANVAS,
-  glyphSvg,
-  trayBrandGlyphSvg,
-  trayGlyphSvg,
-} from './fox.mjs'
+import { APP_ICON_VARIANTS, appIconSvg, GLYPH_CANVAS } from './fox.mjs'
+import { markGlyphSvg, markSvg } from './mark.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const INK = '#1c1b18'
 const PAPER = '#f4f3ee'
-const FOX_ORANGE = '#FA5615'
-const PAW_START = '#8593B0'
+const ORANGE = '#FA5615'
+const TRAIL_START = '#8593B0'
 // The icon's canvas, and the tile centred on it.
 const ICON_CANVAS = 1024
 const ICON_TILE = 960
@@ -36,9 +28,12 @@ function svg(width, height, body) {
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${body}</svg>`
 }
 
+/** A selectable app icon on the 1024 px canvas; the default one is the app's own mark. */
+const iconSvg = (variant) => (variant === 'kettu' ? markSvg('tile') : appIconSvg(variant, 'tile'))
+
 /** The icon's tile framing, its canvas `size` wide with its top left at x, y. */
 function icon(x, y, size, variant = 'kettu') {
-  const text = appIconSvg(variant, 'tile')
+  const text = iconSvg(variant)
   const body = text.slice(text.indexOf('>') + 1, text.lastIndexOf('</svg>'))
   return `<svg x="${n(x)}" y="${n(y)}" width="${n(size)}" height="${n(size)}" viewBox="0 0 ${ICON_CANVAS} ${ICON_CANVAS}">${body}</svg>`
 }
@@ -81,14 +76,16 @@ function windowsIcon(size, variant = 'kettu') {
 /**
  * The macOS icon as an Icon Composer document, which macOS 26 draws in Liquid Glass and actool
  * compiles for older versions. The system draws the tile, so the 1024 px canvas is the tile: the
- * background behind the fox, each a layer without glass or shadow so the drawing keeps its own
- * lighting. They are PNGs because the drawing relies on SVG filters.
+ * background behind the mark, each a layer without glass or shadow so the drawing stays flat.
  */
 async function iconComposer(dir) {
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(join(dir, 'Assets'), { recursive: true })
-  for (const part of ['fox', 'background']) {
-    writeFileSync(join(dir, 'Assets', `${part}.png`), await render(foxSvg(part), 1024, 1024))
+  for (const [name, framing] of [
+    ['mark', 'glyph'],
+    ['background', 'background'],
+  ]) {
+    writeFileSync(join(dir, 'Assets', `${name}.png`), await render(markSvg(framing), 1024, 1024))
   }
   const layer = (name) => ({
     layers: [{ glass: false, 'image-name': `${name}.png`, name }],
@@ -96,7 +93,7 @@ async function iconComposer(dir) {
   })
   // Groups run from front to back.
   const document = {
-    groups: [layer('fox'), layer('background')],
+    groups: [layer('mark'), layer('background')],
     'supported-platforms': { squares: 'shared' },
   }
   writeFileSync(join(dir, 'icon.json'), `${JSON.stringify(document, null, 2)}\n`)
@@ -113,12 +110,12 @@ const FIRST_LAUNCH_LINES = [
     steps: ['系统设置', '隐私与安全性', '仍要打开'],
   },
 ]
-const PAW_XS = [258, 287, 316, 345, 374]
+const TRAIL_XS = [258, 287, 316, 345, 374]
 const SHIELD_ICON =
   `<svg width="18" height="18" viewBox="0 0 18 18">` +
-  `<path d="M9 1.6 L15.2 3.9 V8.4 C15.2 12.3 12.6 15.3 9 16.5 C5.4 15.3 2.8 12.3 2.8 8.4 V3.9 Z" fill="none" stroke="${FOX_ORANGE}" stroke-width="1.6" stroke-linejoin="round"/>` +
-  `<path d="M9 5.6 V9.4" stroke="${FOX_ORANGE}" stroke-width="1.7" stroke-linecap="round"/>` +
-  `<circle cx="9" cy="12" r="1.05" fill="${FOX_ORANGE}"/></svg>`
+  `<path d="M9 1.6 L15.2 3.9 V8.4 C15.2 12.3 12.6 15.3 9 16.5 C5.4 15.3 2.8 12.3 2.8 8.4 V3.9 Z" fill="none" stroke="${ORANGE}" stroke-width="1.6" stroke-linejoin="round"/>` +
+  `<path d="M9 5.6 V9.4" stroke="${ORANGE}" stroke-width="1.7" stroke-linecap="round"/>` +
+  `<circle cx="9" cy="12" r="1.05" fill="${ORANGE}"/></svg>`
 
 const escapeHtml = (text) => text.replaceAll('&', '&amp;')
 
@@ -137,29 +134,12 @@ function mixHex(a, b, t) {
   )
 }
 
-/** A single fox paw print with an offset white highlight behind it, as if pressed into snow. */
-function pawPrint(x, y, rotation, fill, opacity) {
-  const shape = (color) =>
-    `<path d="M6 13.4c-2.5 0-4.1-1.25-4.1-2.95 0-1.85 1.85-3.9 4.1-3.9s4.1 2.05 4.1 3.9c0 1.7-1.6 2.95-4.1 2.95z" fill="${color}"/>` +
-    `<ellipse cx="2.1" cy="5.5" rx="1.2" ry="1.6" transform="rotate(-20 2.1 5.5)" fill="${color}"/>` +
-    `<ellipse cx="4.75" cy="2.35" rx="1.28" ry="1.72" fill="${color}"/>` +
-    `<ellipse cx="7.25" cy="2.35" rx="1.28" ry="1.72" fill="${color}"/>` +
-    `<ellipse cx="9.9" cy="5.5" rx="1.2" ry="1.6" transform="rotate(20 9.9 5.5)" fill="${color}"/>`
-  return (
-    `<g transform="translate(${n(x)} ${n(y)}) rotate(${rotation}) scale(1.4) translate(-6 -7.5)">` +
-    `<g transform="translate(-0.7 0)" opacity="${n(Math.min(1, opacity + 0.25))}">${shape('#ffffff')}</g>` +
-    `<g opacity="${n(opacity)}">${shape(fill)}</g></g>`
-  )
-}
-
-/** Five fox paw prints walking from the app icon toward Applications. */
-function pawTrail(width, height, cy) {
-  const prints = PAW_XS.map((x, i) => {
-    const t = i / (PAW_XS.length - 1)
-    const y = cy + 2 - 6 * Math.sin(Math.PI * t) + (i % 2 ? 5.5 : -5.5)
-    const fill = mixHex(PAW_START, FOX_ORANGE, Math.pow(t, 1.4))
-    const opacity = 0.3 + 0.65 * t
-    return pawPrint(x, y, 90, fill, opacity)
+/** Five of the mark's prompts pointing from the app icon toward Applications. */
+function promptTrail(width, height, cy) {
+  const prints = TRAIL_XS.map((x, i) => {
+    const t = i / (TRAIL_XS.length - 1)
+    const fill = mixHex(TRAIL_START, ORANGE, Math.pow(t, 1.4))
+    return `<path transform="translate(${x} ${cy}) scale(0.1) translate(-532 -512)" d="${MARK.prompt}" fill="${fill}" opacity="${n(0.3 + 0.65 * t)}"/>`
   }).join('')
   return `<svg class="lyr" style="left:0;top:0;z-index:2" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${prints}</svg>`
 }
@@ -193,7 +173,7 @@ function firstLaunchCard() {
 /**
  * The disk image's background at `scale` pixels to the point, drawn for the Finder window in
  * DMG_LAYOUT: Kettu's daytime snowfield illustration, a warm light and white veil behind the icon
- * row, and five fox paw prints between the icons. `firstLaunch` adds the frosted card that tells
+ * row, and five prompts between the icons. `firstLaunch` adds the frosted card that tells
  * how to open a build macOS does not trust yet.
  */
 function dmgBackground(scale, firstLaunch) {
@@ -219,7 +199,7 @@ function dmgBackground(scale, firstLaunch) {
     `<img class="lyr photo" src="${snowfieldDataUri()}">` +
     `<div class="lyr sun"></div>` +
     `<div class="lyr veil"></div>` +
-    pawTrail(width, height, app.y) +
+    promptTrail(width, height, app.y) +
     (firstLaunch ? firstLaunchCard() : '') +
     `</div>`
   )
@@ -277,7 +257,7 @@ async function main() {
   const write = (path, text) => writeFileSync(path, `${text}\n`)
   write(join(assets, 'lockup-horizontal.svg'), lockupSvg('horizontal', 100, INK))
   write(join(assets, 'lockup-horizontal-dark.svg'), lockupSvg('horizontal', 100, PAPER))
-  writeFileSync(join(root, 'src/frontend/renderer/src/assets/kettu-icon.svg'), foxSvg('tile'))
+  writeFileSync(join(root, 'src/frontend/renderer/src/assets/kettu-icon.svg'), markSvg('tile'))
   for (const variant of APP_ICON_VARIANTS) {
     if (variant === 'kettu') continue
     writeFileSync(
@@ -285,13 +265,39 @@ async function main() {
       appIconSvg(variant, 'tile'),
     )
   }
-  // The fox without its tile, one drawing for light and dark grounds.
-  writeFileSync(join(root, 'src/frontend/renderer/src/assets/kettu-fox.svg'), foxMarkSvg())
-  // The launch cover's fox, masks the renderer fills with the theme's text color.
+  // The icon without its margin, which the app draws small and on the launch cover.
+  writeFileSync(join(root, 'src/frontend/renderer/src/assets/kettu-fox.svg'), markSvg('mark'))
+  // The mark alone, masks a page fills with the theme's text color.
   for (const ground of ['dark', 'light']) {
     writeFileSync(
       join(root, `src/frontend/renderer/src/assets/kettu-glyph-on-${ground}.svg`),
-      glyphSvg('tray', { color: '#fff', ground }),
+      markGlyphSvg('tray', { color: '#fff' }),
+    )
+  }
+
+  // The web client's icons: a phone rounds the square ones itself, and crops a maskable one to its
+  // middle 80%, which the mark stays inside.
+  const rendererAssets = join(root, 'src/frontend/renderer/src/assets')
+  const webIcons = join(root, 'src/frontend/renderer/web/public/icons')
+  const scaled = (text, size) =>
+    text.replace(/width="1024" height="1024"/, `width="${size}" height="${size}"`)
+  const favicon = []
+  for (const size of [16, 32, 48]) {
+    favicon.push({ size, data: await render(scaled(markSvg('mark'), size), size, size) })
+  }
+  writeFileSync(join(rendererAssets, 'kettu-favicon.ico'), ico(favicon))
+  writeFileSync(
+    join(rendererAssets, 'kettu-apple-touch-icon.png'),
+    await render(scaled(markSvg('square'), 180), 180, 180),
+  )
+  for (const size of [192, 512]) {
+    writeFileSync(
+      join(webIcons, `icon-${size}.png`),
+      await render(scaled(markSvg('tile'), size), size, size),
+    )
+    writeFileSync(
+      join(webIcons, `icon-maskable-${size}.png`),
+      await render(scaled(markSvg('square'), size), size, size),
     )
   }
 
@@ -344,9 +350,9 @@ async function main() {
     [2, '@2x'],
   ]) {
     const size = GLYPH_CANVAS * scale
-    const png = await render(trayGlyphSvg('menubar', { size }), size, size)
+    const png = await render(markGlyphSvg('menubar', { size }), size, size)
     writeFileSync(join(tray, `tray-menubar${suffix}.png`), png)
-    const brandPng = await render(trayBrandGlyphSvg('menubar', { size }), size, size)
+    const brandPng = await render(markGlyphSvg('menubar', { size, color: ORANGE }), size, size)
     writeFileSync(join(tray, `tray-menubar-brand${suffix}.png`), brandPng)
   }
   // Square-filling monochrome masks for runtime custom color tinting on Windows (1x/2x/3x).
@@ -357,14 +363,17 @@ async function main() {
   ]) {
     writeFileSync(
       join(tray, `tray-mask${suffix}.png`),
-      await render(trayGlyphSvg('tray', { size, color: '#fff' }), size, size),
+      await render(markGlyphSvg('tray', { size, color: '#fff' }), size, size),
     )
   }
-  // Flat three-tone brand orange fox for Windows (.ico) and Linux (padded PNG).
+  // The mark in the brand orange for Windows (.ico) and Linux (padded PNG).
   {
     const sizes = []
     for (const size of [16, 20, 24, 32, 40, 48]) {
-      sizes.push({ size, data: await render(trayBrandGlyphSvg('tray', { size }), size, size) })
+      sizes.push({
+        size,
+        data: await render(markGlyphSvg('tray', { size, color: ORANGE }), size, size),
+      })
     }
     writeFileSync(join(tray, 'tray-brand.ico'), ico(sizes))
     for (const [size, suffix] of [
@@ -373,7 +382,7 @@ async function main() {
     ]) {
       writeFileSync(
         join(tray, `tray-brand${suffix}.png`),
-        await render(trayBrandGlyphSvg('linux-tray', { size }), size, size),
+        await render(markGlyphSvg('linux-tray', { size, color: ORANGE }), size, size),
       )
     }
   }
@@ -384,7 +393,7 @@ async function main() {
     const file = `tray-${name}`
     const sizes = []
     for (const size of [16, 20, 24, 32, 40, 48]) {
-      sizes.push({ size, data: await render(trayGlyphSvg('tray', { size, color }), size, size) })
+      sizes.push({ size, data: await render(markGlyphSvg('tray', { size, color }), size, size) })
     }
     writeFileSync(join(tray, `${file}.ico`), ico(sizes))
     for (const [size, suffix] of [
@@ -393,7 +402,7 @@ async function main() {
     ]) {
       writeFileSync(
         join(tray, `${file}${suffix}.png`),
-        await render(trayGlyphSvg('linux-tray', { size, color }), size, size),
+        await render(markGlyphSvg('linux-tray', { size, color }), size, size),
       )
     }
   }

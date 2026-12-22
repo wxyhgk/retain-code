@@ -470,12 +470,12 @@
       "nameMac": "Menu bar icon",
       "nameWindows": "Notification area icon",
       "nameLinux": "System tray icon",
-      "descriptionMac": "Shown in the macOS menu bar. Follows the wallpaper by default, or switch to the colored fox or a custom color.",
+      "descriptionMac": "Shown in the macOS menu bar. Follows the wallpaper by default, or switch to the colored icon or a custom color.",
       "descriptionWindows": "Shown in the Windows notification area. Switch styles or tint colors to keep it clear on any taskbar.",
       "descriptionLinux": "Shown in the Linux system tray. Switch styles or tint colors for your desktop panel.",
       "colorName": "Tray icon color",
       "colorDescription": "Custom hex color used when the tray or menu bar icon style is set to Custom color.",
-      "keywords": "menu bar tray notification area icon color tint monochrome white black orange fox follow app icon",
+      "keywords": "menu bar tray notification area icon color tint monochrome white black orange brand follow app icon",
       "colorKeywords": "menu bar tray icon color hex custom tint",
       "previewGroup": "Preview background",
       "defaultBadge": "Default",
@@ -484,7 +484,7 @@
         "default": "Platform default",
         "auto": "Automatic",
         "autoMac": "Auto (template)",
-        "brand": "Colored fox",
+        "brand": "Colored",
         "app-icon": "Follow app icon",
         "white": "White",
         "black": "Black",
@@ -513,7 +513,7 @@
       },
       "swatches": {
         "label": "Curated colors",
-        "fox": "Fox orange",
+        "fox": "Brand orange",
         "blue": "Control blue",
         "mint": "Mint green",
         "violet": "Violet",
@@ -525,7 +525,7 @@
       "contrast": {
         "low": "Low contrast",
         "warning": "Color {{color}} has {{ratio}}:1 contrast on this bar and may be hard to spot.",
-        "suggestFox": "Use fox orange",
+        "suggestFox": "Use brand orange",
         "suggestWhite": "Use white",
         "suggestBlack": "Use black"
       },
@@ -2462,6 +2462,7 @@
   },
   "about": {
     "version": {
+      "basedOn": "Based on Kettu, an open-source project under AGPL-3.0.",
       "description": "A desktop workbench for Claude Code, Codex, opencode and Pi.",
       "line": "Version {{version}} · {{system}}",
       "webLine": "Web client {{version}} · {{mode}}",

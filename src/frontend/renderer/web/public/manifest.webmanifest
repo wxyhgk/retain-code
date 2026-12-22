@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Kettu",
-  "short_name": "Kettu",
+  "name": "RetainCode",
+  "short_name": "RetainCode",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -4,11 +4,12 @@
 // http too.
 
 import { ATTENTION_SETTING, attentionTarget } from '@shared/attention'
+import { PRODUCT_NAME } from '@shared/product'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import icon from '@renderer/assets/kettu-icon.svg'
 
-const TITLE = 'Kettu'
+const TITLE = PRODUCT_NAME
 const ICON_SIZE = 64
 const DOT_RING = 18
 const DOT = 14

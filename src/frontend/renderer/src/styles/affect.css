@@ -8522,7 +8522,7 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-tray-sim__dot-inner {
   fill: var(--tray-sibling-ok-inner);
 }
-:is(.kettu-settings, .kettu-sd) .k-tray-fox-svg {
+:is(.kettu-settings, .kettu-sd) .k-tray-mark-svg {
   display: block;
   flex: none;
 }

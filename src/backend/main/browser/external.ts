@@ -25,6 +25,7 @@ import {
   type SessionBrowserEngine,
 } from '@shared/browser'
 import type { ControlOutcome, SurfaceControl } from '@shared/control'
+import { PRODUCT_NAME } from '@shared/product'
 import type { SettingsFile } from '@shared/settings'
 import {
   detectDesktopBrowsers,
@@ -2487,9 +2488,9 @@ export class ExternalBrowserManager {
           : null
     const agentName =
       sid && this.focusedSession?.sessionId === sid
-        ? (this.focusedSession.agentName ?? this.deps.agentLabel?.(sid) ?? 'Kettu Agent')
+        ? (this.focusedSession.agentName ?? this.deps.agentLabel?.(sid) ?? `${PRODUCT_NAME} Agent`)
         : sid
-          ? (this.deps.agentLabel?.(sid) ?? 'Kettu Agent')
+          ? (this.deps.agentLabel?.(sid) ?? `${PRODUCT_NAME} Agent`)
           : null
 
     return {
@@ -2999,7 +3000,7 @@ export class ExternalBrowserManager {
         .request('overlay.update', {
           tabId: target.tabId,
           kind: control.kind,
-          agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
+          agentName: this.deps.agentLabel?.(sessionId) || `${PRODUCT_NAME} Agent`,
           reason: control.kind === 'asks' ? control.ask.reason : null,
           locale,
         })
@@ -3024,7 +3025,7 @@ export class ExternalBrowserManager {
 
     const script = buildExternalOverlayScript({
       kind: control.kind,
-      agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
+      agentName: this.deps.agentLabel?.(sessionId) || `${PRODUCT_NAME} Agent`,
       reason: control.kind === 'asks' ? control.ask.reason : null,
       locale,
       theme,

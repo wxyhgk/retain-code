@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { BrandFox } from '@renderer/components/brand'
+import { BrandMark } from '@renderer/components/brand'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,12 +18,12 @@ import { appUpdateText, type AppUpdateNotice } from './app-updates'
 import { runningSessions, updateFleetHarnessNow } from './harness-updates'
 import { CARD_BUTTON, runAppAction } from './update-actions'
 
-/** A harness's mark, or Kettu's fox for `null`, drawn bare at `size`, without a tile. */
+/** A harness's mark, or the app's own for `null`, drawn at `size`. */
 export function UpdateMark({ agentId, size }: { agentId: AgentId | null; size: number }) {
   if (agentId === null) {
     return (
       <span aria-hidden style={{ width: size, height: size }} className="flex shrink-0">
-        <BrandFox className="size-full" />
+        <BrandMark className="size-full" />
       </span>
     )
   }

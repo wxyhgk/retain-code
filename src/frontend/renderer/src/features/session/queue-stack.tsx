@@ -21,6 +21,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { PRODUCT_NAME } from '@shared/product'
 import {
   sessionReportFrom,
   type FromKettuEvent,
@@ -638,7 +639,7 @@ function itemTags(item: QueuedPrompt, t: Translate): QueueTag[] {
     })
   }
   if (item.kettu && !report && !decisionEvent) {
-    tags.push({ key: 'kettu', label: t('queue.fromKettu'), short: 'Kettu' })
+    tags.push({ key: 'kettu', label: t('queue.fromKettu'), short: PRODUCT_NAME })
   }
   return tags
 }

@@ -625,7 +625,7 @@
   );
   filter: blur(12px);
 }
-.kob-fox {
+.kob-hero {
   filter: drop-shadow(0 22px 26px var(--onboarding-fox-shadow));
 }
 .kob-bubble {
