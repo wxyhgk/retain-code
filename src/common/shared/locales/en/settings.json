@@ -2514,6 +2514,7 @@
       "update": "Update",
       "download": "Download",
       "downloadDetail": "Kettu downloads the installer and opens it. Drag Kettu to Applications to update.",
+      "pageDetail": "Opens the release’s page. Download the installer there and run it to update.",
       "whatsNew": "What’s new",
       "none": "Kettu on this computer is not updated from here",
       "none_web": "Kettu on {{host}} is not updated from here",
@@ -2573,24 +2574,6 @@
       "description": "Open an issue on GitHub, in any language.",
       "keywords": "feedback contact bug feature request suggestion issue",
       "open": "New issue"
-    },
-    "email": {
-      "name": "Email",
-      "description": "hello@kettu.sh",
-      "keywords": "email mail contact address feedback",
-      "copy": "Copy address"
-    },
-    "x": {
-      "name": "X",
-      "description": "@KettuAI",
-      "keywords": "x twitter follow news contact",
-      "open": "Follow"
-    },
-    "wechat": {
-      "name": "WeChat group",
-      "description": "Talk with other users and the team, mostly in Chinese.",
-      "keywords": "wechat weixin group chat community qr code contact",
-      "open": "Join"
     },
     "groups": {
       "web": "Web client",

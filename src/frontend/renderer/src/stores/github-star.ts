@@ -1,8 +1,7 @@
 import { create } from 'zustand'
 import type { GitHubStarState } from '@shared/agent-host'
+import { PRODUCT_REPOSITORY_URL } from '@shared/product'
 import { errorMessage, host } from '@renderer/lib/host'
-
-export const KETTU_REPOSITORY_URL = 'https://github.com/KettuAI/Kettu'
 
 /** How long a prompt shows its thanks before it leaves. */
 const THANKS_MS = 2600
@@ -51,7 +50,7 @@ export function useStarsInBrowser(): boolean {
 }
 
 function openRepository(): void {
-  window.open(KETTU_REPOSITORY_URL, '_blank', 'noreferrer')
+  window.open(PRODUCT_REPOSITORY_URL, '_blank', 'noreferrer')
   void host('star.opened', undefined).catch((error: unknown) =>
     console.warn(`Could not record the opened repository page: ${errorMessage(error)}`),
   )

@@ -25,7 +25,7 @@ export const REPORT_TOOLS: Tool[] = [
   {
     name: REPORT_TOOL,
     title: 'Report a problem with Kettu',
-    description: `Drafts a problem report for the Kettu team, which the user reviews and sends. ${REPORT_GUIDANCE}`,
+    description: `Drafts a problem report, which the user reviews and saves to attach to an issue. ${REPORT_GUIDANCE}`,
     inputSchema: {
       type: 'object',
       properties: {

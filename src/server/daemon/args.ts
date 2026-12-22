@@ -95,8 +95,7 @@ export type Command =
   /** `request`: the JSON the desktop app sends, or null for none. */
   | { kind: 'ssh-setup'; request: string | null }
   /**
-   * `description`: null to ask for it; `output`: null for a file in the current folder; `submit`:
-   * submit it too without asking.
+   * `description`: null to ask for it; `output`: null for a file in the current folder.
    */
   | {
       kind: 'report'
@@ -104,7 +103,6 @@ export type Command =
       range: ReportRangeName
       extras: ReportExtra[]
       output: string | null
-      submit: boolean
     }
   /** The times as given, a span ago or a date, read against the clock when the logs are. */
   | {
@@ -204,8 +202,8 @@ Commands:
                                Sign in to your own account server with an email address and a
                                password, asked for or read from standard input, one a line
   logout                       Sign out of the Kettu account
-  report                       Save a problem report: the logs and settings, in a zip, and
-                               submit it to Kettu when signed in, for an id to put in an issue
+  report                       Save a problem report: the logs and settings, in a zip,
+                               to attach to an issue
   logs                         Show the logs, filtered by the options below
   verbose on                   Turn on detailed records for 24 hours; they hold prompts and code
   verbose off                  Turn detailed records off
@@ -262,7 +260,6 @@ Options:
                                dumps, comma-separated; messages, verbose and dumps may hold
                                prompts, code and keys
   -o, --output <file>          kettu report: where to save the zip
-  --submit                     kettu report: submit it to Kettu too, without asking
   --process <name>             kettu logs: one process's records, such as daemon or agent-host
   --level <level>              kettu logs: this level and above: debug, info, warn or error
   --op <id>                    kettu logs: one action's records
@@ -343,7 +340,6 @@ const OPTIONS = {
   range: { type: 'string' },
   with: { type: 'string' },
   output: { type: 'string', short: 'o' },
-  submit: { type: 'boolean' },
   process: { type: 'string' },
   level: { type: 'string' },
   op: { type: 'string' },
@@ -373,7 +369,6 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   range: 'report',
   with: 'report',
   output: 'report',
-  submit: 'report',
   process: 'logs',
   level: 'logs',
   op: 'logs',
@@ -609,7 +604,6 @@ function reportCommand(given: Given): Command {
     range: RANGES[range]!,
     extras,
     output: value('output'),
-    submit: given.has('submit'),
   }
 }
 
@@ -672,7 +666,6 @@ function parseWords(words: string[], yes: boolean): Command {
           range: 'hour',
           extras: [],
           output: null,
-          submit: false,
         }
       )
     case 'logs':

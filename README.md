@@ -23,10 +23,9 @@
 </p>
 
 <p>
-  <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=release&style=flat-square&labelColor=27272a&color=fa5615" alt="Latest release"></a>
-  <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=downloads&style=flat-square&labelColor=27272a&color=52525b" alt="Downloads"></a>
+  <a href="https://github.com/wxyhgk/retain-code/releases/latest"><img src="https://img.shields.io/github/v/release/wxyhgk/retain-code?label=release&style=flat-square&labelColor=27272a&color=fa5615" alt="Latest release"></a>
   <a href="#agents"><img src="https://img.shields.io/badge/agents-49-52525b?style=flat-square&labelColor=27272a" alt="49 coding agents"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/wxyhgk/retain-code?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
 
@@ -39,7 +38,7 @@
 
 </div>
 
-> **RetainCode is a modified version of [Kettu](https://github.com/KettuAI/Kettu)**, under the same [AGPL-3.0 license](./LICENSE). It adds one account for all your computers with your own server, password sign-in on the web, settings, SSH hosts and keys kept in sync, and file plugins. The rest of this page is Kettu's own: its links, downloads and services are the original project's.
+> **RetainCode is a modified version of [Kettu](https://github.com/KettuAI/Kettu)**, under the same [AGPL-3.0 license](./LICENSE). It adds one account for all your computers with your own server, password sign-in on the web, settings, SSH hosts and keys kept in sync, and file plugins. Its desktop downloads and issues are here; the rest of this page, with the phone apps, website and services, is the original project's.
 
 <p align="center">
   <picture>
@@ -54,15 +53,15 @@
 
 Kettu is free and open source. Everything on your own computers and local network works **without an account**.
 
-| Platform       | Target & Requirements                                              | Download                                                                                                                                                                                                                |
-| :------------- | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**      | Apple silicon & Intel · Signed & notarized `.dmg`                  | [**Download**](https://www.kettu.sh/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                           |
-| **Windows**    | x64 & Arm64 · `setup.exe` _(unsigned: **More info → Run anyway**)_ | [**Download**](https://www.kettu.sh/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                           |
-| **Linux**      | x64 & Arm64 · `.AppImage` _(`libfuse2` / `libfuse2t64`)_           | [**x64**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
-| **iOS & iPad** | Native SwiftUI · iOS 18+ · Public beta (pairs with desktop)        | [**TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [Source](https://github.com/KettuAI/ios)                                                                                                                 |
-| **Android**    | Native Kotlin with in-app updates · Android 8.0+                   | [**`Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [Releases](https://github.com/KettuAI/android/releases/latest)                                                                         |
-| **HarmonyOS**  | Community-driven native ArkTS & ArkUI · HarmonyOS NEXT (API 23+)   | [**`KettuAI/harmonyos`**](https://github.com/KettuAI/harmonyos)                                                                                                                                                         |
-| **Web**        | Any modern browser · End-to-end encrypted remote access            | [**`app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                              |
+| Platform       | Target & Requirements                                              | Download                                                                                                                                        |
+| :------------- | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS**      | Apple silicon & Intel · `.dmg` _(not notarized)_                   | [**Download**](https://github.com/wxyhgk/retain-code/releases/latest)                                                                           |
+| **Windows**    | x64 & Arm64 · `setup.exe` _(unsigned: **More info → Run anyway**)_ | [**Download**](https://github.com/wxyhgk/retain-code/releases/latest)                                                                           |
+| **Linux**      | x64 & Arm64 · `.AppImage` _(`libfuse2` / `libfuse2t64`)_           | [**Download**](https://github.com/wxyhgk/retain-code/releases/latest)                                                                           |
+| **iOS & iPad** | Native SwiftUI · iOS 18+ · Public beta (pairs with desktop)        | [**TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [Source](https://github.com/KettuAI/ios)                                         |
+| **Android**    | Native Kotlin with in-app updates · Android 8.0+                   | [**`Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [Releases](https://github.com/KettuAI/android/releases/latest) |
+| **HarmonyOS**  | Community-driven native ArkTS & ArkUI · HarmonyOS NEXT (API 23+)   | [**`KettuAI/harmonyos`**](https://github.com/KettuAI/harmonyos)                                                                                 |
+| **Web**        | Any modern browser · End-to-end encrypted remote access            | [**`app.kettu.sh`**](https://app.kettu.sh)                                                                                                      |
 
 <details>
 <summary><b>Headless servers, Docker & self-hosted relay</b></summary>
@@ -107,7 +106,7 @@ Open `http://<address>:8799` right away and make the account: the first one cont
 **Self-hosted account server** (one email address and password for every computer and the browser, with the relay and the web client at the same address):
 
 ```sh
-git clone --depth 1 https://github.com/KettuAI/Kettu && cd Kettu
+git clone --depth 1 https://github.com/wxyhgk/retain-code && cd retain-code
 KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.yaml up -d
 ```
 
@@ -202,7 +201,7 @@ Native integrations for **Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek Harn
 
 </details>
 
-Missing an agent you use? [Request it in an issue](https://github.com/KettuAI/Kettu/issues/new/choose).
+Missing an agent you use? [Request it in an issue](https://github.com/wxyhgk/retain-code/issues/new/choose).
 
 ## Open-Source Ecosystem
 
@@ -507,7 +506,7 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 
 ## Community & Support
 
-- **Feedback & community**: Open an [issue](https://github.com/KettuAI/Kettu/issues/new/choose), join [Discord](https://kettu.sh/discord) / [Telegram (`@KettuAI`)](https://t.me/KettuAI), or get the WeChat group QR at [kettu.sh/community](https://www.kettu.sh/community/).
+- **Feedback & community**: Open an [issue](https://github.com/wxyhgk/retain-code/issues/new/choose), join [Discord](https://kettu.sh/discord) / [Telegram (`@KettuAI`)](https://t.me/KettuAI), or get the WeChat group QR at [kettu.sh/community](https://www.kettu.sh/community/).
 - **Contributing**: See [ROADMAP.md](./ROADMAP.md), [CONTRIBUTING.md](./CONTRIBUTING.md), and [SECURITY.md](./SECURITY.md).
 - **Support Kettu**: Voluntary tips at [kettu.sh/sponsor](https://www.kettu.sh/sponsor/); Model API & brand partnerships at [kettu.sh/partners](https://www.kettu.sh/partners/) or [hello@kettu.sh](mailto:hello@kettu.sh).
 

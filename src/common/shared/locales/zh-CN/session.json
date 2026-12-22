@@ -504,8 +504,7 @@
     }
   },
   "problemReport": {
-    "action": "把问题报告发给 Kettu",
-    "send": "提交给 Kettu",
+    "action": "保存一份问题报告",
     "save": "存到本地",
     "skip": "不提交",
     "edit": "修改…",

@@ -37,6 +37,7 @@ import {
 } from '@shared/release-notes-parser'
 import {
   compareReleaseVersions,
+  isProductRelease,
   releaseUrl,
   type ReleaseHighlightLang,
   type ReleaseHighlightTheme,
@@ -637,7 +638,9 @@ export function ReleaseNotesDialogView({
               {eyebrow}
             </p>
             <DialogTitle className="rn-title">
-              {t('releaseNotes.title', { version: activeVersion })}
+              {isProductRelease(activeVersion)
+                ? t('releaseNotes.title', { version: activeVersion })
+                : `Kettu ${activeVersion}`}
             </DialogTitle>
           </div>
           <DialogClose

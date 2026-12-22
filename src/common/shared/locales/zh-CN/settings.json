@@ -2497,6 +2497,7 @@
       "update": "更新",
       "download": "下载",
       "downloadDetail": "Kettu 会下载安装程序并打开它，把 Kettu 拖到“应用程序”即可更新。",
+      "pageDetail": "会打开发布页面，在那里下载安装程序，运行后即可更新。",
       "whatsNew": "更新内容",
       "none": "这台电脑上的 Kettu 不在这里更新",
       "none_web": "{{host}} 上的 Kettu 不在这里更新",
@@ -2555,24 +2556,6 @@
       "description": "在 GitHub 上提 issue，用什么语言都可以。",
       "keywords": "反馈 联系 问题 建议 功能 feedback contact bug feature request issue",
       "open": "新建 issue"
-    },
-    "email": {
-      "name": "邮箱",
-      "description": "hello@kettu.sh",
-      "keywords": "邮箱 邮件 联系 地址 反馈 email mail contact",
-      "copy": "复制邮箱地址"
-    },
-    "x": {
-      "name": "X",
-      "description": "@KettuAI",
-      "keywords": "推特 关注 动态 联系 x twitter follow",
-      "open": "关注"
-    },
-    "wechat": {
-      "name": "微信群",
-      "description": "和其他用户、团队交流使用体验和反馈。",
-      "keywords": "微信 微信群 群聊 社区 交流 二维码 wechat weixin group community",
-      "open": "加入"
     },
     "groups": {
       "web": "网页客户端",

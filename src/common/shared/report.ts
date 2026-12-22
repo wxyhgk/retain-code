@@ -1,6 +1,8 @@
 // A problem report: what the user asks for, and the bundle a host builds from it. Shared by the
 // window, main, the hosts and the daemon, so it holds types and checks only.
 
+import { PRODUCT_RELEASE, PRODUCT_REPOSITORY_URL } from './product'
+
 export const REPORT_RANGES = ['hour', 'today', 'twoDays'] as const
 export type ReportRangeName = (typeof REPORT_RANGES)[number]
 
@@ -265,13 +267,15 @@ export function reportSubmitResult(value: unknown): ReportSubmitResult {
   return { ok: true, id: answer.id, version: answer.version, system: answer.system }
 }
 
-/** The code repository's bug report form, with the version, system and report id filled in. */
-export function reportIssueUrl(report: { id: string; version: string; system: string }): string {
+/**
+ * This app's bug report form on GitHub, with its version and system filled in. The user attaches the
+ * saved report there, since a link cannot.
+ */
+export function reportIssueUrl(system: string): string {
   const query = new URLSearchParams({
     template: 'bug.yml',
-    version: report.version,
-    os: report.system,
-    logs: `Problem report ${report.id}`,
+    version: PRODUCT_RELEASE,
+    os: system,
   })
-  return `https://github.com/KettuAI/Kettu/issues/new?${query}`
+  return `${PRODUCT_REPOSITORY_URL}/issues/new?${query}`
 }

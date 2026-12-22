@@ -310,6 +310,7 @@ import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './wi
 import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
+import { PRODUCT_RELEASE } from '@shared/product'
 import {
   applyAlwaysOnTop,
   applyTheme,
@@ -2795,6 +2796,7 @@ async function start(): Promise<void> {
   sharingArtifactsChanged = () => sharing.artifactsChanged()
   let quit: QuitFlow | null = null
   const updater = new Updater({
+    productRelease: PRODUCT_RELEASE,
     appState,
     settings: () => settings.get(),
     requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
@@ -2822,7 +2824,6 @@ async function start(): Promise<void> {
       return releaseNotesSession.fetch(url, init) as unknown as Promise<Response>
     },
     changed: (status) => {
-      hostAdmin?.updatesChanged(status)
       island.updatesChanged()
       announceUpdate(status)
     },
@@ -3063,8 +3064,8 @@ async function start(): Promise<void> {
     info: async () => ({
       ...(await appInfo()),
       sharing: true,
-      updates: updater.getStatus().state.kind !== 'off',
-      remoteUpdateFlow: updater.getStatus().state.kind !== 'off',
+      updates: false,
+      remoteUpdateFlow: false,
       remoteSwitch: true,
       remotePair: false,
       webRemoteAdmin: false,
@@ -3092,7 +3093,9 @@ async function start(): Promise<void> {
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
-    updates: updater,
+    // Kettu's apps on other devices would take this app's release, named by its day, for a newer
+    // Kettu, and one that opens a disk image cannot be updated from afar.
+    updates: null,
     runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     remoteDesktopSupported,

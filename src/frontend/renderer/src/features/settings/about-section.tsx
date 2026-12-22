@@ -4,14 +4,12 @@ import {
   Clock01Icon,
   GithubIcon,
   InformationCircleIcon,
-  NewTwitterIcon,
   RefreshIcon,
   Tick02Icon,
-  WechatIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
-import { PRODUCT_NAME, PRODUCT_RELEASE } from '@shared/product'
+import { PRODUCT_NAME, PRODUCT_RELEASE, PRODUCT_REPOSITORY_URL } from '@shared/product'
 import type { SettingsFile } from '@shared/settings'
 import { deriveAboutUpdatesSummary, type UpdateStatus } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -20,7 +18,7 @@ import { useRefresh } from '@renderer/components/refresh'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
-import { isWeb, webMode, webVersion } from '@renderer/lib/platform'
+import { isMac, isWeb, webMode, webVersion } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -44,7 +42,6 @@ import { toast } from '@renderer/components/ui/toast'
 import { refreshWebCache } from '@renderer/web/cache-refresh'
 import {
   ControlError,
-  CopyAction,
   LinkButton,
   LoadingDots,
   Segmented,
@@ -58,13 +55,7 @@ import { useApply } from './use-apply'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 
-const SOURCE_URL = 'https://github.com/KettuAI/Kettu'
-const NEW_ISSUE_URL = `${SOURCE_URL}/issues/new/choose`
-const CONTACT_EMAIL = 'hello@kettu.sh'
-const X_URL = 'https://x.com/KettuAI'
-// The group's QR code expires weekly, so it lives on the website, replaced there without a release.
-const WECHAT_URL = 'https://www.kettu.sh/community/'
-const WECHAT_URL_ZH = 'https://www.kettu.sh/zh-CN/community/'
+const NEW_ISSUE_URL = `${PRODUCT_REPOSITORY_URL}/issues/new/choose`
 
 /**
  * The top of the About page: its title, then a card with Kettu's icon, name, line, version and
@@ -117,7 +108,7 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
         </span>
         <span data-setting-row="github" className="k-row">
           <FlashMark id="github" />
-          <LinkButton href={SOURCE_URL} icon={<Icon icon={GithubIcon} size={14} />}>
+          <LinkButton href={PRODUCT_REPOSITORY_URL} icon={<Icon icon={GithubIcon} size={14} />}>
             {t('about.github.name')}
           </LinkButton>
           <AboutStarButton />
@@ -300,7 +291,9 @@ export function UpdateRow({
     case 'available':
       title = t('about.updates.available', { version: state.version })
       if (state.mode === 'install' && status.readOnly) detail = t('about.updates.movesFirst')
-      if (state.mode === 'link') detail = t('about.updates.downloadDetail')
+      if (state.mode === 'link') {
+        detail = t(isMac ? 'about.updates.downloadDetail' : 'about.updates.pageDetail')
+      }
       action = (
         <>
           {check}
@@ -687,37 +680,6 @@ export function NewIssue() {
   return (
     <LinkButton href={NEW_ISSUE_URL} icon={<Icon icon={GithubIcon} size={14} />}>
       {t('about.issues.open')}
-    </LinkButton>
-  )
-}
-
-/** The address, selectable, since the app opens no mail links. */
-export function ContactEmailText() {
-  return <span data-selectable="">{CONTACT_EMAIL}</span>
-}
-
-export function CopyContactEmail() {
-  const { t } = useTranslation('settings')
-  return <CopyAction text={CONTACT_EMAIL} label={t('about.email.copy')} />
-}
-
-export function FollowOnX() {
-  const { t } = useTranslation('settings')
-  return (
-    <LinkButton href={X_URL} icon={<Icon icon={NewTwitterIcon} size={14} />}>
-      {t('about.x.open')}
-    </LinkButton>
-  )
-}
-
-export function JoinWeChat() {
-  const { t, i18n } = useTranslation('settings')
-  return (
-    <LinkButton
-      href={i18n.language.startsWith('zh') ? WECHAT_URL_ZH : WECHAT_URL}
-      icon={<Icon icon={WechatIcon} size={14} />}
-    >
-      {t('about.wechat.open')}
     </LinkButton>
   )
 }

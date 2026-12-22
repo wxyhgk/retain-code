@@ -1,11 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import {
-  ArrowLeft01Icon,
-  Copy01Icon,
-  FileViewIcon,
-  GithubIcon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { ArrowLeft01Icon, FileViewIcon, GithubIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -16,11 +10,10 @@ import {
   type ReportFileView,
   type ReportRange,
   type ReportRequest,
-  type ReportSubmitResult,
 } from '@shared/report'
 import type { AgentId } from '@shared/thread'
 import { SegmentedControl } from '@renderer/components/segmented-control'
-import { Button, buttonVariants } from '@renderer/components/ui/button'
+import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -30,23 +23,15 @@ import { recordAction } from '@renderer/lib/action-log'
 import { errorLogSummary, errorMessage, hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { signIn, useAccountStore } from '@renderer/stores/account'
 import { agentName } from '@renderer/stores/agents'
-import { useHostCloudOff } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
-import {
-  closeReport,
-  isReportSaveOnly,
-  useReportStore,
-  type ReportDialog as Opened,
-} from '@renderer/stores/report'
-import { useWebHostStore } from '@renderer/stores/web-host'
-import { answerReportEntry, NOT_SUBMITTED, prepare, submit, type Bundle } from './report-flow'
+import { closeReport, useReportStore, type ReportDialog as Opened } from '@renderer/stores/report'
+import { answerReportEntry, prepare, systemOf } from './report-flow'
 import { reportPrefill, type PrefillText } from './report-prefill'
 
 const SENSITIVE: ReadonlySet<ReportExtra> = new Set(['messages', 'verbose', 'dumps'])
 
-type Prepared = Bundle & { key: string }
+type Prepared = { key: string; report: PreparedReport }
 
 /** The agent's draft of the description: on its way, in the box, or not to be had. */
 type Draft =
@@ -131,26 +116,8 @@ function ReportForm({ dialog }: { dialog: Opened }) {
   const [extras, setExtras] = useState<ReadonlySet<ReportExtra>>(() => new Set(dialog.extras))
   const [prepared, setPrepared] = useState<Prepared | null>(null)
   const [viewing, setViewing] = useState(false)
-  const [busy, setBusy] = useState<'view' | 'save' | 'submit' | null>(null)
+  const [busy, setBusy] = useState<'view' | 'save' | 'issue' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState<Extract<ReportSubmitResult, { ok: true }> | null>(null)
-  // This computer's sign-in is known here; another host answers for its own.
-  const local = dialog.hostId === null && !isWeb
-  const signedIn = useAccountStore((s) => s.status?.state === 'signed-in')
-  const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
-  const webHostAccount = useWebHostStore((s) => s.host?.account)
-  // When the target host turned Kettu cloud off, reports are only saved: nothing goes to Kettu.
-  const cloudOff = useHostCloudOff(dialog.hostId)
-  const mustSignIn = local && !signedIn && !cloudOff
-  const webSaveOnly =
-    isWeb &&
-    isReportSaveOnly({
-      hostId: dialog.hostId,
-      isWeb,
-      cloudOff,
-      localSignedIn: signedIn,
-      webHostAccount,
-    })
   const latest = useRef<PreparedReport | null>(null)
   useEffect(() => {
     latest.current = prepared?.report ?? null
@@ -180,17 +147,17 @@ function ReportForm({ dialog }: { dialog: Opened }) {
     if (prepared?.key === key) return prepared
     if (prepared) void window.kettu.report.discard(prepared.report.id)
     setPrepared(null)
-    const { result, ref } = await prepare(dialog.hostId, request)
+    const result = await prepare(dialog.hostId, request)
     if (!result.ok) {
       setError(t(result.reason === 'too_large' ? 'tooLarge' : 'failed'))
       return null
     }
-    const next = { key, report: result.report, ref }
+    const next = { key, report: result.report }
     setPrepared(next)
     return next
   }
 
-  const run = async (what: 'view' | 'save' | 'submit'): Promise<void> => {
+  const run = async (what: 'view' | 'save' | 'issue'): Promise<void> => {
     if (!ready || busy) return
     settle()
     setBusy(what)
@@ -203,22 +170,16 @@ function ReportForm({ dialog }: { dialog: Opened }) {
         setViewing(true)
         return
       }
-      if (what === 'submit') {
-        recordAction('report.submit', { files: report.files.length })
-        const result = await submit(dialog.hostId, made)
-        if (result.ok) {
-          setSubmitted(result)
-          if (dialog.entry) answerReportEntry(dialog.entry, { kind: 'sent', reportId: result.id })
-        } else setError(t(NOT_SUBMITTED[result.reason]))
-        return
-      }
       recordAction('report.save', { files: report.files.length })
       const path = await window.kettu.report.save(report.id)
       if (path === null) return
       if (dialog.entry) answerReportEntry(dialog.entry, { kind: 'saved' })
       closeReport()
+      if (what === 'issue') {
+        window.open(reportIssueUrl(await systemOf(dialog.hostId)), '_blank', 'noreferrer')
+      }
       toast(
-        t('saved'),
+        t(what === 'issue' ? 'savedForIssue' : 'saved'),
         isWeb
           ? undefined
           : {
@@ -234,7 +195,6 @@ function ReportForm({ dialog }: { dialog: Opened }) {
     }
   }
 
-  if (submitted) return <Submitted report={submitted} />
   if (viewing && prepared) {
     return <Contents report={prepared.report} onBack={() => setViewing(false)} />
   }
@@ -340,21 +300,6 @@ function ReportForm({ dialog }: { dialog: Opened }) {
             {error}
           </p>
         )}
-        {mustSignIn && (
-          <p className="flex items-center gap-1.5 text-hint text-tertiary">
-            {t('signInToSubmit')}
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              className="px-0"
-              disabled={signingIn}
-              onClick={() => void signIn()}
-            >
-              {t('signIn')}
-            </Button>
-          </p>
-        )}
       </div>
       <div className="flex items-center gap-2 px-5.5 py-4.5 *:data-[slot=button]:h-7.5">
         <Button
@@ -372,75 +317,26 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           {t('viewContents')}
         </Button>
         <span className="flex-1" />
-        {!cloudOff && !webSaveOnly && (
-          <Button
-            type="button"
-            variant="outline"
-            size="compact"
-            disabled={!ready || busy !== null || mustSignIn}
-            onClick={() => void run('submit')}
-          >
-            {busy === 'submit' && <Spinner data-icon="inline-start" />}
-            {t('submit')}
-          </Button>
-        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="compact"
+          disabled={!ready || busy !== null}
+          onClick={() => void run('issue')}
+        >
+          {busy === 'issue' ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <HugeiconsIcon icon={GithubIcon} strokeWidth={1.9} data-icon="inline-start" />
+          )}
+          {t('openIssue')}
+        </Button>
         <Button type="submit" size="compact" disabled={!ready || busy !== null}>
           {busy === 'save' && <Spinner data-icon="inline-start" />}
           {t('save')}
         </Button>
       </div>
     </form>
-  )
-}
-
-/** The id the report was given, to copy, and the way to an issue that names it. */
-function Submitted({ report }: { report: Extract<ReportSubmitResult, { ok: true }> }) {
-  const { t } = useTranslation(['report', 'common'])
-  const [copied, setCopied] = useState(false)
-  const copy = (): void => {
-    void navigator.clipboard.writeText(report.id).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    })
-  }
-  return (
-    <div className="flex flex-col">
-      <DialogHeader className="px-5.5 pt-5">
-        <DialogTitle>{t('submitted.title')}</DialogTitle>
-      </DialogHeader>
-      <div className="flex flex-col gap-3 px-5.5 pt-3">
-        <p className="text-control text-secondary">{t('submitted.body')}</p>
-        <p className="text-hint text-tertiary">{t('submitted.points')}</p>
-        <div className="flex items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
-          <span data-selectable="" className="flex-1 font-mono text-code text-primary">
-            {report.id}
-          </span>
-          <Button type="button" variant="ghost" size="sm" onClick={copy}>
-            <HugeiconsIcon
-              icon={copied ? Tick02Icon : Copy01Icon}
-              strokeWidth={1.9}
-              data-icon="inline-start"
-            />
-            {copied ? t('submitted.copied') : t('submitted.copy')}
-          </Button>
-        </div>
-      </div>
-      <div className="flex items-center gap-2 px-5.5 py-4.5">
-        <span className="h-7.5 flex-1" />
-        <a
-          href={reportIssueUrl(report)}
-          target="_blank"
-          rel="noreferrer"
-          className={cn(buttonVariants({ variant: 'outline', size: 'compact' }), 'h-7.5!')}
-        >
-          <HugeiconsIcon icon={GithubIcon} strokeWidth={1.9} data-icon="inline-start" />
-          {t('submitted.openIssue')}
-        </a>
-        <Button type="button" size="compact" className="h-7.5!" onClick={() => closeReport()}>
-          {t('common:actions.done')}
-        </Button>
-      </div>
-    </div>
   )
 }
 

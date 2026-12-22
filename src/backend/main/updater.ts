@@ -7,7 +7,8 @@ import { parse as parseYaml } from 'yaml'
 import type { Platform } from '@shared/platform'
 import type { SettingsFile } from '@shared/settings'
 import {
-  GITHUB_RELEASES_LIST_API_URL,
+  isProductRelease,
+  releasesApiUrl,
   LOCAL_UPDATE_INITIATOR,
   MAX_RELEASE_NOTES_RANGE_COUNT,
   isAdjacentPatchUpgrade,
@@ -61,6 +62,13 @@ import {
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
 import { guardUpdaterHttpExecutor } from './update-http'
 import { DESKTOP_RESUME_DIR_NAME } from './update-range-resume'
+import {
+  diskImageOf,
+  downloadReleaseFile,
+  latestRelease,
+  type Fetch,
+  type ProductRelease,
+} from './product-releases'
 import {
   BUILT_IN_SOURCES,
   GITHUB_SOURCE,
@@ -159,6 +167,8 @@ const RELEASE_NOTES_LIST_TTL_MS = 10 * 60 * 1000
 const RELEASE_NOTES_UTF8 = new TextDecoder('utf-8', { fatal: false })
 
 interface CachedGitHubReleasesPage {
+  /** The releases it is a page of: Kettu's or this app's. */
+  list: string
   fetchedAt: number
   etag: string | null
   items: ReleaseNotes[]
@@ -316,6 +326,11 @@ type BaseUpdateStatus = Pick<
 >
 
 export interface UpdaterDeps {
+  /**
+   * The release of this app that runs, such as `2026.12.22`. With it, updates come only from this
+   * app's own releases on GitHub, and Kettu's are neither offered nor installed.
+   */
+  productRelease?: string
   appState: AppStateStore
   settings(): SettingsFile
   /**
@@ -402,6 +417,10 @@ export class Updater {
   private downloadActive = false
   /** Stops the download the user started with Update. */
   private cancellation: CancellationToken | null = null
+  /** The release of this app the last check found, while it is newer than this one. */
+  private productUpdate: ProductRelease | null = null
+  /** Stops the download of this app's own release. */
+  private productDownload: AbortController | null = null
   private shuttingDown = false
   /** Set once the app is known to run from a read-only volume, where Update moves it first. */
   private readOnly = false
@@ -459,7 +478,7 @@ export class Updater {
   private lastChannel: UpdateChannel
 
   constructor(private readonly deps: UpdaterDeps) {
-    const current = app.getVersion()
+    const current = deps.productRelease ?? app.getVersion()
     const { lastRunVersion, dismissedUpdate, updateAfterMove } = deps.appState.get()
     this.platform = deps.platform ?? process.platform
     this.arch = deps.arch ?? process.arch
@@ -477,11 +496,13 @@ export class Updater {
         join(dirname(releaseNotesCachePath), RELEASE_HIGHLIGHT_CACHE_DIR),
       resolveSources: () => this.releaseNotesHighlightSources(),
       fetch: deps.fetchReleaseNotes,
-      userAgent: updaterUserAgent(current, this.platform, this.arch),
+      userAgent: this.userAgent(),
       now: this.now,
       log,
     })
-    this.mode = updateMode(this.platform, import.meta.env.MAIN_VITE_UPDATE_MODE)
+    this.mode = deps.productRelease
+      ? 'link'
+      : updateMode(this.platform, import.meta.env.MAIN_VITE_UPDATE_MODE)
     this.status = this.compose({
       state: offReason(app.isPackaged, this.platform, process.env) ?? {
         kind: 'idle',
@@ -666,6 +687,7 @@ export class Updater {
     if (this.status.state.kind === 'downloading') {
       this.cancelSource = by
       this.cancellation?.cancel()
+      this.productDownload?.abort()
       return this.status
     }
     if (this.confirmation) {
@@ -1172,6 +1194,8 @@ export class Updater {
     rawVersion: unknown,
     options: ReleaseHighlightRequestOptions,
   ): Promise<string | null> {
+    const version = normalizeReleaseVersion(rawVersion)
+    if (version && isProductRelease(version)) return Promise.resolve(null)
     return this.releaseNotesHighlightLoader.load(rawVersion, options)
   }
 
@@ -1318,7 +1342,7 @@ export class Updater {
       fromParsed.minor === toParsed.minor &&
       toParsed.patch > fromParsed.patch
 
-    if (this.sourceChoice() === 'auto' && sameStableMinor) {
+    if (this.sourceChoice() === 'auto' && sameStableMinor && !isProductRelease(toVersion)) {
       const missingPatches: string[] = []
       for (
         let patch = toParsed.patch - 1;
@@ -1407,7 +1431,11 @@ export class Updater {
     }
 
     for (let page = 1; page <= RELEASE_NOTES_LIST_MAX_PAGES; page++) {
-      const pageResult = await this.fetchGitHubReleasesListPage(page, revalidate)
+      const pageResult = await this.fetchGitHubReleasesListPage(
+        releasesApiUrl(toVersion),
+        page,
+        revalidate,
+      )
       lastPageHasMore = pageResult.hasMore
       collectPage(pageResult.items)
 
@@ -1442,10 +1470,12 @@ export class Updater {
   }
 
   private async fetchGitHubReleasesListPage(
+    list: string,
     page: number,
     revalidate: boolean,
   ): Promise<{ items: ReleaseNotes[]; hasMore: boolean }> {
-    const cachedPage1 = page === 1 ? this.githubReleasesPage1Cache : null
+    const kept = this.githubReleasesPage1Cache
+    const cachedPage1 = page === 1 && kept?.list === list ? kept : null
     if (
       page === 1 &&
       cachedPage1 &&
@@ -1455,7 +1485,7 @@ export class Updater {
       return { items: cachedPage1.items, hasMore: cachedPage1.hasMore }
     }
 
-    const url = `${GITHUB_RELEASES_LIST_API_URL}?per_page=${RELEASE_NOTES_LIST_PER_PAGE}&page=${page}`
+    const url = `${list}?per_page=${RELEASE_NOTES_LIST_PER_PAGE}&page=${page}`
     const fetcher = this.deps.fetchReleaseNotes ?? ((target, init) => fetch(target, init))
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
@@ -1565,6 +1595,7 @@ export class Updater {
     const hasMore = payload.length >= RELEASE_NOTES_LIST_PER_PAGE
     if (page === 1) {
       this.githubReleasesPage1Cache = {
+        list,
         fetchedAt: this.now(),
         etag: normalizeEtag(response.headers.get('etag')),
         items,
@@ -1602,7 +1633,8 @@ export class Updater {
       }
     }
 
-    if (this.sourceChoice() === 'auto') {
+    // Kettu's download service has Kettu's releases alone.
+    if (this.sourceChoice() === 'auto' && !isProductRelease(version)) {
       const mirrorNotes = await this.fetchMirrorManifestReleaseNotes(version, noCache)
       if (mirrorNotes) return mirrorNotes
     }
@@ -1612,6 +1644,7 @@ export class Updater {
     } catch (error) {
       if (
         error instanceof GitHubReleaseNotesError &&
+        !isProductRelease(version) &&
         (error.status === 403 || error.status === 429)
       ) {
         const fallback = await this.fetchSignedManifestReleaseNotes(
@@ -2191,7 +2224,17 @@ export class Updater {
     this.dispatch({ type: 'move-failed', message })
   }
 
+  private userAgent(): string {
+    return updaterUserAgent(app.getVersion(), this.platform, this.arch)
+  }
+
+  private releasesFetch(): Fetch {
+    return this.deps.fetchReleaseNotes ?? ((url, init) => fetch(url, init))
+  }
+
   private load(): Promise<AppUpdater> {
+    // electron-updater would replace this app with Kettu's.
+    if (this.deps.productRelease) return Promise.reject(new Error(t('updater.nothingReady')))
     this.updater ??= Promise.all([loadAutoUpdater(), import('./update-provider')]).then(
       async ([{ autoUpdater, CancellationToken, Provider }, { sourcesProvider }]) => {
         // Automatic downloads depend on where the app runs.
@@ -2373,6 +2416,12 @@ export class Updater {
       return this.checking
     }
     this.manual = manual
+    if (this.deps.productRelease) {
+      this.checking = this.checkProductRelease().finally(() => {
+        this.checking = null
+      })
+      return this.checking
+    }
     const errorsBefore = this.errorEvents
     let loaded = false
     this.checking = this.load()
@@ -2426,6 +2475,58 @@ export class Updater {
     return this.checking
   }
 
+  /** A check of this app's own releases, which are named by their day. */
+  private async checkProductRelease(): Promise<void> {
+    this.dispatch({ type: 'checking', manual: this.manual })
+    try {
+      const release = await latestRelease(this.releasesFetch(), this.userAgent())
+      if (release && compareVersions(release.version, this.status.current) > 0) {
+        log.info(`Release ${release.version} is newer than ${this.status.current}`)
+        this.cacheUpdaterReleaseNotes(release.version, release.notes, release.publishedAt)
+        this.productUpdate = release
+        this.lastAvailable = release.version
+        this.dispatch({ type: 'available', version: release.version })
+        return
+      }
+      this.productUpdate = null
+      this.lastAvailable = null
+      this.lastCheckedAt = this.now()
+      this.dispatch({ type: 'not-available', at: this.lastCheckedAt })
+    } catch (error) {
+      const message = errorMessage(error)
+      log.warn(`${this.manual ? 'Manual' : 'Automatic'} check for releases failed: ${message}`)
+      this.dispatch({ type: 'error', message, manual: this.manual })
+    }
+  }
+
+  /**
+   * Update for this app's own release: on a Mac its disk image, checked and opened, so the user
+   * drags the app into Applications; elsewhere the release's page, which has the installers.
+   */
+  private async downloadProductRelease(version: string): Promise<void> {
+    const release = this.productUpdate
+    if (release?.version !== version) throw new Error(t('updates.checkFirst'))
+    if (this.platform !== 'darwin') {
+      await shell.openExternal(releaseUrl(version))
+      this.dispatch({ type: 'disk-image-opened' })
+      return
+    }
+    const file = diskImageOf(release, this.arch)
+    if (!file) throw new Error(t('updater.noDiskImage'))
+    const path = await downloadReleaseFile({
+      file,
+      folder: join(this.userDataDir(), 'updates'),
+      fetch: this.releasesFetch(),
+      userAgent: this.userAgent(),
+      signal: this.productDownload!.signal,
+      progress: (percent) => this.dispatch({ type: 'progress', percent }),
+    })
+    const failure = await shell.openPath(path)
+    if (failure) throw new Error(t('updater.openFailed', { reason: failure }))
+    log.info(`Opened ${path}`)
+    this.dispatch({ type: 'disk-image-opened' })
+  }
+
   private async startDownload(version: string, startedBy: StartedBy): Promise<void> {
     if (this.downloadActive) return
     this.downloadActive = true
@@ -2445,7 +2546,13 @@ export class Updater {
     if (replaces)
       log.info(`Downloading ${version} to replace ${replaces}, which waits for a restart`)
     this.dispatch({ type: 'download-started', version, manual: startedBy === 'user', replaces })
+    const own = this.deps.productRelease ? new AbortController() : null
+    this.productDownload = own
     try {
+      if (own) {
+        await this.downloadProductRelease(version)
+        return
+      }
       const updater = await this.load()
       if (!token && this.Token) {
         token = new this.Token()
@@ -2455,7 +2562,7 @@ export class Updater {
       if (this.mode === 'link') await this.downloadDiskImage(token)
       else await this.downloadFromSources(updater, token)
     } catch (error) {
-      if (token?.cancelled) {
+      if (token?.cancelled || own?.signal.aborted) {
         this.dispatch({ type: 'download-cancelled' })
         return
       }
@@ -2465,6 +2572,7 @@ export class Updater {
       if (this.manual) throw new Error(message, { cause: error })
     } finally {
       this.downloadActive = false
+      if (this.productDownload === own) this.productDownload = null
       if (this.cancellation === token) this.cancellation = null
       if (token && typeof token.dispose === 'function') token.dispose()
     }

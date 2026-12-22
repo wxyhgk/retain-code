@@ -3,7 +3,7 @@
 // update file, which the app checks whichever source served it.
 
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto'
-import { compareReleaseVersions, RELEASES_URL, type UpdateChannel } from '@shared/updates'
+import { compareReleaseVersions, KETTU_RELEASES_URL, type UpdateChannel } from '@shared/updates'
 import KEYS from './update-keys.json'
 
 /** Kettu's download service, laid out as GitHub's releases. */
@@ -51,7 +51,7 @@ export interface SignedSourceList {
 /** Automatic tries the list's sources in order; GitHub only never reaches the download service. */
 export type SourceChoice = 'auto' | 'github'
 
-export const GITHUB_SOURCE: UpdateSource = { id: 'github', url: RELEASES_URL }
+export const GITHUB_SOURCE: UpdateSource = { id: 'github', url: KETTU_RELEASES_URL }
 
 export const BUILT_IN_SOURCES: SourceList = {
   serial: 0,

@@ -522,8 +522,7 @@
     }
   },
   "problemReport": {
-    "action": "send a problem report to Kettu",
-    "send": "Send to Kettu",
+    "action": "save a problem report",
     "save": "Save locally",
     "skip": "Don’t send",
     "edit": "Edit…",

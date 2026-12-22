@@ -14,7 +14,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { PRODUCT_NAME, PRODUCT_RELEASE } from '@shared/product'
+import { PRODUCT_NAME, PRODUCT_RELEASE, PRODUCT_REPOSITORY_URL } from '@shared/product'
 import { RELEASES_URL } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
@@ -33,7 +33,7 @@ import { useMenuClose } from './menu-close'
 import { useThisComputerName } from './use-account'
 import { useStarMenuItem } from '@renderer/features/github-star/use-star'
 
-const DOCS_URL = 'https://github.com/KettuAI/Kettu#readme'
+const DOCS_URL = `${PRODUCT_REPOSITORY_URL}#readme`
 
 /** An http(s) page in the system browser, as the app opens every outside link. */
 function openPage(url: string): void {

@@ -3,8 +3,8 @@
     "star": "Star",
     "starring": "正在 Star…",
     "starred": "已 Star",
-    "inBrowser": "在浏览器里打开 GitHub 上的 KettuAI/Kettu",
-    "withGh": "用这台电脑上的 GitHub CLI 给 KettuAI/Kettu 点 Star，不会打开浏览器"
+    "inBrowser": "在浏览器里打开 GitHub 上的 wxyhgk/retain-code",
+    "withGh": "用这台电脑上的 GitHub CLI 给 wxyhgk/retain-code 点 Star，不会打开浏览器"
   },
   "card": {
     "label": "在 GitHub 上 Star Kettu",
@@ -27,5 +27,5 @@
     "starring": "正在 Star…",
     "starred": "已在 GitHub 上 Star"
   },
-  "toast": "已 Star KettuAI/Kettu，谢谢你！"
+  "toast": "已 Star wxyhgk/retain-code，谢谢你！"
 }

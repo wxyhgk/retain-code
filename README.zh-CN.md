@@ -23,10 +23,9 @@
 </p>
 
 <p>
-  <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=%E7%89%88%E6%9C%AC&style=flat-square&labelColor=27272a&color=fa5615" alt="最新版本"></a>
-  <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square&labelColor=27272a&color=52525b" alt="总下载量"></a>
+  <a href="https://github.com/wxyhgk/retain-code/releases/latest"><img src="https://img.shields.io/github/v/release/wxyhgk/retain-code?label=%E7%89%88%E6%9C%AC&style=flat-square&labelColor=27272a&color=fa5615" alt="最新版本"></a>
   <a href="#支持的-agent"><img src="https://img.shields.io/badge/Agent-49-52525b?style=flat-square&labelColor=27272a" alt="支持 49 款 Agent"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square&labelColor=27272a&color=52525b" alt="开源许可证"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/wxyhgk/retain-code?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square&labelColor=27272a&color=52525b" alt="开源许可证"></a>
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
 
@@ -39,7 +38,7 @@
 
 </div>
 
-> **RetainCode 是在 [Kettu](https://github.com/KettuAI/Kettu) 基础上修改的版本**，沿用同样的 [AGPL-3.0 许可](./LICENSE)。它增加了：用自己的服务器、一个账号管理所有电脑，网页版用密码登录，设置、SSH 主机和密钥自动同步，以及文件插件。本页其余内容来自 Kettu，其中的链接、下载和服务都属于原项目。
+> **RetainCode 是在 [Kettu](https://github.com/KettuAI/Kettu) 基础上修改的版本**，沿用同样的 [AGPL-3.0 许可](./LICENSE)。它增加了：用自己的服务器、一个账号管理所有电脑，网页版用密码登录，设置、SSH 主机和密钥自动同步，以及文件插件。桌面端下载和问题反馈在本仓库；本页其余内容来自 Kettu，其中的手机应用、网站和服务都属于原项目。
 
 <p align="center">
   <picture>
@@ -54,15 +53,15 @@
 
 Kettu 开源免费。本机与局域网内的全部功能**无需注册账号**即可直接使用。
 
-| 平台           | 架构与环境要求                                                          | 获取方式                                                                                                                                                                                                                |
-| :------------- | :---------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**      | Apple 芯片 & Intel · 已签名并公证的 `.dmg`                              | [**官网下载**](https://www.kettu.sh/zh-CN/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                     |
-| **Windows**    | x64 & Arm64 · `setup.exe` _（未签名，提示时点「更多信息 → 仍要运行」）_ | [**官网下载**](https://www.kettu.sh/zh-CN/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                     |
-| **Linux**      | x64 & Arm64 · `.AppImage` _（需 `libfuse2` / `libfuse2t64`）_           | [**x64**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
-| **iOS & iPad** | 原生 SwiftUI · iOS 18+ · 公开测试（需配对电脑端）                       | [**TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [源码](https://github.com/KettuAI/ios)                                                                                                                   |
-| **Android**    | 原生 Kotlin，支持应用内更新 · Android 8.0+                              | [**`Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [Releases](https://github.com/KettuAI/android/releases/latest)                                                                         |
-| **HarmonyOS**  | 社区共建原生 ArkTS / ArkUI · HarmonyOS NEXT（API 23+）                  | [**`KettuAI/harmonyos`**](https://github.com/KettuAI/harmonyos)                                                                                                                                                         |
-| **Web 客户端** | 任意现代浏览器 · 跨网络端到端加密连回电脑                               | [**`app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                              |
+| 平台           | 架构与环境要求                                                          | 获取方式                                                                                                                                        |
+| :------------- | :---------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
+| **macOS**      | Apple 芯片 & Intel · `.dmg` _（未公证）_                                | [**下载**](https://github.com/wxyhgk/retain-code/releases/latest)                                                                               |
+| **Windows**    | x64 & Arm64 · `setup.exe` _（未签名，提示时点「更多信息 → 仍要运行」）_ | [**下载**](https://github.com/wxyhgk/retain-code/releases/latest)                                                                               |
+| **Linux**      | x64 & Arm64 · `.AppImage` _（需 `libfuse2` / `libfuse2t64`）_           | [**下载**](https://github.com/wxyhgk/retain-code/releases/latest)                                                                               |
+| **iOS & iPad** | 原生 SwiftUI · iOS 18+ · 公开测试（需配对电脑端）                       | [**TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [源码](https://github.com/KettuAI/ios)                                           |
+| **Android**    | 原生 Kotlin，支持应用内更新 · Android 8.0+                              | [**`Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [Releases](https://github.com/KettuAI/android/releases/latest) |
+| **HarmonyOS**  | 社区共建原生 ArkTS / ArkUI · HarmonyOS NEXT（API 23+）                  | [**`KettuAI/harmonyos`**](https://github.com/KettuAI/harmonyos)                                                                                 |
+| **Web 客户端** | 任意现代浏览器 · 跨网络端到端加密连回电脑                               | [**`app.kettu.sh`**](https://app.kettu.sh)                                                                                                      |
 
 <details>
 <summary><b>远程开发机 Daemon、Docker 与开源自建中继部署</b></summary>
@@ -107,7 +106,7 @@ docker run -d --name kettu --restart unless-stopped -p 8799:8799 -v kettu:/home/
 **自建账号服务器**（所有电脑和浏览器共用一个邮箱和密码，中继和网页版也在同一个地址上）：
 
 ```sh
-git clone --depth 1 https://github.com/KettuAI/Kettu && cd Kettu
+git clone --depth 1 https://github.com/wxyhgk/retain-code && cd retain-code
 KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.yaml up -d
 ```
 
@@ -202,7 +201,7 @@ KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.ya
 
 </details>
 
-缺少你常用的 Agent？欢迎[提 Issue 告诉我们](https://github.com/KettuAI/Kettu/issues/new/choose)。
+缺少你常用的 Agent？欢迎[提 Issue 告诉我们](https://github.com/wxyhgk/retain-code/issues/new/choose)。
 
 ## 开源生态
 
@@ -507,7 +506,7 @@ KETTU_DOMAIN=kettu.example.com docker compose -f tools/account-server/compose.ya
 
 ## 社区与支持
 
-- **反馈与交流群**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，加入 [Discord](https://kettu.sh/discord) / [Telegram（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信群二维码。
+- **反馈与交流群**：欢迎用任意语言提交 [Issue](https://github.com/wxyhgk/retain-code/issues/new/choose)，加入 [Discord](https://kettu.sh/discord) / [Telegram（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信群二维码。
 - **参与共建**：参阅 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)、[CONTRIBUTING.md](./CONTRIBUTING.md) 与 [SECURITY.md](./SECURITY.md)。
 - **支持项目**：微信赞赏与支持者墙见 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)；模型 API 与品牌合作见 [kettu.sh/zh-CN/partners](https://www.kettu.sh/zh-CN/partners/) 或联系 [hello@kettu.sh](mailto:hello@kettu.sh)。
 

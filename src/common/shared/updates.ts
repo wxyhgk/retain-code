@@ -2,6 +2,7 @@
 
 import type { BusySession, BusyTerminal } from './host-control'
 import type { Locale } from './locale'
+import { PRODUCT_REPOSITORY, PRODUCT_REPOSITORY_URL } from './product'
 
 export const UPDATE_CHANNELS = ['stable', 'beta'] as const
 export type UpdateChannel = (typeof UPDATE_CHANNELS)[number]
@@ -399,6 +400,8 @@ export interface ReleaseNotesRangeRequestOptions extends ReleaseNotesRequestOpti
 export const MAX_RELEASE_NOTES_RANGE_COUNT = 20
 
 const RELEASE_VERSION_MAX_LENGTH = 64
+// This app's own releases are named by their day, and a second one that day has a fourth number.
+const PRODUCT_RELEASE_PATTERN = /^20\d\d\.\d{1,2}\.\d{1,2}(?:\.\d{1,3})?$/
 const RELEASE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 const SEMVER_PARSE_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i
 
@@ -406,17 +409,30 @@ export interface ParsedReleaseVersion {
   major: number
   minor: number
   patch: number
+  /** Which release of its day this is, for this app's own; 0 for Kettu's. */
+  ofDay: number
   pre: string[]
+}
+
+/** Whether `version` names a release of this app, such as `2026.12.22`, not one of Kettu's. */
+export function isProductRelease(version: string): boolean {
+  return PRODUCT_RELEASE_PATTERN.test(version)
 }
 
 /** 解析 semver 版本号（允许前导 `v` 与可选 build metadata）；非法格式返回 null。 */
 export function parseReleaseVersion(version: string): ParsedReleaseVersion | null {
-  const match = SEMVER_PARSE_PATTERN.exec(version.trim())
+  const text = version.trim()
+  if (isProductRelease(text)) {
+    const [major, minor, patch, ofDay = 1] = text.split('.').map(Number) as [number, number, number]
+    return { major, minor, patch, ofDay, pre: [] }
+  }
+  const match = SEMVER_PARSE_PATTERN.exec(text)
   if (!match) return null
   return {
     major: Number(match[1]),
     minor: Number(match[2]),
     patch: Number(match[3]),
+    ofDay: 0,
     pre: match[4] ? match[4].split('.') : [],
   }
 }
@@ -429,6 +445,7 @@ export function compareReleaseVersions(a: string, b: string): number {
   if (left.major !== right.major) return left.major - right.major
   if (left.minor !== right.minor) return left.minor - right.minor
   if (left.patch !== right.patch) return left.patch - right.patch
+  if (left.ofDay !== right.ofDay) return left.ofDay - right.ofDay
   if (left.pre.length === 0 || right.pre.length === 0) return right.pre.length - left.pre.length
   for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
     const x = left.pre[i]
@@ -456,6 +473,8 @@ export function isAdjacentPatchUpgrade(fromVersion: string, toVersion: string): 
   const to = parseReleaseVersion(toVersion)
   if (!from || !to) return false
   if (from.pre.length > 0 || to.pre.length > 0) return false
+  // The day before may have had a second release.
+  if (from.ofDay > 0 || to.ofDay > 0) return false
   return from.major === to.major && from.minor === to.minor && to.patch === from.patch + 1
 }
 
@@ -470,31 +489,51 @@ export function normalizeReleaseVersion(value: unknown): string | null {
   if (trimmed.length === 0 || trimmed.length > RELEASE_VERSION_MAX_LENGTH) return null
   const normalized = trimmed.startsWith('v') || trimmed.startsWith('V') ? trimmed.slice(1) : trimmed
   if (normalized.includes('..')) return null
-  return RELEASE_VERSION_PATTERN.test(normalized) ? normalized : null
+  return RELEASE_VERSION_PATTERN.test(normalized) || isProductRelease(normalized)
+    ? normalized
+    : null
 }
 
-export const RELEASES_URL = 'https://github.com/KettuAI/Kettu/releases'
+/** Kettu's own releases, which the official app and daemon on another computer still run. */
+export const KETTU_RELEASES_URL = 'https://github.com/KettuAI/Kettu/releases'
 export const GITHUB_RELEASES_LIST_API_URL = 'https://api.github.com/repos/KettuAI/Kettu/releases'
-export const GITHUB_RELEASE_API_URL = `${GITHUB_RELEASES_LIST_API_URL}/tags`
+/** This app's releases. */
+export const RELEASES_URL = `${PRODUCT_REPOSITORY_URL}/releases`
+export const PRODUCT_RELEASES_API_URL = `https://api.github.com/repos/${PRODUCT_REPOSITORY}/releases`
+
+/** The GitHub API's list of the releases `version` is one of. */
+export function releasesApiUrl(version: string): string {
+  return isProductRelease(version) ? PRODUCT_RELEASES_API_URL : GITHUB_RELEASES_LIST_API_URL
+}
+
+/** The tag of a release: Kettu's start with a `v`, this app's are the day alone. */
+function releaseTag(version: string): string {
+  const name = normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
+  return isProductRelease(name) ? name : `v${name}`
+}
 
 export function releaseUrl(version: string): string {
-  const normalized = normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
-  return `${RELEASES_URL}/tag/v${normalized}`
+  const tag = releaseTag(version)
+  return `${isProductRelease(tag) ? RELEASES_URL : KETTU_RELEASES_URL}/tag/${tag}`
 }
 
 /** 生成两个版本间的 GitHub Compare 页面链接，用于区间外链查看完整提交与变更。 */
 export function releaseCompareUrl(fromVersion: string, toVersion: string): string {
-  const from = normalizeReleaseVersion(fromVersion) ?? fromVersion.replace(/^v/i, '')
-  const to = normalizeReleaseVersion(toVersion) ?? toVersion.replace(/^v/i, '')
-  return `https://github.com/KettuAI/Kettu/compare/v${encodeURIComponent(from)}...v${encodeURIComponent(to)}`
+  const from = releaseTag(fromVersion)
+  const to = releaseTag(toVersion)
+  const releases = isProductRelease(to) ? RELEASES_URL : KETTU_RELEASES_URL
+  // The two repositories share no tags, so a range across them shows the newer release alone.
+  if (isProductRelease(from) !== isProductRelease(to)) return releaseUrl(toVersion)
+  return `${releases.replace(/\/releases$/, '')}/compare/${encodeURIComponent(from)}...${encodeURIComponent(to)}`
 }
 
 export function releaseApiUrl(version: string): string {
   const normalized = normalizeReleaseVersion(version)
   if (!normalized) throw new Error(`Invalid release version: ${version}`)
-  return `${GITHUB_RELEASE_API_URL}/v${encodeURIComponent(normalized)}`
+  return `${releasesApiUrl(normalized)}/tags/${encodeURIComponent(releaseTag(normalized))}`
 }
 
+/** An issue a release's notes name without a link: Kettu's do, this app's link their own. */
 export function releaseIssueUrl(number: number | string): string {
   return `https://github.com/KettuAI/Kettu/issues/${number}`
 }

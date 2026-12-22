@@ -3,8 +3,8 @@
     "star": "Star",
     "starring": "Starring…",
     "starred": "Starred",
-    "inBrowser": "Opens KettuAI/Kettu on GitHub in your browser",
-    "withGh": "Stars KettuAI/Kettu with your GitHub CLI, without opening the browser"
+    "inBrowser": "Opens wxyhgk/retain-code on GitHub in your browser",
+    "withGh": "Stars wxyhgk/retain-code with your GitHub CLI, without opening the browser"
   },
   "card": {
     "label": "Star Kettu on GitHub",
@@ -27,5 +27,5 @@
     "starring": "Starring…",
     "starred": "Starred on GitHub"
   },
-  "toast": "Starred KettuAI/Kettu. Thank you!"
+  "toast": "Starred wxyhgk/retain-code. Thank you!"
 }

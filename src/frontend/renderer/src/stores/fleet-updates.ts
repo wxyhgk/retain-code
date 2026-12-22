@@ -53,6 +53,7 @@ import type {
   UpdateConfirmationRequest,
   UpdateStatus,
 } from '@shared/updates'
+import { isProductRelease } from '@shared/updates'
 import {
   confirmCommands,
   programCommandsForTargets,
@@ -901,11 +902,21 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
   }
 }
 
+/**
+ * This computer's version as other computers' compare with it. This app's releases are named by
+ * their day, so beside a host's version stands that of the Kettu it is based on.
+ */
+function versionBesideHosts(status: UpdateStatus | null, own: string | null): string | null {
+  const current = status?.current ?? null
+  return current && !isProductRelease(current) ? current : own
+}
+
 function latestKnownFleetVersion(): string | null {
   const hostsStatus = useHostsStore.getState().status
   const localStatus = useUpdatesStore.getState().status
   const fleet = useFleetUpdatesStore.getState()
-  let latest: string | null = targetVersionOf(localStatus) ?? localStatus?.current ?? null
+  let latest: string | null = targetVersionOf(localStatus) ?? versionBesideHosts(localStatus, null)
+  if (latest && isProductRelease(latest)) latest = null
   const consider = (candidate: string | null | undefined): void => {
     if (candidate && (!latest || compareFleetVersions(candidate, latest) > 0)) {
       latest = candidate
@@ -1273,7 +1284,7 @@ export async function evaluateAutoUpdateSshHosts(onlyHostId?: string): Promise<v
   const hostsStatus = useHostsStore.getState().status
   if (!hostsStatus?.hosts) return
   const localStatus = useUpdatesStore.getState().status
-  const desktopVersion = localStatus?.current ?? hostsStatus.self.version ?? null
+  const desktopVersion = versionBesideHosts(localStatus, hostsStatus.self.version ?? null)
   const desktopIsDev =
     localStatus?.state.kind === 'off' && localStatus.state.reason === 'development'
 
@@ -2181,7 +2192,7 @@ export function computeFleetSummary(now: number): FleetSummary {
     )
   }
 
-  const selfVersion = localStatus?.current ?? hostsStatus?.self.version ?? null
+  const selfVersion = versionBesideHosts(localStatus, hostsStatus?.self.version ?? null)
   const remoteHosts: HostStatus[] = [...(hostsStatus?.hosts ?? [])].sort((a, b) =>
     hostDisplayName(a).localeCompare(hostDisplayName(b)),
   )

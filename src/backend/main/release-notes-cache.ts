@@ -2,6 +2,9 @@ import {
   compareReleaseVersions,
   isPrereleaseVersion,
   normalizeReleaseVersion,
+  isProductRelease,
+  KETTU_RELEASES_URL,
+  RELEASES_URL,
   releaseUrl,
   type ReleaseNotes,
 } from '@shared/updates'
@@ -50,7 +53,7 @@ export function safeReleaseHtmlUrl(value: unknown, version: string): string {
     parsed.hostname !== 'github.com' ||
     parsed.username ||
     parsed.password ||
-    !parsed.pathname.startsWith('/KettuAI/Kettu/releases/')
+    !parsed.href.startsWith(`${isProductRelease(version) ? RELEASES_URL : KETTU_RELEASES_URL}/`)
   ) {
     return releaseUrl(version)
   }

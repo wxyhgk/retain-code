@@ -10,6 +10,7 @@ import { parsePasswordSignIn } from '@shared/account-password'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import { PRODUCT_NAME } from '@shared/product'
+import { RELEASES_URL } from '@shared/updates'
 import { addressText } from '@shared/remote/address'
 import type { OwnRelayProblem } from '@shared/remote/own-relay'
 import {
@@ -24,7 +25,6 @@ import {
   reportIssueUrl,
   type ReportBuildResult,
   type ReportRequest,
-  type ReportSubmitFailure,
 } from '@shared/report'
 import type { ProxySettings } from '@shared/settings'
 import { version } from '../../../package.json'
@@ -70,9 +70,9 @@ import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
-import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
+import { nodeSystemNameForRun } from '../../common/node/system-name'
+import { daemonPart, logsOnlyReport, reportsFolder } from './problem-report'
 import { runRequestCommand, watchRequests } from './requests'
-import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath, SERVICE_ENV } from './paths'
@@ -716,23 +716,10 @@ function stamp(date: Date): string {
   )
 }
 
-/** What `kettu report` says when a report was saved but not submitted. */
-const NOT_SUBMITTED: Record<ReportSubmitFailure, string> = {
-  too_large:
-    'The report is too large to submit; attach the saved file to an issue, or choose a shorter range or fewer extras',
-  rate_limited:
-    'Too many reports were submitted today; attach the saved file to an issue, or submit it tomorrow',
-  unauthorized: 'The sign-in has ended; run kettu login, then kettu report again',
-  signed_out: 'Not signed in; run kettu login, then kettu report again',
-  network: 'Could not reach Kettu; check the connection and run kettu report --submit again',
-  failed: 'The report could not be submitted',
-}
-
 /**
  * `kettu report`: the running daemon builds the bundle with its agents and sessions; without one,
  * it is the logs and settings alone. Either way the zip moves to where the owner said, and its
- * files are listed to look through before it is shared, then it is submitted with the daemon's
- * sign-in when the owner asks.
+ * files are listed to look through before the owner attaches it to an issue.
  */
 async function report(
   socket: string,
@@ -812,66 +799,14 @@ async function report(
         'Look through it before you share it: anyone can download a file attached to a public issue.\n',
     )
 
-    const reportSettings = await readSettings(data)
-    const signIn = await daemonSignIn(
-      data,
-      reportSettings.proxy,
-      ownRelayBypassUrls(reportSettings),
-    )
-    let submit = command.submit
-    if (!submit && questions) {
-      if (!(await signIn.signedIn())) {
-        out('To submit reports to Kettu and get an id for an issue, sign in with kettu login.\n')
-        return 0
-      }
-      const answer = await questions.ask(
-        'Submit it to Kettu too, for an id to put in an issue? [y/N] ',
-      )
-      submit = /^y(es)?$/i.test(answer?.trim() ?? '')
-    }
-    if (!submit) return 0
-    const submitted = await submitBundle(built.file, request.description, version, signIn)
-    // Submitting from the CLI may have rotated or cleared the stored refresh token; notify a
-    // running daemon so it reloads the newest token instead of reusing the superseded one.
-    await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
-    if (!submitted.ok) throw new Failure(NOT_SUBMITTED[submitted.reason])
-    out(
-      `Submitted as ${submitted.id}. To tell us what happened, open an issue with it:\n` +
-        `  ${reportIssueUrl(submitted)}\n`,
-    )
+    const issue = reportIssueUrl(await nodeSystemNameForRun())
+    out(`To report the problem, open an issue and attach the file:\n  ${issue}\n`)
     return 0
   } finally {
     questions?.close()
     if (built?.ok) await rm(built.file, { force: true }).catch(() => {})
     if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {})
   }
-}
-
-/** The sign-in `kettu login` keeps, for the CLI's own requests. */
-async function daemonSignIn(
-  data: string,
-  proxy: ProxySettings,
-  ownRelayUrls: OwnRelayBypassInput = null,
-): Promise<DaemonSignIn> {
-  let base: string
-  try {
-    base = accountBaseUrl(await accountEnv(process.env, data))
-  } catch (error) {
-    throw new Failure((error as Error).message)
-  }
-  return new DaemonSignIn(
-    new AccountApi(
-      base,
-      proxiedFetch(
-        () => proxy,
-        process.env,
-        () => ownRelayUrls,
-      ),
-    ),
-    accountFile(data),
-    NO_SYSTEM_ENCRYPTION,
-    (message) => void process.stderr.write(`kettu: ${message}\n`),
-  )
 }
 
 /** `kettu logs`: the records of the log folder, which need no running daemon. */
@@ -1371,6 +1306,13 @@ async function run(
     }
 
     case 'update': {
+      // Kettu's own releases would replace this daemon with Kettu's, and this app's are not signed
+      // with the key an update is checked against.
+      if (!process.env[RELEASES_ENV]) {
+        throw new Failure(
+          `The ${PRODUCT_NAME} daemon cannot update itself yet; its packages are at ${RELEASES_URL}`,
+        )
+      }
       const running = await statusOf(socket)
       const serviceInstalled = await access(serviceFile(service)).then(
         () => true,

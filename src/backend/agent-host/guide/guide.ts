@@ -353,9 +353,9 @@ export function serviceInstructions(
     'Artifacts: show reports, option comparisons, design drafts, prototypes, documents or slide ' +
     'decks with create_artifact rather than a long reply, without being asked; never for project files.'
   const problems =
-    `Problems: ${REPORT_TOOL} drafts a report for the Kettu team, only for problems with Kettu ` +
+    `Problems: ${REPORT_TOOL} drafts a report, only for problems with Kettu ` +
     "itself, never for bugs in the user's project, your model provider's limits or your own " +
-    'mistakes; the user sends it.'
+    'mistakes; the user files it.'
   const fileAccess =
     'macOS file access: on macOS, when reading, listing or writing a path fails with "Operation ' +
     'not permitted", call request_file_access instead of asking the user to paste the file.'

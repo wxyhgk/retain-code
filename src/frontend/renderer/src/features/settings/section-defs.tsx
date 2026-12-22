@@ -27,6 +27,7 @@ import { isHarnessInstalled } from '@shared/harness-install-state'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { isProductRelease } from '@shared/updates'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -73,11 +74,7 @@ import {
   AboutUpdatesSummaryRow,
   AutomaticUpdates,
   AutoUpdateSafeExtensions,
-  ContactEmailText,
-  CopyContactEmail,
   DownloadSource,
-  FollowOnX,
-  JoinWeChat,
   NewIssue,
   RefreshWebCache,
   ReleaseChannelRow,
@@ -1603,6 +1600,8 @@ export function useBrowserSection(): SectionDef {
 export function useUpdatesSection(): SectionDef {
   const { t } = useTranslation(['settings', 'updates'])
   const statusKind = useUpdatesStore((s) => s.status?.state.kind ?? null)
+  // This app's releases have one channel and one source; Kettu on a connected host has its choices.
+  const ours = useUpdatesStore((s) => isProductRelease(s.status?.current ?? ''))
   const fleet = useFleetCombinedView()
   const updatable = useHostHas('updates')
   const githubOnly = useGitHubOnly()
@@ -1633,6 +1632,24 @@ export function useUpdatesSection(): SectionDef {
       plain: true,
     })
     const preferences = group('updates-preferences', t('settings:about.groups.preferences'))
+    const channel: RowDef = {
+      id: 'channel',
+      setting: 'about.channel',
+      group: preferences,
+      layout: 'block',
+      render: () => <ReleaseChannelRow />,
+    }
+    const source: RowDef = {
+      id: 'source',
+      setting: 'about.source',
+      description: cloudOffHere
+        ? t('settings:about.source.local')
+        : githubOnly
+          ? t('settings:about.source.githubDetail')
+          : t('settings:about.source.autoDetail'),
+      group: preferences,
+      render: () => <DownloadSource />,
+    }
 
     return {
       id: 'updates',
@@ -1660,30 +1677,14 @@ export function useUpdatesSection(): SectionDef {
         ...(updatable === false || statusKind === 'off'
           ? []
           : ([
-              {
-                id: 'channel',
-                setting: 'about.channel',
-                group: preferences,
-                layout: 'block',
-                render: () => <ReleaseChannelRow />,
-              },
+              ...(ours ? [] : [channel]),
               {
                 id: 'automatic',
                 setting: 'about.automatic',
                 group: preferences,
                 render: () => <AutomaticUpdates />,
               },
-              {
-                id: 'source',
-                setting: 'about.source',
-                description: cloudOffHere
-                  ? t('settings:about.source.local')
-                  : githubOnly
-                    ? t('settings:about.source.githubDetail')
-                    : t('settings:about.source.autoDetail'),
-                group: preferences,
-                render: () => <DownloadSource />,
-              },
+              ...(ours ? [] : [source]),
             ] satisfies RowDef[])),
         {
           id: 'auto-update-safe-extensions',
@@ -1693,7 +1694,17 @@ export function useUpdatesSection(): SectionDef {
         },
       ],
     }
-  }, [attentionCount, availableCount, updatable, statusKind, cloudOffHere, githubOnly, onHost, t])
+  }, [
+    attentionCount,
+    availableCount,
+    updatable,
+    statusKind,
+    ours,
+    cloudOffHere,
+    githubOnly,
+    onHost,
+    t,
+  ])
 }
 
 export function useAboutSection(): SectionDef {
@@ -1729,15 +1740,6 @@ export function useAboutSection(): SectionDef {
           render: () => <AboutUpdatesSummaryRow />,
         },
         { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
-        {
-          id: 'email',
-          setting: 'about.email',
-          rich: <ContactEmailText />,
-          group: contact,
-          render: () => <CopyContactEmail />,
-        },
-        { id: 'x', setting: 'about.x', group: contact, render: () => <FollowOnX /> },
-        { id: 'wechat', setting: 'about.wechat', group: contact, render: () => <JoinWeChat /> },
         {
           id: 'github',
           setting: 'about.github',

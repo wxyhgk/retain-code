@@ -1,6 +1,6 @@
 // This fork's name. The catalogs keep the original's, so fixes from Kettu still apply to them, and
 // it is replaced as they load. What Kettu itself runs or makes keeps its name: its accounts, cloud,
-// relay, marketplace, releases and phone apps, and its project on GitHub.
+// relay, marketplace and phone apps.
 
 import type { Resource, ResourceLanguage } from 'i18next'
 
@@ -12,6 +12,10 @@ export const PRODUCT_NAME = 'RetainCode'
  * of the Kettu it is based on, which plugins, daemons and updates are matched against.
  */
 export const PRODUCT_RELEASE = '2026.12.22'
+
+/** This app's repository on GitHub: its releases, issues and source. */
+export const PRODUCT_REPOSITORY = 'wxyhgk/retain-code'
+export const PRODUCT_REPOSITORY_URL = `https://github.com/${PRODUCT_REPOSITORY}`
 
 // What follows the name where it is Kettu's own service: an account, the cloud, a relay, the
 // marketplace, something official, in English and Chinese. Before or after it, part of a longer
@@ -25,7 +29,7 @@ const SERVICE = [
 const OURS = new RegExp(`(?<![\\w/@-])Kettu(?![\\w/@]|${SERVICE.join('|')})`, 'g')
 const OFFICIAL = /\b(?:official|Official) $|\u5b98\u65b9 ?$/
 
-// Messages about Kettu's services, phone apps, browser extension, releases or project in other
+// Messages about Kettu's services, phone apps, browser extension or releases in other
 // words, by key or the start of one.
 const THEIRS = [
   'artifacts.share.',
@@ -34,14 +38,9 @@ const THEIRS = [
   'onboarding.choose.account.note',
   'onboarding.choose.account.web',
   'onboarding.choose.selfHosted.',
-  'report.notSubmitted.',
-  'report.signInToSubmit',
-  'report.submit',
-  'session.problemReport.',
   'settings.about.source.',
-  'settings.about.updates.',
+  'settings.about.updates.githubUnreachableDetail',
   'settings.about.version.basedOn',
-  'settings.about.x.',
   'settings.account.note',
   'settings.account.storage.',
   'settings.agentSettings.warning.cloud',
@@ -59,13 +58,17 @@ const THEIRS = [
   'settings.sync.crypto.description',
   'settings.sync.free.signInAction',
   'settings.sync.dialogs.key.zeroKnowledgeWarn',
-  'sidebar.search.action.starKettu',
-  'star.',
-  'updates.',
+  'updates.beta.',
+  'updates.fleet.',
   'web.hosted.problem.unreachable',
 ]
-// Of those, the ones that say what this app does.
-const STILL_OURS = ['updates.quit.']
+// Of those, the ones about the app on this computer.
+const OURS_THERE = [
+  'updates.fleet.taskRestartSelfTitle',
+  'updates.fleet.taskLinkOnlySelfTitle',
+  'updates.fleet.cardSingleRestartSelfSub',
+  'updates.fleet.detailsNote',
+]
 
 /** Text with the original's name replaced where it means this app. */
 export function withProductName(text: string): string {
@@ -79,7 +82,7 @@ function renamed(value: unknown, key: string): unknown {
   const under = (prefix: string): boolean => key.startsWith(prefix)
   if (typeof value === 'string') {
     if (!value.includes('Kettu')) return value
-    return THEIRS.some(under) && !STILL_OURS.some(under) ? value : withProductName(value)
+    return THEIRS.some(under) && !OURS_THERE.some(under) ? value : withProductName(value)
   }
   if (value === null || typeof value !== 'object') return value
   if (Array.isArray(value)) return value.map((item, i) => renamed(item, `${key}.${i}`))

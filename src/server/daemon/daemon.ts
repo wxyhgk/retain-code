@@ -159,6 +159,7 @@ import { keyPath, SERVICE_ENV } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
 import { DaemonUpdater } from './remote-updater'
+import { RELEASES_ENV } from './update'
 import { readSshPort, writeSshPort } from './ssh-port'
 import { createStorageCleanupService } from '../../backend/main/storage-cleanup'
 
@@ -1562,7 +1563,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   const updater = new DaemonUpdater({
     version: options.version,
     bundleDir: options.bundleDir,
-    service: options.env[SERVICE_ENV] === '1',
+    // Kettu's own releases would replace this daemon with Kettu's, so it updates itself only from
+    // a place the owner names.
+    service: options.env[SERVICE_ENV] === '1' && Boolean(options.env[RELEASES_ENV]),
     env: options.env,
     proxy: () => settings.get().proxy,
     ownRelayUrl: () => ownRelayBypassUrls(settings.get()),

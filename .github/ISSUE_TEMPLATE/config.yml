@@ -1,17 +1,5 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: iPhone / iPad app · iPhone / iPad 应用
-    url: https://github.com/KettuAI/ios/issues/new/choose
-    about: Report a bug or request a feature for the iOS / iPadOS app in KettuAI/ios. · iOS / iPadOS 端问题反馈与功能建议，请前往 KettuAI/ios 提交。
-  - name: Android app · Android 应用
-    url: https://github.com/KettuAI/android/issues/new/choose
-    about: Report a bug or request a feature for the Android app in KettuAI/android. · Android 端问题反馈与功能建议，请前往 KettuAI/android 提交。
-  - name: HarmonyOS NEXT app · 鸿蒙应用
-    url: https://github.com/KettuAI/harmonyos/issues/new/choose
-    about: Report a bug or request a feature for the HarmonyOS NEXT app in KettuAI/harmonyos. · 鸿蒙端问题反馈与功能建议，请前往 KettuAI/harmonyos 提交。
-  - name: Community & WeChat group · 社区与微信交流群
-    url: https://www.kettu.sh/community/
-    about: Ask questions, share tips, or get the latest WeChat group QR code, Discord, and Telegram links. · 日常提问、经验交流，或获取最新微信交流群二维码、Discord 与 Telegram 入口。
-  - name: Security problem · 安全问题
-    url: https://github.com/KettuAI/Kettu/security/advisories/new
-    about: Report it privately, never in a public issue. · 请私下报告，不要公开提。
+  - name: Kettu's phone apps and services · Kettu 的手机应用和服务
+    url: https://github.com/KettuAI
+    about: RetainCode is based on Kettu, whose phone apps, accounts and services have their own projects. · RetainCode 基于 Kettu 修改，它的手机应用、账号和服务由原项目维护。
