@@ -1,0 +1,102 @@
+name: Build
+
+# RetainCode's own builds: every installer and the daemon's packages, kept with the run. release.yml
+# is Kettu's, which signs with its keys and publishes its releases.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'assets/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Kettu release this fork was last level with; package.json keeps 0.0.0.
+  VERSION: 0.1.83
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each architecture builds on its own runner, for node-pty's native code.
+        include:
+          - { name: macos-arm64, os: macos-latest, target: --mac --arm64, daemon: true }
+          - { name: macos-x64, os: macos-15-intel, target: --mac --x64, daemon: false }
+          - { name: windows-x64, os: windows-latest, target: --win --x64, daemon: false }
+          - { name: windows-arm64, os: windows-11-arm, target: --win --arm64, daemon: false }
+          - { name: linux-x64, os: ubuntu-24.04, target: --linux --x64, daemon: true }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, target: --linux --arm64, daemon: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Set the version
+        shell: bash
+        run: npm pkg set "version=$VERSION"
+      # Before the build, which lists its license in the notices.
+      - name: Fetch Cua Driver
+        run: node tools/install/cua-driver.mjs
+      # Updates come from Kettu's releases, so no build may install one over itself.
+      - run: pnpm build
+        env:
+          MAIN_VITE_UPDATE_MODE: link
+          # The renderer type check needs ~4.4 GB, over Node's default 4 GB V8 heap.
+          NODE_OPTIONS: --max-old-space-size=8192
+      # The Icon Composer app icon compiles only with Xcode 26's actool or later.
+      - name: Select Xcode 26 or later
+        if: runner.os == 'macOS'
+        run: |
+          if [ "$(xcodebuild -version | head -1 | cut -d' ' -f2 | cut -d. -f1)" -lt 26 ]; then
+            sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          fi
+          xcodebuild -version
+      - name: Fetch and build the device helpers
+        run: node tools/install/device-helpers.mjs
+      # Against glibc 2.28, so the daemon and the AppImage also run on older systems.
+      - name: Build glibc 2.28 node-pty for Linux
+        if: runner.os == 'Linux'
+        run: node tools/daemon/build-pty-linux.mjs --node-out "$RUNNER_TEMP/daemon-node"
+      - name: Package the daemon
+        if: matrix.daemon
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            node tools/daemon/package.mjs --out daemon-package --node "$RUNNER_TEMP/daemon-node"
+          else
+            node tools/daemon/package.mjs --out daemon-package
+          fi
+      - name: Package the app
+        run: pnpm exec electron-builder ${{ matrix.target }} --publish never
+        env:
+          # Ad-hoc signed on macOS, unsigned elsewhere.
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RetainCode-${{ matrix.name }}
+          path: |
+            dist/*.dmg
+            dist/*-setup.exe
+            dist/*.AppImage
+          if-no-files-found: error
+      - if: matrix.daemon
+        uses: actions/upload-artifact@v7
+        with:
+          name: RetainCode-daemon-${{ matrix.name }}
+          path: daemon-package/kettu-daemon-*
+          if-no-files-found: error
