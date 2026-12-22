@@ -2463,6 +2463,7 @@
   "about": {
     "version": {
       "basedOn": "Based on Kettu, an open-source project under AGPL-3.0.",
+      "basedOnVersion": "Based on Kettu {{version}}, an open-source project under AGPL-3.0.",
       "description": "A desktop workbench for Claude Code, Codex, opencode and Pi.",
       "line": "Version {{version}} · {{system}}",
       "webLine": "Web client {{version}} · {{mode}}",

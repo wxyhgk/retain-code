@@ -11,7 +11,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
-import { PRODUCT_NAME } from '@shared/product'
+import { PRODUCT_NAME, PRODUCT_RELEASE } from '@shared/product'
 import type { SettingsFile } from '@shared/settings'
 import { deriveAboutUpdatesSummary, type UpdateStatus } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -83,11 +83,15 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
         <span className="ui-sg-label">
           <b>{PRODUCT_NAME}</b>
           <small>{t('about.version.description')}</small>
-          <small>{t('about.version.basedOn')}</small>
+          <small>
+            {info && !isWeb
+              ? t('about.version.basedOnVersion', { version: info.version })
+              : t('about.version.basedOn')}
+          </small>
           {isWeb && webVersion && webMode && (
             <small data-selectable="" className="k-num">
               {t('about.version.webLine', {
-                version: webVersion,
+                version: PRODUCT_RELEASE,
                 mode: t(`about.version.modes.${webMode}`),
               })}
             </small>
@@ -105,7 +109,7 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
                       version: info.version,
                       system: info.system,
                     })
-                : t('about.version.line', { version: info.version, system: info.system })}
+                : t('about.version.line', { version: PRODUCT_RELEASE, system: info.system })}
             </small>
           ) : (
             <Skel width={176} className="mt-1" />

@@ -7,6 +7,12 @@ import type { Resource, ResourceLanguage } from 'i18next'
 /** The app's name, as the interface shows it. */
 export const PRODUCT_NAME = 'RetainCode'
 
+/**
+ * This release, named by its day; tools/release/set-date.mjs changes it. The app's version stays that
+ * of the Kettu it is based on, which plugins, daemons and updates are matched against.
+ */
+export const PRODUCT_RELEASE = '2026.12.22'
+
 // What follows the name where it is Kettu's own service: an account, the cloud, a relay, the
 // marketplace, something official, in English and Chinese. Before or after it, part of a longer
 // name, such as KettuAI/Kettu or X-Kettu-Key.

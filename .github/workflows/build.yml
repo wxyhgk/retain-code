@@ -1,10 +1,12 @@
 name: Build
 
 # RetainCode's own builds: every installer and the daemon's packages, kept with the run. release.yml
-# is Kettu's, which signs with its keys and publishes its releases.
+# is Kettu's, which signs with its keys and publishes its releases. A tag named by its day, such as
+# 2026.12.22, is a release: its installers are published with the tag's message as the notes.
 on:
   push:
     branches: [main]
+    tags: ['20[0-9][0-9].*']
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -19,7 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The Kettu release this fork was last level with; package.json keeps 0.0.0.
+  # The Kettu release this fork was last level with, which package.json leaves out. Releases are
+  # named by their day instead (tools/release/set-date.mjs).
   VERSION: 0.1.83
 
 jobs:
@@ -40,6 +43,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - name: Check the release's name
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: node tools/release/set-date.mjs --check "$GITHUB_REF_NAME"
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -100,3 +107,29 @@ jobs:
           name: RetainCode-daemon-${{ matrix.name }}
           path: daemon-package/kettu-daemon-*
           if-no-files-found: error
+
+  release:
+    name: Release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The checkout has the commit alone, without the tag's message.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+          (cd release && sha256sum -- * > "$RUNNER_TEMP/sha256sums.txt")
+          mv "$RUNNER_TEMP/sha256sums.txt" release/
+          ls -l release
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag \
+            --title "RetainCode $GITHUB_REF_NAME" --notes-file notes.md

@@ -94,7 +94,7 @@ export function runningReport(status: DaemonStatus, account: string): string {
       : status.remoteHosts.total === 0
         ? '0'
         : `${status.remoteHosts.online} online / ${status.remoteHosts.total} total`
-  return `${PRODUCT_NAME} daemon ${status.version} ${state} (pid ${status.pid})
+  return `${PRODUCT_NAME} daemon ${status.release ?? status.version} ${state} (pid ${status.pid})
 ${rows([
   ['Data folder', status.dataPath],
   ...(status.serves ? ([['Account server', status.serves]] as [string, string][]) : []),

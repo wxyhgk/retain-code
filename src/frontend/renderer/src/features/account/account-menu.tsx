@@ -14,7 +14,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { PRODUCT_NAME } from '@shared/product'
+import { PRODUCT_NAME, PRODUCT_RELEASE } from '@shared/product'
 import { RELEASES_URL } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
@@ -250,7 +250,7 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
       ? [
           {
             id: 'version',
-            label: `${PRODUCT_NAME} ${info.version} · ${name} · ${systemName(info.system)}`,
+            label: `${PRODUCT_NAME} ${isWeb ? info.version : PRODUCT_RELEASE} · ${name} · ${systemName(info.system)}`,
             heading: true,
             divider: true,
           },

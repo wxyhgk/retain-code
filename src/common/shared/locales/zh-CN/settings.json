@@ -2448,6 +2448,7 @@
   "about": {
     "version": {
       "basedOn": "基于开源项目 Kettu 修改，遵循 AGPL-3.0 许可。",
+      "basedOnVersion": "基于开源项目 Kettu {{version}} 修改，遵循 AGPL-3.0 许可。",
       "description": "面向 Claude Code、Codex、opencode 和 Pi 的桌面工作台。",
       "line": "版本 {{version}} · {{system}}",
       "webLine": "网页客户端 {{version}} · {{mode}}",

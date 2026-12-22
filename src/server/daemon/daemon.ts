@@ -12,7 +12,7 @@ import { chmod, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DEBUG_OFF, DEBUG_PORTS_FILE, type DebugStatus } from '@shared/debug'
-import { PRODUCT_NAME } from '@shared/product'
+import { PRODUCT_NAME, PRODUCT_RELEASE } from '@shared/product'
 import {
   DebugPortsFile,
   INSPECT_ENV,
@@ -1780,7 +1780,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
   }
   log.info(
-    `${PRODUCT_NAME} daemon ${options.version} running (pid ${process.pid}), data in ${options.dataPath}`,
+    `${PRODUCT_NAME} daemon ${PRODUCT_RELEASE} running (pid ${process.pid}), data in ${options.dataPath}`,
   )
 
   // Asked for as soon as the socket listens, before the key and the hosts exist.
@@ -1789,6 +1789,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const idle = { state: 'idle', pid: null, restarts: 0 } as const
     return {
       version: options.version,
+      release: PRODUCT_RELEASE,
       pid: process.pid,
       startedAt,
       stopping,

@@ -2,6 +2,8 @@ appId: sh.kettu.app
 # The name people see. package.json keeps `productName: Kettu`, which Electron names the data folder
 # and the keychain entry after, so the app still finds what Kettu stored.
 productName: RetainCode
+# This release's day, as tools/release/set-date.mjs sets it here and for macOS below.
+buildVersion: '2026.12.22'
 protocols:
   - name: RetainCode
     schemes:
@@ -60,6 +62,7 @@ publish:
 
 mac:
   category: public.app-category.developer-tools
+  bundleShortVersion: '2026.12.22'
   # Compiled by Xcode 26's actool into Assets.car and an .icns for older macOS.
   icon: build/icon.icon
   # The text macOS shows when a command an agent or the terminal runs asks for Apple Events, the
@@ -126,7 +129,7 @@ mac:
     - '!out/dock-tile{,/**/*}'
     - '!node_modules/node-pty/prebuilds/win32-*{,/**/*}'
 dmg:
-  artifactName: ${productName}-${version}-${arch}.${ext}
+  artifactName: ${productName}-${buildVersion}-${arch}.${ext}
   # The volume and its window carry the name alone; the file name has the version and architecture.
   title: ${productName}
   # electron-builder sizes the window from the background and ignores dmg.window, so the background
@@ -162,7 +165,7 @@ win:
     - '!out/dock-tile{,/**/*}'
     - '!node_modules/node-pty/prebuilds/darwin-*{,/**/*}'
 nsis:
-  artifactName: ${productName}-${version}-${arch}-setup.${ext}
+  artifactName: ${productName}-${buildVersion}-${arch}-setup.${ext}
   # The assisted installer, so people can pick the folder; updates skip its pages and install in
   # place. The install mode page stays, defaulting to the current user.
   oneClick: false

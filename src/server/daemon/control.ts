@@ -81,6 +81,8 @@ export interface DeviceSummary {
 
 export interface DaemonStatus {
   version: string
+  /** The day its release is named by; a daemon from before the names leaves it out. */
+  release?: string
   pid: number
   startedAt: number
   /** It got a signal to stop and is stopping its hosts. */
