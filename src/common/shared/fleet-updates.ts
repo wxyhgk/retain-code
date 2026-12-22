@@ -294,7 +294,12 @@ export function compareFleetVersions(
   for (let i = 0; i < 3; i++) {
     if (left[i]! !== right[i]!) return left[i]! - right[i]!
   }
-  return 0
+  return sameDayRelease(a!) - sameDayRelease(b!)
+}
+
+/** Which release of its day a name such as `2026.12.22.3` is; 1 without a fourth number. */
+function sameDayRelease(version: string): number {
+  return Number(/^v?\d+\.\d+\.\d+\.(\d+)$/i.exec(version.trim())?.[1] ?? 1)
 }
 
 /** Returns the target version advertised by an `UpdateStatus`, if any. */
