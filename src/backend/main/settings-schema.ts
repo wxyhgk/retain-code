@@ -1028,7 +1028,7 @@ function checkMcp(value: unknown, path: string): NonNullable<SettingsPatch['mcp'
     checkedKettu.disabledGroups = groups
   }
   if (kettu.disabledTools !== undefined) {
-    const tools = parseToolsOff(kettu.disabledTools, `${path}.kettu.disabledTools`)
+    const tools = parseToolNames(kettu.disabledTools, `${path}.kettu.disabledTools`)
     if (typeof tools === 'string') return tools
     checkedKettu.disabledTools = tools
   }
@@ -1321,6 +1321,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     'importedWith',
     'run',
     'toolsOff',
+    'toolsAllowed',
     'projects',
     'terminal',
   ]
@@ -1382,8 +1383,13 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
       : parseMcpOrigin(raw.importedWith, `${path}.importedWith`, strict)
   if (typeof importedWith === 'string') return importedWith
   const toolsOff =
-    raw.toolsOff === undefined ? undefined : parseToolsOff(raw.toolsOff, `${path}.toolsOff`)
+    raw.toolsOff === undefined ? undefined : parseToolNames(raw.toolsOff, `${path}.toolsOff`)
   if (typeof toolsOff === 'string') return toolsOff
+  const toolsAllowed =
+    raw.toolsAllowed === undefined
+      ? undefined
+      : parseToolNames(raw.toolsAllowed, `${path}.toolsAllowed`)
+  if (typeof toolsAllowed === 'string') return toolsAllowed
   const projects =
     raw.projects === undefined
       ? undefined
@@ -1405,13 +1411,14 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     on: on as boolean,
     ...(run && Object.keys(run).length > 0 ? { run } : {}),
     ...(toolsOff && toolsOff.length > 0 ? { toolsOff } : {}),
+    ...(toolsAllowed && toolsAllowed.length > 0 ? { toolsAllowed } : {}),
     ...(projects ? { projects } : {}),
     ...(raw.terminal === undefined ? {} : { terminal: raw.terminal as boolean }),
   }
 }
 
-/** The names of a server's tools turned off, each once. */
-function parseToolsOff(raw: unknown, path: string): string[] | string {
+/** Names of a server's tools, each once. */
+function parseToolNames(raw: unknown, path: string): string[] | string {
   if (!Array.isArray(raw) || raw.length > MAX_TOOLS_OFF) {
     return `"${path}" must be a list of at most ${MAX_TOOLS_OFF} tool names`
   }

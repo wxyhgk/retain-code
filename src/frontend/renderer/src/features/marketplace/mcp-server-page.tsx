@@ -295,6 +295,17 @@ export function McpInstalledPage({
     })
   }
 
+  const allowed = new Set(server.toolsAllowed ?? [])
+  const toggleAllowed = (tool: McpToolInfo) => {
+    void changeServer(scope, server.id, (current) => {
+      const names = new Set(current.toolsAllowed ?? [])
+      if (!names.delete(tool.name)) names.add(tool.name)
+      const rest = { ...current }
+      delete rest.toolsAllowed
+      return names.size > 0 ? { ...rest, toolsAllowed: [...names] } : rest
+    })
+  }
+
   const checkConnection = () =>
     void scope
       .request('market.checkMcp', { serverId: server.id })
@@ -553,6 +564,20 @@ export function McpInstalledPage({
                     {tool.summary && <small>{tool.summary}</small>}
                   </div>
                   <div className="mx-row__end">
+                    {!tool.off && !tool.held && (
+                      <Button
+                        size="sm"
+                        variant={allowed.has(tool.name) ? 'secondary' : 'ghost'}
+                        aria-pressed={allowed.has(tool.name)}
+                        aria-label={t('marketplace:mcp.page.allowSwitch', { name: tool.name })}
+                        title={t('marketplace:mcp.page.allowHint')}
+                        onClick={() => toggleAllowed(tool)}
+                      >
+                        {allowed.has(tool.name)
+                          ? t('marketplace:mcp.page.allowed')
+                          : t('marketplace:mcp.page.asks')}
+                      </Button>
+                    )}
                     {tool.held ? (
                       <span
                         className="k-mcp-tool-lock"

@@ -2196,6 +2196,7 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       },
       agents: ['claude-code'],
       on: true,
+      toolsAllowed: ['read'],
       projects: {
         mode: 'only',
         paths: ['/Users/alice/private-project'],
@@ -2243,6 +2244,8 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     expect(updated?.agents).toBe('all')
     expect(updated?.on).toBe(false)
     expect(updated?.toolsOff).toEqual(['dangerous_tool'])
+    // The server is at another address now, so what ran without asking asks again.
+    expect(updated?.toolsAllowed).toBeUndefined()
     expect(updated?.projects).toEqual({
       mode: 'only',
       paths: ['/Users/alice/private-project'],

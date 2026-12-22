@@ -1687,6 +1687,10 @@
       "on": "开着",
       "off": "关了",
       "noTools": "没有匹配的工具。",
+      "allowSwitch": "运行 {{name}} 时不用问我",
+      "allowHint": "智能体用这个工具时要不要先问你。对 Claude Code、Codex 和 Cline 有效，其他智能体按它们自己的规则来。",
+      "allowed": "不用问我",
+      "asks": "先问我",
       "toolSwitch": "对所有智能体打开 {{name}}",
       "tag": {
         "read-only": "只读",

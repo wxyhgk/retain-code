@@ -7,6 +7,7 @@
 
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { isHarnessId, type HarnessId } from '@shared/agents'
 import { botSyncMode, isBlankBotClone } from '@shared/bots'
 import {
@@ -914,6 +915,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             on: mcpItem.on,
             ...(mcpItem.run !== undefined ? { run: structuredClone(mcpItem.run) } : {}),
             ...(mcpItem.toolsOff !== undefined ? { toolsOff: [...mcpItem.toolsOff] } : {}),
+            // What runs without asking is this computer's to say, and only while the server is the
+            // one the user said it of.
+            ...(existing?.toolsAllowed !== undefined &&
+            isDeepStrictEqual(existing.spec, mcpItem.spec)
+              ? { toolsAllowed: [...existing.toolsAllowed] }
+              : {}),
             ...(existing?.projects !== undefined
               ? { projects: structuredClone(existing.projects) }
               : {}),

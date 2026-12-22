@@ -99,6 +99,9 @@ export interface MarketServer {
   run?: McpRun
   // Tools the router leaves out of its lists and refuses, for every agent, by name.
   toolsOff?: string[]
+  // Tools the user lets agents run without asking, by name, where the agent can be told so. Only
+  // the user sets it, on this computer: no agent's tool does, and it does not sync.
+  toolsAllowed?: string[]
   // Which projects' sessions get it; absent means every project.
   projects?: McpProjects
   // Whether terminal/app takeovers also expose this server; absent or true follows takeover state.

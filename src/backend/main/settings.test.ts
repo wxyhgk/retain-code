@@ -1092,6 +1092,15 @@ describe("a server's tools and projects in a patch", () => {
     })
   })
 
+  it('keeps the tools that run without asking, each once', () => {
+    expect(put({ toolsAllowed: ['read', 'read', 'list'] })).toEqual({
+      marketplace: { mcpEdit: { put: [{ ...server, toolsAllowed: ['read', 'list'] }] } },
+    })
+    expect(put({ toolsAllowed: [] })).toEqual({ marketplace: { mcpEdit: { put: [server] } } })
+    expect(() => put({ toolsAllowed: [''] })).toThrow()
+    expect(() => put({ toolsAllowed: 'read' })).toThrow()
+  })
+
   it('refuses a tool name that is no name, a relative project and an unknown mode', () => {
     expect(() => put({ toolsOff: [''] })).toThrow()
     expect(() => put({ toolsOff: 'erase' })).toThrow()

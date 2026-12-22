@@ -1723,6 +1723,10 @@
       "on": "On",
       "off": "Off",
       "noTools": "No tools match.",
+      "allowSwitch": "Run {{name}} without asking",
+      "allowHint": "Whether agents run this tool without asking you. Claude Code, Codex and Cline follow it; other agents keep their own rules.",
+      "allowed": "Runs without asking",
+      "asks": "Asks first",
       "toolSwitch": "Turn {{name}} on for every agent",
       "tag": {
         "read-only": "Read-only",

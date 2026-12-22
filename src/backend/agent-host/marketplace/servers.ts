@@ -458,6 +458,7 @@ export function libraryServers(
         ...entryName,
         url: `${router.origin}${serverPath(server.id)}`,
         headers: [{ name: 'Authorization', value: `Bearer ${router.token}` }],
+        ...(server.toolsAllowed ? { autoAllow: [...server.toolsAllowed] } : {}),
         secret: true,
       })
       allowed.push(server.id)

@@ -689,12 +689,15 @@ describe('the Claude Agent SDK driver', () => {
           url: 'https://api.githubcopilot.com/mcp/',
           headers: [],
         }),
-        makeServer('docs', {
-          type: 'stdio',
-          command: 'npx',
-          args: ['-y', '@upstash/context7-mcp@4.6.0'],
-          env: [],
-        }),
+        {
+          ...makeServer('docs', {
+            type: 'stdio',
+            command: 'npx',
+            args: ['-y', '@upstash/context7-mcp@4.6.0'],
+            env: [],
+          }),
+          toolsAllowed: ['read_docs'],
+        },
         makeServer(
           'agent-tool',
           {
@@ -728,6 +731,9 @@ describe('the Claude Agent SDK driver', () => {
     )
 
     const assertStartupOverride = (query: FakeQuery) => {
+      // Only what the user lets a server run without asking is allowed ahead.
+      expect(query.options.allowedTools).toContain('mcp__docs__read_docs')
+      expect(query.options.allowedTools?.some((tool) => tool.startsWith('mcp__gh__'))).toBe(false)
       expect(query.options.mcpServers).toBeUndefined()
       expect(query.calls.some((call) => call.method === 'setMcpServers')).toBe(false)
       expect(Object.keys(query.mcpServers ?? {}).sort()).toEqual(['agent-tool', 'docs', 'gh'])
