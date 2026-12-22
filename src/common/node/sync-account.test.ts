@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import type { SyncJoin } from '@shared/remote/sync-join'
-import { SyncAccount } from './sync-account'
+import { SyncAccount, syncJoinOf } from './sync-account'
 
 const SERVER = 'https://kettu.example.com'
 const form = { email: 'me@example.com', password: 'correct horse battery' }
@@ -114,6 +114,34 @@ describe('SyncAccount', () => {
       expect((await load()).joinable().state).toBe('left')
       expect(await own.join(handed)).toBe(false)
       expect(kept).toBeNull()
+    })
+
+    it('leaves a computer alone whose sync is in use some other way', async () => {
+      const own = await load()
+      const client = {
+        kind: 'desktop' as const,
+        name: 'PC',
+        os: 'Windows',
+        arch: 'x64',
+        version: '1',
+      }
+      const started = vi.fn(async () => {})
+      let used = true
+      const join = syncJoinOf(own, {
+        sync: () => ({ inUse: async () => used, useOwnAccount: started }),
+        client: async () => client,
+        log: { info: () => {}, warn: () => {} },
+      })
+      expect(await join.joinable()).toEqual({ state: 'other', server: null, client })
+      expect(await join.join(handed)).toBe(false)
+      expect(kept).toBeNull()
+      used = false
+      expect(await join.joinable()).toMatchObject({ state: 'open' })
+      expect(await join.join(handed)).toBe(true)
+      expect(started).toHaveBeenCalledOnce()
+      // Its own account is in use now, which is no other way.
+      used = true
+      expect(await join.joinable()).toMatchObject({ state: 'signed-in', server: SERVER })
     })
 
     it('refuses what is no sign-in, or one for an address not to be used', async () => {

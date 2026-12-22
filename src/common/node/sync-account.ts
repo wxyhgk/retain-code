@@ -4,7 +4,7 @@
 
 import { join } from 'node:path'
 import type { AccountStatus, SignInFailure } from '@shared/account'
-import { ACCOUNT_URL } from '@shared/account-api'
+import { ACCOUNT_URL, type ClientInfo } from '@shared/account-api'
 import { parsePasswordSignIn, type PasswordSignIn } from '@shared/account-password'
 import type { ConfigSyncOwnAccount } from '@shared/config-sync'
 import { parseSyncJoin, type SyncJoin, type SyncJoinable } from '@shared/remote/sync-join'
@@ -142,5 +142,46 @@ export class SyncAccount<A extends SignInAccount> {
 
   private get serverFile(): string {
     return join(this.deps.dataPath, 'sync', 'server.json')
+  }
+}
+
+export interface SyncJoinDeps {
+  /** Config sync itself; null while it starts. */
+  sync(): { inUse(): Promise<boolean>; useOwnAccount(): Promise<void> } | null
+  /** How the account's page is to list this computer. */
+  client(): Promise<ClientInfo>
+  log: { info(message: string): void; warn(message: string): void }
+}
+
+/** Config sync's own account, for a paired desktop app that signs its user's computers in. */
+export function syncJoinOf<A extends SignInAccount>(
+  own: SyncAccount<A>,
+  deps: SyncJoinDeps,
+): { joinable(): Promise<SyncJoinable>; join(params: unknown): Promise<boolean> } {
+  const joinable = async (): Promise<SyncJoinable> => {
+    const sync = deps.sync()
+    if (!sync) throw new Error('Cloud sync is starting')
+    // Sync in use by the computer's account or a relay is not to be moved elsewhere.
+    const elsewhere = !own.account && (await sync.inUse())
+    return {
+      ...own.joinable(),
+      ...(elsewhere ? { state: 'other' as const } : {}),
+      client: await deps.client(),
+    }
+  }
+  return {
+    joinable,
+    join: async (params) => {
+      const { state } = await joinable()
+      if ((state !== 'open' && state !== 'ended') || !(await own.join(params))) return false
+      deps.log.info(`A paired computer signed sync in at ${own.server}`)
+      deps
+        .sync()
+        ?.useOwnAccount()
+        .catch((error: unknown) => {
+          deps.log.warn(`Could not switch the account of config sync: ${String(error)}`)
+        })
+      return true
+    },
   }
 }

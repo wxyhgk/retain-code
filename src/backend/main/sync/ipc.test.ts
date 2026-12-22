@@ -444,6 +444,37 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     service.stop()
   })
 
+  it('is not in use while turned on without a key, so nothing was ever synced', async () => {
+    const cloud = new FakeCloudVaultBackend()
+    let signedIn = true
+    const service = new ConfigSyncService({
+      userDataPath: await makeTempDir(),
+      getDeviceId: () => 'dev_pc',
+      getDeviceName: () => 'PC',
+      getAccountStatus: () =>
+        signedIn ? makeFreeAccount() : { state: 'signed-out', reason: null, failure: null },
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => cloud,
+    })
+    await service.start()
+    expect(await service.inUse()).toBe(false)
+    await service.setEnabled(true)
+    expect(await service.getState()).toMatchObject({ enabled: true, lastSyncAt: null })
+    expect(await service.inUse()).toBe(false)
+    await service.enableFresh()
+    expect(await service.inUse()).toBe(true)
+    // What was synced cannot be told while signed out, so it counts as in use.
+    signedIn = false
+    await service.onAccountChanged()
+    expect(await service.inUse()).toBe(true)
+    await service.setEnabled(false)
+    expect(await service.inUse()).toBe(false)
+    service.stop()
+  })
+
   it('支持全新开启云同步、导出恢复码并在另一台设备解密恢复', async () => {
     const backend = new FakeCloudVaultBackend()
     const dirA = await makeTempDir()

@@ -252,7 +252,7 @@ import {
   PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
 } from './sync'
-import { SyncAccount } from '../../common/node/sync-account'
+import { SyncAccount, syncJoinOf } from '../../common/node/sync-account'
 import { SyncShare } from './sync/share'
 import { SshKeyFiles } from './sync/ssh-key-files'
 import { installDiscoveredMcp } from './mcp-install'
@@ -2018,6 +2018,7 @@ async function start(): Promise<void> {
         hostId,
         hostName: name,
       })
+      syncShareRef?.offer()
     },
     event: (hostId, event) => {
       island.remoteEvent(hostId, event)
@@ -2505,6 +2506,7 @@ async function start(): Promise<void> {
       const { server, account: own } = syncAccount
       return server && own?.signedIn() ? { server, account: own } : null
     },
+    isOpen: (hostId) => hostSessions.openHosts().includes(hostId),
     call: (hostId, method, params) => hostSessions.call(hostId, method, params),
     changed: () => configSyncRef?.onOnlinePeersChanged(),
     log: configSyncLog,
@@ -3065,6 +3067,11 @@ async function start(): Promise<void> {
 
   hostAdmin = new HostAdmin({
     settings,
+    syncJoin: syncJoinOf(syncAccount, {
+      sync: () => configSync,
+      client: accountOptions.clientInfo,
+      log: configSyncLog,
+    }),
     agentFolders,
     platform: process.platform,
     remote: remoteHost,

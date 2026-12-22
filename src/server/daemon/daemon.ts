@@ -57,7 +57,6 @@ import {
   type OwnRelayInput,
   type UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
-import type { SyncJoinable } from '@shared/remote/sync-join'
 import { orderedEnabledOwnRelays, type OwnRelayConfig } from '@shared/settings'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import {
@@ -72,7 +71,7 @@ import {
   setAccessKeyFor,
 } from '../../common/node/remote-identity'
 import { checkRelayHere, createPinnedRelayFetch } from '../../common/node/relay-net'
-import type { HostAdmin, HostAdminDeps } from '../../backend/main/host-admin'
+import type { HostAdmin } from '../../backend/main/host-admin'
 import { Account, NotSignedIn, type AccountOptions } from '../../backend/main/account'
 import {
   ACCOUNT_URL,
@@ -101,7 +100,7 @@ import { SharingStore } from '../../backend/main/sharing/store'
 import { KettuCloudSyncBackend } from '../../backend/main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../../backend/main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../../backend/main/sync/plugin-backend'
-import { SyncAccount } from '../../common/node/sync-account'
+import { SyncAccount, syncJoinOf } from '../../common/node/sync-account'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../../backend/main/sync/service'
 import { SshKeyFiles } from '../../backend/main/sync/ssh-key-files'
 import {
@@ -959,31 +958,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log: accountLog,
     })
   }
-  /** Config sync's own account, for a paired desktop app that signs its user's computers in. */
-  const syncJoinOf = (
-    own: SyncAccount<Account>,
-    client: () => Promise<ClientInfo>,
-  ): NonNullable<HostAdminDeps['syncJoin']> => {
-    const joinable = async (): Promise<SyncJoinable> => {
-      const found = own.joinable()
-      // Sync that runs by the computer's account or a relay is not to be moved elsewhere.
-      if (!configSync) throw new Error('Cloud sync is starting')
-      const elsewhere = !own.account && (await configSync.getState()).enabled
-      return { ...found, ...(elsewhere ? { state: 'other' as const } : {}), client: await client() }
-    }
-    return {
-      joinable,
-      join: async (params) => {
-        const { state } = await joinable()
-        if ((state !== 'open' && state !== 'ended') || !(await own.join(params))) return false
-        log.info(`A paired computer signed sync in at ${own.server}`)
-        configSync?.useOwnAccount().catch((error: unknown) => {
-          log.warn(`Could not switch the account of config sync: ${String(error)}`)
-        })
-        return true
-      },
-    }
-  }
   /** The account sync goes by. */
   const syncedBy = (): Account | null => syncAccount?.account ?? account
   const signedIn = (): boolean => account?.status().state === 'signed-in'
@@ -1660,7 +1634,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       return submitBundle(shelved.file, shelved.request.description, options.version, account)
     },
     attachAccount: (params) => attachAccount(params),
-    ...(syncAccount && syncClientInfo ? { syncJoin: syncJoinOf(syncAccount, syncClientInfo) } : {}),
+    ...(syncAccount && syncClientInfo
+      ? {
+          syncJoin: syncJoinOf(syncAccount, {
+            sync: () => configSync,
+            client: syncClientInfo,
+            log,
+          }),
+        }
+      : {}),
     diagnostics: {
       status: () => daemonDiagnosticsStatus(),
       clearVerbose: async () => {

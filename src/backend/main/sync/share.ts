@@ -20,6 +20,8 @@ type SharingAccount = Pick<Account, 'signedIn' | 'accountKeys' | 'delegateDaemon
 export interface SyncShareDeps {
   file: string
   hosts(): readonly HostStatus[]
+  /** Whether requests reach the host now: it is online a moment before its session opens. */
+  isOpen(hostId: string): boolean
   /** The account computers connect by, null while signed out: only its computers are asked. */
   accountId(): string | null
   /** The account sync has of its own; null for none. */
@@ -88,7 +90,9 @@ export class SyncShare {
     const online = new Set(
       this.deps
         .hosts()
-        .filter((host) => !host.removed && isHostOnline(host.connection))
+        .filter(
+          (host) => !host.removed && isHostOnline(host.connection) && this.deps.isOpen(host.id),
+        )
         .map((host) => host.id),
     )
     for (const id of this.asked) if (!online.has(id)) this.asked.delete(id)
@@ -102,7 +106,10 @@ export class SyncShare {
       const { since } = this.shared
       this.join(host.id)
         .catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'unknown_method') return
+          if ((error as { code?: unknown } | null)?.code === 'unknown_method') {
+            this.deps.log.info(`Host ${host.id} is too old to have sync signed in from here`)
+            return
+          }
           this.deps.log.warn(`Could not sign sync in on host ${host.id}: ${reason(error)}`)
           this.retryLater()
         })

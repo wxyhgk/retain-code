@@ -434,7 +434,7 @@ export interface HostAdminDeps {
   submitReport?: (ref: string) => Promise<ReportSubmitResult>
   /** 为未登录的 daemon 挂载代签发账号凭证；桌面端不提供此回调，直接返回 unsupported。 */
   attachAccount?: (params: AccountAttachParams) => Promise<AccountAttachResult>
-  /** Config sync's own account on a daemon, which a paired desktop app may sign in. */
+  /** Config sync's own account, which a paired desktop app may sign in. */
   syncJoin?: { joinable(): Promise<SyncJoinable>; join(params: unknown): Promise<boolean> }
   /** Remote access is always on, as under the daemon, so a device may not turn it off. */
   remoteAlwaysOn?: boolean

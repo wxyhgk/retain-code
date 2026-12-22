@@ -16,6 +16,7 @@ describe('SyncShare', () => {
   let revoked: string[]
   let takes: boolean
   let clock: number
+  let closed: Set<string>
 
   const host = (id: string, over: Partial<HostStatus> = {}): HostStatus =>
     ({
@@ -45,12 +46,14 @@ describe('SyncShare', () => {
     SyncShare.load({
       file: join(dir, 'shared.json'),
       hosts: () => hosts,
+      isOpen: (id) => !closed.has(id),
       accountId: () => 'acc_me',
       own: () => ({
         server: SERVER,
         account,
       }),
       call: async (id, method) => {
+        if (closed.has(id)) throw { code: 'host_offline', message: 'Not connected' }
         const state = states[id] ?? 'open'
         if (state === 'old') throw { code: 'unknown_method', message: 'Unknown method' }
         if (method === 'sync.joinable') {
@@ -76,6 +79,7 @@ describe('SyncShare', () => {
     revoked = []
     takes = true
     clock = 0
+    closed = new Set()
   })
 
   afterEach(() => rm(dir, { recursive: true, force: true }))
@@ -93,6 +97,20 @@ describe('SyncShare', () => {
     await settle()
     expect(joined).toEqual(['a', 'b', 'c'])
     expect((await load()).status()).toEqual({ enabled: true, computers: ['a', 'b', 'c'] })
+  })
+
+  it('waits for the session of a computer that is online but not open yet', async () => {
+    hosts = [host('a')]
+    closed.add('a')
+    const share = await load()
+    await share.set(true)
+    await settle()
+    expect(joined).toEqual([])
+    closed.clear()
+    share.offer()
+    await settle()
+    share.stop()
+    expect(joined).toEqual(['a'])
   })
 
   it('never hands the keys to a computer that is not of the account, or not there', async () => {

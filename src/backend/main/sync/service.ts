@@ -573,6 +573,18 @@ export class ConfigSyncService {
     await this.takeUpAccountKey()
   }
 
+  /**
+   * Whether sync holds anything by the account or relay it goes by now. Turned on with nothing
+   * ever synced it does not; what cannot be told, as while signed out, counts as in use.
+   */
+  async inUse(): Promise<boolean> {
+    await this.ensureLoaded()
+    if (!this.config.enabled) return false
+    if (this.config.backendId !== OFFICIAL_BACKEND_ID || this.syncing) return true
+    if (!this.activeAccountId() || !this.manager) return true
+    return (await this.manager.getStatus()).lastSyncAt !== null
+  }
+
   /** Starts over with the account sync has of its own, with sync on. */
   async useOwnAccount(): Promise<void> {
     await this.ensureLoaded()

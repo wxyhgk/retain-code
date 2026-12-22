@@ -1,5 +1,5 @@
-// A paired desktop app signing a daemon's config sync in to the account its own sync goes by:
-// what the daemon says of itself first, and the sign-in and keys it is then handed.
+// A paired desktop app signing another computer's config sync in to the account its own goes by:
+// what that computer says of itself first, and the sign-in and keys it is then handed.
 
 import { clientInfo, type ClientInfo } from '../account-api'
 import { normalizeEmail, parseAccountKeys } from '../account-key'
