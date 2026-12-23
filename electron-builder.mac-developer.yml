@@ -1,0 +1,12 @@
+# The macOS build signed with the Developer ID but not notarized, which build.yml uses when the
+# certificate is set. macOS then knows the app by its developer instead of by each build's hash, so
+# an update keeps its access to the keychain. Everything else is electron-builder.yml, whose dmg
+# still says how to open the app, since Gatekeeper asks about one that is not notarized.
+extends: electron-builder.yml
+mac:
+  # Empty instead of '-': electron-builder signs with the Developer ID Application identity it
+  # imports from CSC_LINK. With the sign hook it says nothing when it finds none, not even under
+  # forceCodeSigning, so build.yml checks the signature.
+  identity: ''
+  # As electron-builder.mac-signed.yml has it, which notarization needs.
+  hardenedRuntime: true

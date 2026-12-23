@@ -3,6 +3,9 @@ name: Build
 # RetainCode's own builds: every installer and the daemon's packages, kept with the run. release.yml
 # is Kettu's, which signs with its keys and publishes its releases. A tag named by its day, such as
 # 2026.12.22, is a release: its installers are published with the tag's message as the notes.
+#
+# macOS is signed with the Developer ID when the secrets CSC_LINK (the certificate and its key as a
+# .p12 file in Base64) and CSC_KEY_PASSWORD (that file's password) are set, and ad-hoc otherwise.
 on:
   push:
     branches: [main]
@@ -41,6 +44,8 @@ jobs:
           - { name: linux-arm64, os: ubuntu-24.04-arm, target: --linux --arm64, daemon: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      MAC_SIGNED: ${{ startsWith(matrix.target, '--mac') && secrets.CSC_LINK != '' }}
     steps:
       - uses: actions/checkout@v7
       - name: Check the release's name
@@ -89,10 +94,33 @@ jobs:
             node tools/daemon/package.mjs --out daemon-package
           fi
       - name: Package the app
+        if: env.MAC_SIGNED != 'true'
         run: pnpm exec electron-builder ${{ matrix.target }} --publish never
         env:
           # Ad-hoc signed on macOS, unsigned elsewhere.
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Package and sign the app
+        if: env.MAC_SIGNED == 'true'
+        run: >-
+          pnpm exec electron-builder ${{ matrix.target }} --publish never
+          --config electron-builder.mac-developer.yml
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      # In the dmg, which is what the app's updater installs from.
+      - name: Check the signature
+        if: env.MAC_SIGNED == 'true'
+        run: |
+          mount="$(mktemp -d)"
+          hdiutil attach dist/*.dmg -nobrowse -readonly -mountpoint "$mount"
+          codesign --verify --deep --strict --verbose=2 "$mount"/*.app
+          codesign -dvv "$mount"/*.app 2> "$RUNNER_TEMP/signature.txt"
+          cat "$RUNNER_TEMP/signature.txt"
+          hdiutil detach "$mount"
+          if ! grep -q '^Authority=Developer ID Application' "$RUNNER_TEMP/signature.txt"; then
+            echo '::error::The app is not signed with a Developer ID'
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: RetainCode-${{ matrix.name }}
