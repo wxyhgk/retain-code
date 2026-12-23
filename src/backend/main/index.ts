@@ -47,13 +47,7 @@ import {
   type HostsStatus,
 } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import {
-  encodeRelayBytes,
-  RELAY_TOKENS_FEATURE,
-  RELAY_URL,
-  RELAY_URL_ENV,
-  relayUrlFrom,
-} from '@shared/remote/relay'
+import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
@@ -252,7 +246,7 @@ import {
   PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
 } from './sync'
-import { SyncAccount, syncJoinOf } from '../../common/node/sync-account'
+import { pairingKeyOf, SyncAccount, syncJoinOf } from '../../common/node/sync-account'
 import { SyncShare } from './sync/share'
 import { SshKeyFiles } from './sync/ssh-key-files'
 import { installDiscoveredMcp } from './mcp-install'
@@ -1069,6 +1063,7 @@ async function start(): Promise<void> {
   }
   let configSyncRef: ConfigSyncService | null = null
   let syncShareRef: SyncShare | null = null
+  let syncAccountRef: SyncAccount<Account> | null = null
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
@@ -1813,6 +1808,10 @@ async function start(): Promise<void> {
   accountSignedInRef = () => signedIn()
   void refreshOwnRelayCapabilities()
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
+  /** What the account's other computers know this one by, so nobody pairs them by hand. */
+  function pairingKey(): string | null {
+    return pairingKeyOf(accountInUse() ? account : null, syncAccountRef?.account ?? null)
+  }
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused),
     exchange: async () =>
@@ -1820,7 +1819,7 @@ async function start(): Promise<void> {
     signedIn: accountInUse,
     needed: () =>
       settings.get().remote.enabled ||
-      account.accountKeys() !== null ||
+      pairingKey() !== null ||
       remoteHost.pairingHosts ||
       (remoteHost.hosts?.length ?? 0) > 0,
     send: (token, relay) => remoteHost.setToken(token, relay),
@@ -2302,10 +2301,7 @@ async function start(): Promise<void> {
       const status = account.status()
       return accountInUse() && status.state === 'signed-in' ? status.account.id : null
     },
-    accountKey: () => {
-      const keys = accountInUse() ? account.accountKeys() : null
-      return keys ? encodeRelayBytes(keys.pairing) : null
-    },
+    accountKey: pairingKey,
     discoveryChanged: (event) => {
       broadcast('remote:discovery', event)
       hostAdmin?.discoveryChanged(event)
@@ -2496,8 +2492,13 @@ async function start(): Promise<void> {
         changed,
       }),
     changed: () => void configSyncRef?.onAccountChanged(),
+    keysChanged: () => {
+      relayToken.update()
+      remoteHost.accountChanged()
+    },
     log: configSyncLog,
   })
+  syncAccountRef = syncAccount
   const syncShare = await SyncShare.load({
     file: join(userDataPath, 'sync', 'shared.json'),
     hosts: () => remoteHost.hosts ?? [],

@@ -15,11 +15,13 @@ describe('SyncAccount', () => {
   let refuse: boolean
   let opened: { server: string; file: string }[]
   let changed: ReturnType<typeof vi.fn<() => void>>
+  let keysChanged: ReturnType<typeof vi.fn<() => void>>
 
   const load = () =>
     SyncAccount.load({
       dataPath: dir,
       changed,
+      keysChanged,
       log: { warn: () => {} },
       load: async (server, file) => {
         opened.push({ server, file })
@@ -46,6 +48,7 @@ describe('SyncAccount', () => {
     refuse = false
     opened = []
     changed = vi.fn()
+    keysChanged = vi.fn()
   })
 
   afterEach(() => rm(dir, { recursive: true, force: true }))
@@ -58,6 +61,15 @@ describe('SyncAccount', () => {
     // Never the file the computer's own account is kept in.
     expect(opened).toEqual([{ server: SERVER, file: join(dir, 'sync', 'account.json') }])
     expect((await load()).status()).toEqual({ server: SERVER, email: form.email })
+  })
+
+  it('says when the keys it holds come and go, once they are there or gone', async () => {
+    const own = await load()
+    const seen: (string | null)[] = []
+    keysChanged.mockImplementation(() => void seen.push(own.server))
+    await own.signIn(SERVER, form)
+    await own.signOut()
+    expect(seen).toEqual([SERVER, null])
   })
 
   it('keeps nothing of a refused sign-in', async () => {

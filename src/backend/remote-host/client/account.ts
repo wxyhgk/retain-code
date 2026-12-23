@@ -59,12 +59,14 @@ function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
 
 /** How often a computer with the account's pairing key looks for hosts it is not on yet. */
 const ACCOUNT_PAIR_MS = 30_000
+/** When a host that turned the proof down is tried again: it may have got the key or an update. */
+const UNPROVEN_MS = 10 * 60_000
 
 export class ClientAccount {
   private accountPairing = false
   private accountPairTimer: ReturnType<typeof setInterval> | null = null
-  /** Hosts that turned this computer's proof down, by relay id: not tried again in this run. */
-  private readonly unproven = new Set<string>()
+  /** When each host turned this computer's proof down, by relay id. */
+  private readonly unproven = new Map<string, number>()
 
   constructor(
     private readonly options: Pick<
@@ -79,6 +81,7 @@ export class ClientAccount {
       | 'hosts'
       | 'log'
       | 'name'
+      | 'now'
       | 'ownKey'
       | 'relay'
     >,
@@ -103,6 +106,10 @@ export class ClientAccount {
       this.accountPairTimer.unref?.()
       void this.pairAccount()
     }
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)()
   }
 
   /** The client stops: the account's hosts are looked through no more. */
@@ -141,7 +148,8 @@ export class ClientAccount {
         if (this.core.stopped || !this.options.accountKey?.()) return
         // A relay of the user's own lists hosts by its key, whatever account they are on.
         if (found.ownRelay || known.has(found.publicKey)) continue
-        if (this.unproven.has(found.relayId)) continue
+        const refusedAt = this.unproven.get(found.relayId)
+        if (refusedAt !== undefined && this.now() - refusedAt < UNPROVEN_MS) continue
         const id = await deviceId(new Uint8Array(Buffer.from(found.publicKey, 'base64')))
         if (this.options.hosts.wasForgotten(id)) continue
         const failure = await this.parts.pairings.pairUnattended(found)
@@ -149,7 +157,7 @@ export class ClientAccount {
           this.options.log('info', `Added this computer to host ${id} of the same account`)
           this.options.changed()
         } else if (failure !== 'busy' && failure !== 'unreachable' && failure !== 'host_offline') {
-          this.unproven.add(found.relayId)
+          this.unproven.set(found.relayId, this.now())
         }
       }
     } catch (error) {

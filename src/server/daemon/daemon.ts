@@ -42,7 +42,6 @@ import {
   RELAY_TOKENS_FEATURE,
   RELAY_URL,
   RELAY_URL_ENV,
-  encodeRelayBytes,
   relayOrigin,
   relayUrlFrom,
   type RelayRoutingMode,
@@ -100,7 +99,7 @@ import { SharingStore } from '../../backend/main/sharing/store'
 import { KettuCloudSyncBackend } from '../../backend/main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../../backend/main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../../backend/main/sync/plugin-backend'
-import { SyncAccount, syncJoinOf } from '../../common/node/sync-account'
+import { pairingKeyOf, SyncAccount, syncJoinOf } from '../../common/node/sync-account'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../../backend/main/sync/service'
 import { SshKeyFiles } from '../../backend/main/sync/ssh-key-files'
 import {
@@ -955,6 +954,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           changed,
         }),
       changed: () => void configSync?.onAccountChanged(),
+      keysChanged: () => hosts?.accountChanged(),
       log: accountLog,
     })
   }
@@ -1152,10 +1152,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const status = account?.status()
       return status?.state === 'signed-in' ? status.account.id : null
     },
-    accountKey: () => {
-      const keys = account?.accountKeys()
-      return keys ? encodeRelayBytes(keys.pairing) : null
-    },
+    accountKey: () => pairingKeyOf(signedIn() ? account : null, syncAccount?.account ?? null),
     marketAccount,
     settingsCall: (call) =>
       answerSettingsCall(call, {

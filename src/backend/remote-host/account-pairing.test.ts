@@ -71,6 +71,7 @@ async function setup(
     /** The account's pairing key as the host and the laptop hold it, none unless given. */
     hostAccountKey?: Uint8Array
     laptopAccountKey?: Uint8Array
+    laptopNow?: () => number
   } = {},
 ) {
   const relays = new FakeRelays()
@@ -179,6 +180,7 @@ async function setup(
     pairing: (_, state) => states.push(state),
     log,
     accountKey: () => options.laptopAccountKey ?? null,
+    ...(options.laptopNow ? { now: options.laptopNow } : {}),
     reverse: {
       own: () => laptopHost,
       grant: async (grant) => {
@@ -833,6 +835,23 @@ describe('pairing by the key of an account that signs in with a password', () =>
     expect(none.client.list()).toEqual([])
     expect(none.server.options.devices.list()).toEqual([])
     expect(none.events).toEqual([])
+  })
+
+  it('tries a host again later that did not hold the key yet', async () => {
+    let now = 0
+    const options = { laptopAccountKey: key(1), laptopNow: () => now } as Parameters<
+      typeof setup
+    >[1] & { hostAccountKey?: Uint8Array }
+    const t = await setup('laptop-token', options)
+    await t.client.pairAccount()
+    options.hostAccountKey = key(1)
+    now += 60_000
+    await t.client.pairAccount()
+    expect(t.client.list()).toEqual([])
+    now += 10 * 60_000
+    await t.client.pairAccount()
+    expect(t.client.list()).toHaveLength(1)
+    expect(t.events).toEqual([])
   })
 
   it('does not take a host that welcomes without proving the key or a matched code', async () => {

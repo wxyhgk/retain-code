@@ -113,6 +113,13 @@ describe('the discovery messages', () => {
   })
 
   it('refuses other types, other lengths, padding and fields of more', () => {
+    expect(parsePairCommit({ type: 'pair-commit', commit: COMMIT, unattended: true })).toEqual({
+      type: 'pair-commit',
+      commit: COMMIT,
+      unattended: true,
+    })
+    expect(parsePairCommit({ type: 'pair-commit', commit: COMMIT, unattended: false })).toBeNull()
+    expect(parsePairCommit({ type: 'pair-commit', commit: COMMIT, other: true })).toBeNull()
     expect(parsePairCommit({ type: 'pair-reveal', commit: COMMIT })).toBeNull()
     expect(parsePairCommit({ type: 'pair-commit', commit: NONCE.slice(0, 40) })).toBeNull()
     expect(parsePairCommit({ type: 'pair-commit', commit: `${COMMIT}=` })).toBeNull()

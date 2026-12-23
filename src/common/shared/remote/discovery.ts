@@ -44,6 +44,11 @@ export interface PairCommit {
   type: 'pair-commit'
   commit: string
   group?: PairGroup
+  /**
+   * The account's key alone is to add the device. A host that does not know such pairing ends the
+   * connection at this field, before it would ask its owner.
+   */
+  unattended?: true
 }
 
 /**
@@ -299,8 +304,16 @@ function only(value: unknown, keys: string[]): value is Record<string, unknown> 
 
 export function parsePairCommit(value: unknown): PairCommit | null {
   const keys = typeof value === 'object' && value !== null && 'group' in value ? ['group'] : []
+  const unattended = typeof value === 'object' && value !== null && 'unattended' in value
+  if (unattended) keys.push('unattended')
   if (!only(value, ['type', 'commit', ...keys]) || value.type !== 'pair-commit') return null
   if (!isNonce(value.commit)) return null
+  if (unattended) {
+    // Nobody compares a code there, so it is in no batch.
+    return value.unattended === true && keys.length === 1
+      ? { type: 'pair-commit', commit: value.commit, unattended: true }
+      : null
+  }
   if (keys.length === 0) return { type: 'pair-commit', commit: value.commit }
   const group = parsePairGroup(value.group)
   return group ? { type: 'pair-commit', commit: value.commit, group } : null
@@ -345,6 +358,7 @@ export type DeviceDiscovery =
 export async function deviceDiscovery(
   channel: DeviceChannel,
   group?: PairGroup,
+  unattended = false,
 ): Promise<DeviceDiscovery> {
   const nonce = discoveryNonce()
   const commit = await pairCommit(nonce)
@@ -398,7 +412,11 @@ export async function deviceDiscovery(
       done = true
       resolve({ closing })
     })
-    const first: PairCommit = { type: 'pair-commit', commit, ...(group ? { group } : {}) }
+    const first: PairCommit = {
+      type: 'pair-commit',
+      commit,
+      ...(unattended ? { unattended } : group ? { group } : {}),
+    }
     channel.send(first).catch(fail)
   })
 }

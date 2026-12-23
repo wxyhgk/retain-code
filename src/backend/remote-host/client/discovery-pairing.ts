@@ -123,7 +123,11 @@ export class DiscoveryPairing {
       }
       return this.fail('unreachable')
     }
-    const exchange = await deviceDiscovery(result.channel, group ?? undefined)
+    const exchange = await deviceDiscovery(
+      result.channel,
+      group ?? undefined,
+      this.unattended !== null,
+    )
     if (this.done) return result.channel.close()
     if (!('code' in exchange)) return this.fail(discoveryFailure(exchange.closing))
     this.code = exchange.code

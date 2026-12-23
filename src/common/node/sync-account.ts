@@ -5,13 +5,27 @@
 import { join } from 'node:path'
 import type { AccountStatus, SignInFailure } from '@shared/account'
 import { ACCOUNT_URL, type ClientInfo } from '@shared/account-api'
+import type { AccountKeys } from '@shared/account-key'
 import { parsePasswordSignIn, type PasswordSignIn } from '@shared/account-password'
 import type { ConfigSyncOwnAccount } from '@shared/config-sync'
+import { encodeRelayBytes } from '@shared/remote/relay'
 import { parseSyncJoin, type SyncJoin, type SyncJoinable } from '@shared/remote/sync-join'
 import { parseAccountServer } from './account-address'
 import { readJsonFile, writeFileAtomic } from './json-file'
 
 const VERSION = 1
+
+type KeyHolder = { accountKeys(): AccountKeys | null }
+
+/**
+ * The key this computer and the user's others recognize each other by, in base64url: the one of
+ * the account they connect by, or else of the one sync goes by, as an account signed in to through
+ * the browser has none. Null while signed out of the first, whose relay lists the computers.
+ */
+export function pairingKeyOf(account: KeyHolder | null, sync: KeyHolder | null): string | null {
+  const keys = account && (account.accountKeys() ?? sync?.accountKeys())
+  return keys ? encodeRelayBytes(keys.pairing) : null
+}
 
 /** What of an account this uses; each process brings its own. */
 interface SignInAccount {
@@ -28,6 +42,8 @@ export interface SyncAccountDeps<A extends SignInAccount> {
   load(server: string, file: string, changed: () => void): Promise<A>
   /** The sign-in at the service changed, as when the service ended it. */
   changed(): void
+  /** The keys of the account came or went, whoever signed it in or out. */
+  keysChanged?(): void
   log: { warn(message: string): void }
 }
 
@@ -119,13 +135,16 @@ export class SyncAccount<A extends SignInAccount> {
     if (!current) return
     this.current = null
     this.left = true
+    this.deps.keysChanged?.()
     await this.write({ left: true })
     await current.account.signOut()
   }
 
   private open(server: string): Promise<A> {
     return this.deps.load(server, join(this.deps.dataPath, 'sync', 'account.json'), () => {
-      if (this.current?.server === server) this.deps.changed()
+      if (this.current?.server !== server) return
+      this.deps.changed()
+      this.deps.keysChanged?.()
     })
   }
 
@@ -133,6 +152,7 @@ export class SyncAccount<A extends SignInAccount> {
     await this.write({ url: server })
     this.current = { server, account }
     this.left = false
+    this.deps.keysChanged?.()
   }
 
   private write(kept: { url: string } | { left: true }): Promise<void> {
