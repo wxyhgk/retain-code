@@ -5444,7 +5444,7 @@
       "shareDesc": "同一个 Kettu 账号下已连接的电脑会自动登录，以后新加的也一样，登录后它们互相直接连上，不用核对验证码。SSH 密钥和 API 密钥也会存到这些电脑上；服务器和 NAS 上存的是不加密的文件，只有你的系统用户能读。",
       "shared": "已登录：{{computers}}",
       "title": "用自己的服务器同步",
-      "intro": "只有同步会登录这台服务器。这台电脑的账号和已连接的电脑都不变。"
+      "intro": "同步会登录这台服务器，在它的网页版里也能打开这台电脑。这台电脑的账号和已连接的电脑都不变。"
     },
     "keywords": "云同步 端到端 加密 e2ee 恢复码 主密钥 门禁 冲突 快照 回滚 配置 主题 skills mcp workflows 命令 角色 插件 bot routines ssh API sync recovery vault",
     "badges": {

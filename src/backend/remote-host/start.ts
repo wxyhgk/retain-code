@@ -13,6 +13,7 @@ import type {
   HostActivitySnapshot,
   MainToRemoteHost,
   OwnRelayInit,
+  SyncRelayInit,
   OwnRelayStatus,
   RemoteHostStatus,
   RemoteHostToMain,
@@ -268,6 +269,10 @@ interface Serving {
   communitySwitch: RelaySwitch
   /** Independent hot-standby switches for enabled self-hosted relays, keyed by entry id. */
   ownSwitches: Map<string, { target: string; switch: RelaySwitch }>
+  /** Signs in to the relay of sync's account, or leaves it, as `syncRelayInUse` says now. */
+  applySyncRelay(): void
+  /** That relay's switch, null while it is not used. */
+  syncSwitch(): RelaySwitch | null
   /** Syncs `ownSwitches` with current `ownRelays` without touching unaffected sockets. */
   syncOwnSwitches(): void
   /** The host's id on the relays, null without its key. */
@@ -577,6 +582,20 @@ export function startRemoteHost(
   const readAccountKey = (value: unknown): Uint8Array | null => {
     const key = account !== null && typeof value === 'string' ? decodeRelayBytes(value) : null
     return key?.length === 32 ? key : null
+  }
+  // The relay of the account sync goes by, when that is not the one this computer is signed in to.
+  let syncAccountRelay: SyncRelayInit | null = null
+  const readSyncRelay = (value: unknown): SyncRelayInit | null => {
+    const { url, account: id, accountKey: key, token } = (value ?? {}) as Partial<SyncRelayInit>
+    if (typeof url !== 'string' || relayOrigin(url) !== url || !isAccountId(id)) return null
+    if (typeof token !== 'string' || token.length === 0) return null
+    return { url, account: id, accountKey: typeof key === 'string' ? key : null, token }
+  }
+  /** That relay, unless this computer signs in there anyway: a relay takes a host only once. */
+  const syncRelayInUse = (): SyncRelayInit | null => {
+    const relay = syncAccountRelay
+    if (!relay || ownRelays.some((own) => own.url === relay.url)) return null
+    return anyCloudActive() && relay.url === relayUrl ? null : relay
   }
   // 仅 daemon 主机在 init 中传入的静态系统与用户元数据。
   let daemonInfo: DaemonClientMeta | null = null
@@ -1135,6 +1154,16 @@ export function startRemoteHost(
       },
       account: () => account,
       accountKey: () => accountKey,
+      syncRelay: () => {
+        const own = syncRelayInUse()
+        if (!own || !relayId) return null
+        const key = own.accountKey === null ? null : decodeRelayBytes(own.accountKey)
+        return {
+          account: own.account,
+          key: key?.length === 32 ? key : null,
+          relay: { id: relayId, urls: [own.url] },
+        }
+      },
       clientId: hostClientId,
       regions: {
         offered: () => (anyCloudEnabled() ? (regions?.offered ?? false) : false),
@@ -1327,6 +1356,43 @@ export function startRemoteHost(
         })
         return ownHostInstance
       })
+    let syncSwitch: { url: string; switch: RelaySwitch } | null = null
+    const createSyncSwitch = (url: string): RelaySwitch =>
+      new RelaySwitch(() => {
+        if (!relayKey || !relayId) return null
+        return new RelayHost({
+          main: url,
+          own: { id: 'sync', url },
+          id: relayId,
+          key: relayKey,
+          openSocket: openRelaySocket,
+          fetchInfo: fetchRelayInfo,
+          accepted: (socket) =>
+            void webSocketTransport(socket, true).then(
+              (transport) => server.accept(transport, 'own-relay'),
+              () => {},
+            ),
+          profile: () =>
+            discoverable
+              ? hostProfile(staticKey.publicKey, server.options.host.name, platform)
+              : null,
+          changed: () => {},
+          unauthorized: (_region, token) => send({ type: 'remote-host:relay-unauthorized', token }),
+          log,
+        })
+      })
+    const applySyncRelay = (): void => {
+      const next = syncRelayInUse()
+      if (syncSwitch && syncSwitch.url !== next?.url) {
+        syncSwitch.switch.stop()
+        syncSwitch = null
+      }
+      server.syncRelayChanged()
+      if (!next) return
+      syncSwitch ??= { url: next.url, switch: createSyncSwitch(next.url) }
+      syncSwitch.switch.set(true, next.token)
+      syncSwitch.switch.current?.profileChanged()
+    }
     const syncOwnSwitches = (): void => {
       const desired = new Map<string, OwnRelayInit>()
       for (const entry of orderedOwnRelays()) {
@@ -1402,6 +1468,8 @@ export function startRemoteHost(
       communitySwitch,
       ownSwitches,
       syncOwnSwitches,
+      applySyncRelay,
+      syncSwitch: () => syncSwitch?.switch ?? null,
       relayId,
       loopback,
       notifications,
@@ -1496,6 +1564,8 @@ export function startRemoteHost(
         }
         current.officialSwitch.set(officialPoolActive(), relayCredential())
         current.communitySwitch.set(communityPoolActive(), relayCredential())
+        // First, so an own relay just added at the same address is signed in to only once.
+        current.applySyncRelay()
         current.syncOwnSwitches()
         officialFor = officialTarget()
         communityFor = communityTarget()
@@ -1531,6 +1601,7 @@ export function startRemoteHost(
 
   /** Enable host discovery whenever any cloud pool (signed in) or enabled self-hosted relay is ready. */
   function applyDiscovery({
+    applySyncRelay,
     discovery,
     officialSwitch,
     communitySwitch,
@@ -1546,7 +1617,8 @@ export function startRemoteHost(
         break
       }
     }
-    discovery.setEnabled(discoverable && (cloudReady || ownReady))
+    discovery.setEnabled(discoverable && (cloudReady || ownReady || syncRelayInUse() !== null))
+    applySyncRelay()
     officialSwitch.current?.profileChanged()
     communitySwitch.current?.profileChanged()
     for (const active of ownSwitches.values()) {
@@ -1568,6 +1640,7 @@ export function startRemoteHost(
     current.communitySwitch.stop()
     for (const active of current.ownSwitches.values()) active.switch.stop()
     current.ownSwitches.clear()
+    current.syncSwitch()?.stop()
     current.direct.stop()
     current.loopback?.stop()
     await current.server.stop(reason)
@@ -1701,6 +1774,7 @@ export function startRemoteHost(
     discoverable = message.discoverable === true
     account = isAccountId(message.account) ? message.account : null
     accountKey = readAccountKey(message.accountKey)
+    syncAccountRelay = readSyncRelay(message.syncRelay)
     if (
       message.daemonInfo &&
       typeof message.daemonInfo.os === 'string' &&
@@ -2062,10 +2136,15 @@ export function startRemoteHost(
         withRunning(() => client?.accountChanged())
         break
       }
+      case 'remote-host:sync-relay':
+        syncAccountRelay = readSyncRelay(message.relay)
+        withServing(applyDiscovery)
+        break
       case 'remote-host:relay-retry':
-        withServing(({ officialSwitch, communitySwitch, ownSwitches }) => {
+        withServing(({ officialSwitch, communitySwitch, ownSwitches, syncSwitch }) => {
           officialSwitch.current?.retry()
           communitySwitch.current?.retry()
+          syncSwitch()?.current?.retry()
           for (const active of ownSwitches.values()) active.switch.current?.retry()
         })
         break
@@ -2488,10 +2567,11 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:resume':
-        withServing(({ direct, officialSwitch, communitySwitch, ownSwitches }) => {
+        withServing(({ direct, officialSwitch, communitySwitch, ownSwitches, syncSwitch }) => {
           direct.checkAddresses()
           officialSwitch.current?.resume()
           communitySwitch.current?.resume()
+          syncSwitch()?.current?.resume()
           for (const active of ownSwitches.values()) active.switch.current?.resume()
         })
         withRunning(() => client?.resume())
@@ -2664,8 +2744,9 @@ export function startRemoteHost(
       case 'remote-host:host-name':
         if (typeof message.name === 'string') {
           hostName = message.name
-          withServing(({ server: s, officialSwitch, communitySwitch, ownSwitches }) => {
+          withServing(({ server: s, officialSwitch, communitySwitch, ownSwitches, syncSwitch }) => {
             s.setHostName(message.name)
+            syncSwitch()?.current?.profileChanged()
             officialSwitch.current?.profileChanged()
             communitySwitch.current?.profileChanged()
             for (const active of ownSwitches.values()) active.switch.current?.profileChanged()

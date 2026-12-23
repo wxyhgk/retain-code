@@ -32,7 +32,7 @@ import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
-import { RemoteServer } from './server'
+import { RemoteServer, type SyncRelayAccount } from './server'
 import { memoryPorts } from './testing/memory'
 
 const MAIN = 'https://relay.test'
@@ -72,6 +72,9 @@ async function setup(
     hostAccountKey?: Uint8Array
     laptopAccountKey?: Uint8Array
     laptopNow?: () => number
+    /** The account the laptop is signed in to, when that is the one the host's sync goes by. */
+    laptopAccount?: string
+    hostSync?: () => SyncRelayAccount | null
   } = {},
 ) {
   const relays = new FakeRelays()
@@ -122,6 +125,7 @@ async function setup(
     openAgentPort: async () => memoryPorts()[0],
     account: () => 'account',
     accountKey: () => options.hostAccountKey ?? null,
+    syncRelay: () => options.hostSync?.() ?? null,
     ...(options.hostClientId !== undefined ? { clientId: () => options.hostClientId ?? null } : {}),
     relay: () => ({ id: relayId, urls: [MAIN] }),
     relayId: () => relayId,
@@ -180,6 +184,7 @@ async function setup(
     pairing: (_, state) => states.push(state),
     log,
     accountKey: () => options.laptopAccountKey ?? null,
+    ...(options.laptopAccount ? { account: () => options.laptopAccount! } : {}),
     ...(options.laptopNow ? { now: options.laptopNow } : {}),
     reverse: {
       own: () => laptopHost,
@@ -880,5 +885,64 @@ describe('pairing by the key of an account that signs in with a password', () =>
     await removed.client.pairAccount()
     expect(removed.client.list()).toEqual([])
     expect(removed.events).toEqual([])
+  })
+})
+
+describe('a device of the account the host only syncs by', () => {
+  const key = (fill: number): Uint8Array => new Uint8Array(32).fill(fill)
+  const sync = (fill: number): SyncRelayAccount => ({
+    account: 'sync account',
+    key: key(fill),
+    relay: { id: 'a'.repeat(26), urls: [MAIN] },
+  })
+
+  it('is added by that account key, and is no device of another account', async () => {
+    const t = await setup('laptop-token', {
+      hostAccountKey: key(1),
+      hostSync: () => sync(2),
+      laptopAccount: 'sync account',
+      laptopAccountKey: key(2),
+    })
+    await t.client.pairAccount()
+    expect(t.client.list()).toMatchObject([
+      { account: 'sync account', relay: { id: 'a'.repeat(26), urls: [MAIN] } },
+    ])
+    expect(t.server.options.devices.list()).toMatchObject([{ name: 'Laptop', account: null }])
+    expect(t.events).toEqual([])
+  })
+
+  it('is not added by the key of the account the host is signed in to', async () => {
+    const t = await setup('laptop-token', {
+      hostAccountKey: key(1),
+      hostSync: () => sync(2),
+      laptopAccount: 'sync account',
+      laptopAccountKey: key(1),
+    })
+    await t.client.pairAccount()
+    expect(t.client.list()).toEqual([])
+    expect(t.server.options.devices.list()).toEqual([])
+    expect(t.events).toEqual([])
+  })
+
+  it('goes once sync signs out, and a third account is never let in', async () => {
+    let account: SyncRelayAccount | null = sync(2)
+    const t = await setup('laptop-token', {
+      hostSync: () => account,
+      laptopAccount: 'sync account',
+      laptopAccountKey: key(2),
+    })
+    await t.client.pairAccount()
+    await expect.poll(() => t.server.online(), POLL).toHaveLength(1)
+    account = null
+    t.server.syncRelayChanged()
+    await expect.poll(() => t.server.online(), POLL).toEqual([])
+
+    const third = await setup('laptop-token', {
+      hostSync: () => sync(2),
+      laptopAccount: 'third account',
+      laptopAccountKey: key(2),
+    })
+    await third.client.pairAccount()
+    expect(third.server.options.devices.list()).toEqual([])
   })
 })

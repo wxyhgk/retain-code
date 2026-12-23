@@ -1033,6 +1033,8 @@ export type MainToRemoteHost =
       account?: string | null
       /** That account's pairing key in base64url, for one that signs in with a password. */
       accountKey?: string | null
+      /** The relay of the account sync goes by, null or absent for none. */
+      syncRelay?: SyncRelayInit | null
       /**
        * The desktop app's client takes another computer as a host when a device asks, so
        * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
@@ -1164,6 +1166,8 @@ export type MainToRemoteHost =
   // The account this computer is signed in to changed, null once signed in to none, with its
   // pairing key, if it has one. Never logged.
   | { type: 'remote-host:account'; account: string | null; accountKey?: string | null }
+  // The relay of the account sync goes by, with a fresh token, or null for none.
+  | { type: 'remote-host:sync-relay'; relay: SyncRelayInit | null }
   // Retry on the relay: tries every relay now, a conflict included.
   | { type: 'remote-host:relay-retry' }
   // Measures latency to every official relay region; answered by remote-host:relay-measured.
@@ -1358,6 +1362,20 @@ export interface OwnRelayInit {
   pin: string | null
   /** The relay's access key. Never logged. */
   key: string
+}
+
+/**
+ * The relay beside the user's own account service, where sync is signed in apart from the account
+ * this computer is reached by: the computer is listed there too, for that account's web client.
+ */
+export interface SyncRelayInit {
+  /** The relay's origin, which is the account service's. */
+  url: string
+  account: string
+  /** The account's pairing key in base64url. Never logged. */
+  accountKey: string | null
+  /** What the relay takes to sign in with. Never logged. */
+  token: string
 }
 
 /** What the remote host starts the relay with. */

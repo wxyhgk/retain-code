@@ -19,6 +19,7 @@ import type {
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
   OwnRelayInit,
+  SyncRelayInit,
 } from '@shared/host-control'
 import type { InboxRecentItem } from '@shared/remote/inbox'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
@@ -334,6 +335,8 @@ export class RemoteHost {
   private discoveryRequest: DiscoveryRequestEvent | null = null
   /** The account's access token, which the process signs in to the relay and other hosts with. */
   private token: string | null = null
+  /** The relay of the account sync goes by, as set last. */
+  private syncRelay: SyncRelayInit | null = null
   /** The relay token the relays get in its place, once the main relay takes them. */
   private relayToken: string | null = null
   private relayIdentity: RemoteIdentity | null = null
@@ -911,6 +914,13 @@ export class RemoteHost {
     this.token = token
     this.relayToken = relay
     this.host?.post({ type: 'remote-host:token', token, relay })
+  }
+
+  /** The relay of the account sync goes by, with a fresh token, or null for none. */
+  setSyncRelay(relay: SyncRelayInit | null): void {
+    if (JSON.stringify(relay) === JSON.stringify(this.syncRelay)) return
+    this.syncRelay = relay
+    this.host?.post({ type: 'remote-host:sync-relay', relay })
   }
 
   /** Checks the owner's own relay and its key, and switches to it once both pass. */
@@ -1583,6 +1593,7 @@ export class RemoteHost {
       discoverable: this.initDiscoverable(),
       account: this.initAccount(),
       accountKey: this.accountKeyOn,
+      syncRelay: this.syncRelay,
       reverseHosts: true,
       directWindowEvents: true,
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),

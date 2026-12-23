@@ -32,7 +32,6 @@
     "src/backend/main/native-plugins/manifest.ts",
     "src/backend/main/native-plugins/protocol-bridge.ts",
     "src/backend/main/own-relay.ts",
-    "src/backend/main/relay-token.ts",
     "src/backend/main/release-notes-cache.ts",
     "src/backend/main/settings-call.ts",
     "src/backend/main/settings-schema.ts",

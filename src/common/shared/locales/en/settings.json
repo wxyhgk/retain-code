@@ -5529,7 +5529,7 @@
       "shareDesc": "Connected computers on your Kettu account sign in by themselves, now and when you add one, and then connect to each other without a code. Your SSH keys and API keys are then stored on them too; servers and NAS boxes keep them unencrypted, in files only your system user can read.",
       "shared": "Signed in: {{computers}}",
       "title": "Sync with your own server",
-      "intro": "Only sync signs in to this server. This computer's account and the computers connected to it do not change."
+      "intro": "Sync signs in to this server, and its web version can open this computer. This computer's account and the computers connected to it do not change."
     },
     "keywords": "cloud sync e2ee encryption recovery key master gate approval conflict snapshot rollback settings themes skills mcp workflows commands roles plugins bot routines ssh providers vault",
     "badges": {

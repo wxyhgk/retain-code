@@ -252,6 +252,8 @@ export interface RemoteServerOptions {
    * a device that proves it holds the same key is added without asking.
    */
   accountKey?(): Uint8Array | null
+  /** The account sync goes by, whose devices are let in beside the host's own account's. */
+  syncRelay?(): SyncRelayAccount | null
   /** The host's id on the relay, which a batch of computers connected to at once must name. */
   relayId?(): string | null
   /** Whether welcomes offer `remote.addReverseHost`, which the host's parent then runs. */
@@ -299,6 +301,18 @@ export interface RemoteServerOptions {
   now?: () => number
 }
 
+/**
+ * The account the host's sync goes by, when that is another than the one it is signed in to: its
+ * devices, such as the web client of the user's own server, come through that server's relay.
+ */
+export interface SyncRelayAccount {
+  account: string
+  /** Its pairing key, null for none. */
+  key: Uint8Array | null
+  /** The only way its devices reach the host by. */
+  relay: HostRelay
+}
+
 /** Authoritative 7-way inbound transport classification for a device connection. */
 export type AcceptVia =
   | 'lan-direct'
@@ -341,6 +355,8 @@ export class RemoteServer {
   private readonly sessions = new Set<DeviceSession>()
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
+  /** Those of devices that came by the account of the host's sync, with that account. */
+  private readonly syncLanes = new Map<HostDataLane, string>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
   readonly dataLaneRouter: DataLaneRouter
   /** Each session's token for its device's next hello to resume it, used once. */
@@ -382,6 +398,11 @@ export class RemoteServer {
     return this.options.account?.() ?? null
   }
 
+  /** The account sync goes by, null while it has none of its own or is signed out of it. */
+  get syncRelay(): SyncRelayAccount | null {
+    return this.options.syncRelay?.() ?? null
+  }
+
   /** WebRTC peer-to-peer backend when loaded on this host. */
   peers(): PeerSystem | null {
     return this.options.peers?.() ?? null
@@ -406,6 +427,21 @@ export class RemoteServer {
     }
     for (const lane of this.dataLanes) {
       if (away(lane.device.id)) void lane.close('other_account')
+    }
+  }
+
+  /** Sync signed in to another account, or out: the devices that came by the one before go. */
+  syncRelayChanged(): void {
+    const account = this.syncRelay?.account ?? null
+    const away = (own: string | null): boolean => own !== null && own !== account
+    for (const connection of this.connections) {
+      if (away(connection.syncAccount)) void connection.close('other_account')
+    }
+    for (const session of this.sessions) {
+      if (away(session.syncAccount)) void session.close('other_account')
+    }
+    for (const [lane, own] of this.syncLanes) {
+      if (away(own)) void lane.close('other_account')
     }
   }
 
@@ -723,12 +759,14 @@ export class RemoteServer {
   startedDataLane(connection: DeviceConnection, lane: HostDataLane): void {
     this.connections.delete(connection)
     this.dataLanes.add(lane)
+    if (connection.syncAccount !== null) this.syncLanes.set(lane, connection.syncAccount)
     this.options.devices.connected(lane.device.id)
   }
 
   /** 数据面连接结束：从活跃集合移除并更新设备最近活跃时间。 */
   dataLaneEnded(lane: HostDataLane): void {
     if (!this.dataLanes.delete(lane)) return
+    this.syncLanes.delete(lane)
     this.options.devices.connected(lane.device.id)
   }
 
@@ -843,6 +881,8 @@ class DeviceConnection {
   private steps: Promise<void> = Promise.resolve()
   /** What the welcome proves to a device its own proof added. */
   accountProof: string | null = null
+  /** The account of the host's sync the device named; null for a device of its own account. */
+  syncAccount: string | null = null
 
   readonly acceptVia: AcceptVia
   readonly viaRelay: boolean
@@ -1127,7 +1167,9 @@ class DeviceConnection {
     const known = this.device ?? this.removed
     const account = hello.account ?? null
     const hostAccount = this.server.account
-    if (account !== null && hostAccount !== null && account !== hostAccount) {
+    if (account !== hostAccount && account === this.server.syncRelay?.account) {
+      this.syncAccount = account
+    } else if (account !== null && hostAccount !== null && account !== hostAccount) {
       // Neither a failed try at the code nor a request the owner hears of: the code stays open.
       if (this.device) this.server.options.devices.noteAccount(this.device.id, account)
       this.server.options.log(
@@ -1150,7 +1192,7 @@ class DeviceConnection {
     }
     this.device = device
     if (!joining) {
-      this.server.options.devices.noteAccount(device.id, account)
+      this.server.options.devices.noteAccount(device.id, this.keptAccount(hello))
       if (this.server.options.devices.notePlatform(device.id, hello.client.platform)) {
         this.device = this.server.options.devices.get(device.id) ?? device
       }
@@ -1165,7 +1207,7 @@ class DeviceConnection {
         device: { id: this.device.id, name: this.device.name },
         terminal: false,
         addresses: [],
-        ...(this.server.account !== null ? { account: this.server.account } : {}),
+        ...this.welcomeAccount(),
       }
       this.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
       const lane = new HostDataLane({
@@ -1280,7 +1322,7 @@ class DeviceConnection {
       model,
       kind,
       platform,
-      account: hello.account ?? null,
+      account: this.keptAccount(hello),
     })
     if (!added || this.state !== 'confirming') return null
     options.pairing.added(code, added)
@@ -1304,8 +1346,9 @@ class DeviceConnection {
     const { name, model } = hello.device
     const { kind, platform } = hello.client
     const key = Buffer.from(publicKey).toString('base64')
-    const account = hello.account ?? null
-    const accountKey = options.accountKey?.() ?? null
+    const account = this.keptAccount(hello)
+    const accountKey =
+      (this.syncAccount !== null ? this.server.syncRelay?.key : options.accountKey?.()) ?? null
     // A device the owner removed is asked about again, whatever it proves.
     const vouched =
       accountKey !== null &&
@@ -1356,6 +1399,17 @@ class DeviceConnection {
     requests.added(slot)
     this.discovery = null
     return added
+  }
+
+  /** The account the welcome names: the one the device came by, which it knows this host under. */
+  welcomeAccount(): { account?: string } {
+    const account = this.syncAccount ?? this.server.account
+    return account !== null ? { account } : {}
+  }
+
+  /** The account the device is kept with, none for sync's: it is no device of another's. */
+  private keptAccount(hello: Hello): string | null {
+    return this.syncAccount !== null ? null : (hello.account ?? null)
   }
 
   /** Closes the connection; a pairing one also spends one of its code's attempts. */
@@ -1670,7 +1724,7 @@ class DeviceSession {
   }
 
   private sendOwnRelay(initial: boolean): void {
-    if (this.state !== 'open') return
+    if (this.state !== 'open' || this.syncAccount !== null) return
     const message = this.server.options.regions?.ownMessage?.() ?? null
     if (!message) return
     const hasContent = Boolean(
@@ -1865,9 +1919,15 @@ class DeviceSession {
 
   /** Settles once the device has the move and everything before it, or cannot get them now. */
   relayMoved(relay: HostRelay | null): Promise<void> {
-    if (!this.live) return Promise.resolve()
+    // A device of sync's account keeps coming through that account's relay.
+    if (!this.live || this.syncAccount !== null) return Promise.resolve()
     this.send({ type: 'relay', relay } satisfies RelayMoved)
     return this.outbox.flush()
+  }
+
+  /** The account of the host's sync the device came by, null for a device of its own account. */
+  get syncAccount(): string | null {
+    return this.connection?.syncAccount ?? null
   }
 
   /** Whether the session runs on a connection that came through the relay. */
@@ -1940,12 +2000,13 @@ class DeviceSession {
   /** The welcome, straight on the channel ahead of everything the outbox sends again. */
   private welcome(connection: DeviceConnection, resumed: Welcome['resumed'] | null): void {
     if (this.resumable) this.token = this.server.issueToken(this, this.token)
-    this.regionsOffered = this.server.options.regions?.offered() === true
+    const bySync = connection.syncAccount !== null ? this.server.syncRelay : null
+    this.regionsOffered = !bySync && this.server.options.regions?.offered() === true
     this.readsRegions = this.regionsOffered && connection.readsRegions
     this.responseStream = connection.responseStream
     this.offersP2p = this.server.peers() !== null
     const clientId =
-      this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
+      this.server.account !== null && !bySync ? (this.server.options.clientId?.() ?? null) : null
     const daemon = this.server.options.daemon?.() ?? null
     const welcome: Welcome = {
       type: 'welcome',
@@ -1977,10 +2038,10 @@ class DeviceSession {
       device: { id: this.device.id, name: this.device.name },
       terminal: this.server.terminal,
       addresses: this.server.addresses,
-      ...this.server.relay(),
+      ...(bySync ? { relay: bySync.relay } : this.server.relay()),
       ...(this.token ? { resume: this.token } : {}),
       ...(resumed ? { resumed } : {}),
-      ...(this.server.account !== null ? { account: this.server.account } : {}),
+      ...connection.welcomeAccount(),
       ...(isClientId(clientId) ? { clientId } : {}),
       ...(daemon ? { daemon } : {}),
       ...(connection.accountProof ? { accountProof: connection.accountProof } : {}),

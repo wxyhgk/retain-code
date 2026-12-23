@@ -222,7 +222,8 @@ import {
 } from '../../common/node/remote-identity'
 import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from '../../common/node/clock-jump'
-import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
+import { RelayFeatures, RelayToken, readRelayFeatures } from '../../common/node/relay-token'
+import { SyncRelay } from '../../common/node/sync-relay'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from './own-relay'
 import {
   OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
@@ -1824,6 +1825,11 @@ async function start(): Promise<void> {
       (remoteHost.hosts?.length ?? 0) > 0,
     send: (token, relay) => remoteHost.setToken(token, relay),
   })
+  const syncRelay = new SyncRelay({
+    sync: () => syncAccountRef,
+    needed: () => settings.get().remote.enabled,
+    send: (relay) => remoteHost.setSyncRelay(relay),
+  })
   // Asks once per other client of the account whether to let it use this computer.
   const remoteOffers = new RemoteOffers({
     eligible: () =>
@@ -2315,7 +2321,10 @@ async function start(): Promise<void> {
       })
     },
     relayTokenReady: () => relayToken.ready(),
-    relayUnauthorized: (token) => relayToken.unauthorized(token),
+    relayUnauthorized: (token) => {
+      relayToken.unauthorized(token)
+      syncRelay.unauthorized(token)
+    },
     deviceKey: () => loadDeviceKey(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
     hostsKnown: async () => {
@@ -2491,9 +2500,13 @@ async function start(): Promise<void> {
         cloud: () => true,
         changed,
       }),
-    changed: () => void configSyncRef?.onAccountChanged(),
+    changed: () => {
+      void configSyncRef?.onAccountChanged()
+      syncRelay.update()
+    },
     keysChanged: () => {
       relayToken.update()
+      syncRelay.update()
       remoteHost.accountChanged()
     },
     log: configSyncLog,
@@ -2884,6 +2897,7 @@ async function start(): Promise<void> {
       syncAccount.account?.stop()
       syncShare.stop()
       relayToken.stop()
+      syncRelay.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
       await Promise.all([
         remoteHost.stop().then(() => agentHost.stop()),
@@ -3278,6 +3292,7 @@ async function start(): Promise<void> {
       remoteHost.userForwardsChanged()
       remoteHost.inboxChanged()
       relayToken.update()
+      syncRelay.update()
       agentHost.setLiveActivityEnabled(next.remote.enabled)
       void remoteHost.setEnabled(next.remote.enabled)
       idleSleepBlocker.setRemote(next.remote.enabled, next.remote.preventSleep)
@@ -3355,6 +3370,7 @@ async function start(): Promise<void> {
         account.onProxyChanged()
         syncAccount.account?.onProxyChanged()
         relayToken.resume()
+        syncRelay.resume()
       })
       void browserProxy.sync(next.proxy, next.browser.proxy)
       void browserProxy.ready().then(() => hostPartitions.upstreamChanged())
@@ -3456,6 +3472,7 @@ async function start(): Promise<void> {
       accountAvatars.resetRetryState()
       account.onProxyChanged()
       relayToken.resume()
+      syncRelay.resume()
     },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)
@@ -3688,6 +3705,7 @@ async function start(): Promise<void> {
     configSyncRef?.syncSoon()
     account.retryAvatar()
     relayToken.resume()
+    syncRelay.resume()
     remoteHost.resume()
   }
   clockJump = watchClockJump((jumpMs) => {
@@ -3704,6 +3722,7 @@ async function start(): Promise<void> {
   if (!cloudOn() && account.status().state !== 'signed-out') void account.signOut()
   if (accountInUse()) void account.syncClientName()
   relayToken.update()
+  syncRelay.update()
   if (start === 'hidden' || start === 'minimized') {
     remoteHost.setClientPace(HIDDEN_REMOTE_PACE_MS)
     deviceHost.setWindowsVisible(false)

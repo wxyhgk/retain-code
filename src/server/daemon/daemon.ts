@@ -111,7 +111,8 @@ import {
 } from '../../backend/main/themes'
 import { installDiscoveredMcp } from '../../backend/main/mcp-install'
 import { watchClockJump } from '../../common/node/clock-jump'
-import { RelayFeatures, RelayToken, readRelayFeatures } from '../../backend/main/relay-token'
+import { RelayFeatures, RelayToken, readRelayFeatures } from '../../common/node/relay-token'
+import { SyncRelay } from '../../common/node/sync-relay'
 import { nodeSystemNameForRun, nodeSystemReleaseForRun } from '../../common/node/system-name'
 import type { RemoteIdentity } from '../../common/node/remote-identity'
 import { SettingsStore } from '../../backend/main/settings'
@@ -909,6 +910,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   const hostName = (): string => settings.get().remote.name?.trim() || os.hostname()
   let account: Account | null = null
   let relayToken: RelayToken | null = null
+  let syncRelay: SyncRelay | null = null
   if (accountBase) {
     const accountLog = createLogger('account')
     const daemonDeviceId = (): Promise<string | undefined> =>
@@ -974,8 +976,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           api: new AccountApi(server, accountFetch),
           changed,
         }),
-      changed: () => void configSync?.onAccountChanged(),
-      keysChanged: () => hosts?.accountChanged(),
+      changed: () => {
+        void configSync?.onAccountChanged()
+        syncRelay?.update()
+      },
+      keysChanged: () => {
+        hosts?.accountChanged()
+        syncRelay?.update()
+      },
       log: accountLog,
     })
   }
@@ -1221,7 +1229,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       admin?.deviceJoined(device, via)
       log.info(`Device ${device.id} joined (${via})`)
     },
-    relayUnauthorized: (token) => relayToken?.unauthorized(token),
+    relayUnauthorized: (token) => {
+      relayToken?.unauthorized(token)
+      syncRelay?.unauthorized(token)
+    },
     syncPeerNotified: (notification) => configSync?.handleIncomingPeerNotification(notification),
     syncHandoffConfirm: (prompt) => configSync?.handleIncomingKeyHandoffConfirm(prompt),
     pluginSyncBackendsChanged: () => void configSync?.onPluginBackendsChanged(),
@@ -1240,6 +1251,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       send: (token, relay) => running.setToken(token, relay),
     })
   }
+  syncRelay = new SyncRelay({
+    sync: () => syncAccount,
+    needed: () => true,
+    send: (relay) => running.setSyncRelay(relay),
+  })
   const multiOwnDeps = () => ({
     list: () => settings.get().remote.ownRelays,
     keyOf: (id: string) => accessKeys[id] ?? null,
@@ -1722,11 +1738,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   running.start()
   if (signedIn()) void account?.syncClientName()
   relayToken?.update()
+  syncRelay.update()
   const clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
     account?.onResume(jumpMs)
     syncAccount?.account?.onResume(jumpMs)
     relayToken?.resume()
+    syncRelay?.resume()
     running.resume()
     configSync?.syncSoon()
   })
@@ -1876,6 +1894,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         updater.stop()
         configSync?.stop()
         relayToken?.stop()
+        syncRelay?.stop()
         account?.stop()
         syncAccount?.account?.stop()
         await Promise.all([nativePlugins.dispose(), running.stop()])

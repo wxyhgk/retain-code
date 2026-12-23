@@ -38,6 +38,7 @@ import type {
   MainToDeviceHost,
   DeviceHostToMain,
   OwnRelayInit,
+  SyncRelayInit,
   RelayInit,
   RemoteHostStatus,
   RemoteHostToMain,
@@ -356,6 +357,8 @@ export class Hosts {
   private token: string | null = null
   /** The relay token the relays get in its place, once the main relay takes them. */
   private relayToken: string | null = null
+  /** The relay of the account sync goes by, as set last. */
+  private syncRelay: SyncRelayInit | null = null
   /** The language the hosts were last told, for the text they write. */
   private sentLocale: Locale
   /** The relay, as the remote host was last told, in JSON. */
@@ -698,6 +701,7 @@ export class Hosts {
         ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
         ...this.sentAccount(),
         discoverable: this.initDiscoverable(),
+        syncRelay: this.syncRelay,
         ...(options.daemonInfo ? { daemonInfo: options.daemonInfo } : {}),
       }),
       shutdownMessage: { type: 'remote-host:shutdown', reason: 'stopping' },
@@ -1222,6 +1226,13 @@ export class Hosts {
     this.account = this.options.accountId?.() ?? null
     this.accountKey = this.options.accountKey?.() ?? null
     return { account: this.account, accountKey: this.accountKey }
+  }
+
+  /** The relay of the account sync goes by, with a fresh token, or null for none. */
+  setSyncRelay(relay: SyncRelayInit | null): void {
+    if (JSON.stringify(relay) === JSON.stringify(this.syncRelay)) return
+    this.syncRelay = relay
+    this.remote.post({ type: 'remote-host:sync-relay', relay })
   }
 
   /** The daemon signed in to another account, or out: the remote and agent hosts hear it. */

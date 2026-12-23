@@ -226,8 +226,8 @@ Commands:
   sync auto-trust on|off       Auto-approve paired device key handoff over Noise
   sync gate on|off             Require explicit approval for synced executable assets
   sync reset --yes             Reset the encrypted remote sync vault and increment generation
-  sync sign-in --server <url>  Sync with an account on your own server, asked for as at login; the
-                               account this computer connects by stays as it is
+  sync sign-in --server <url>  Sync with an account on your own server, asked for as at login; its
+                               web client reaches this computer too, whose own account stays
   sync sign-out                Leave that account and turn sync off
 
 Options:
