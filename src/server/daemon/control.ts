@@ -49,6 +49,7 @@ import {
 } from '@shared/report'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RelayReport } from '@shared/remote/status'
+import type { UpdateStatus } from '@shared/updates'
 import type { OwnRelayCheck } from '@shared/remote/own-relay'
 import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import { connectPort, listenPorts } from '@shared/socket-port'
@@ -145,6 +146,12 @@ export interface ControlCalls {
   status: { params: undefined; result: DaemonStatus }
   /** 查询当前活跃会话、活跃内置终端与残留服务 cgroup 后台进程，供重启前确认使用。 */
   'busy.get': { params: { excludePids?: number[] } | undefined; result: DaemonBusyWorkReport }
+  /**
+   * Looks for this app's newest release and starts updating to it: once nothing runs, or at once
+   * when `force` says so.
+   */
+  'update.start': { params: { force: boolean }; result: UpdateStatus }
+  'update.status': { params: undefined; result: UpdateStatus }
   /** A host's socket, for a port of its own; the terminal host starts on the first ask. */
   'host.socket': { params: { host: HostName }; result: { path: string } }
   'devices.list': { params: undefined; result: DeviceSummary[] }
@@ -424,6 +431,14 @@ function newDevice(raw: unknown): NewDevice {
 
 const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   status: none,
+  'update.start': (raw) => {
+    const { force } = record(raw)
+    if (typeof force !== 'boolean') {
+      throw new ControlError('invalid_params', 'force must be true or false')
+    }
+    return { force }
+  },
+  'update.status': none,
   'busy.get': (raw) => {
     if (raw === undefined || raw === null) return undefined
     const { excludePids } = record(raw)

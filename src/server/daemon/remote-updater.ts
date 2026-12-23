@@ -25,6 +25,7 @@ import type { ProxySettings } from '@shared/settings'
 import {
   restartWaitsFor,
   summarizeBusyTerminalDetails,
+  RELEASES_URL,
   updateConfirmationChoices,
   type UpdateBusySummary,
   type UpdateChannel,
@@ -36,6 +37,7 @@ import {
   type UpdateStatus,
 } from '@shared/updates'
 import type { RunningWork } from '@shared/ipc'
+import replaceScript from '../../../tools/daemon/replace.sh?raw'
 import { quotePosix } from '../../common/node/quote'
 import { applyProxy } from '../../backend/agent-host/system/shell-env'
 import type { AdminUpdates } from '../../backend/main/host-admin'
@@ -48,6 +50,7 @@ import {
   type DownloadedPackage,
   type DownloadPackageOptions,
 } from './package-download'
+import { isNewerRelease, newestDaemonRelease, unpackDaemon } from './product-update'
 import { SYSTEMD_UNIT } from './service'
 import type { SignedRelease } from './signed-release'
 import {
@@ -71,6 +74,8 @@ const log = createLogger('daemon-updater')
 
 const BUSY_TIMEOUT_MS = 2_000
 const IDLE_POLL_MS = 2_000
+/** An update nobody asked for may wait for hours. */
+const UNATTENDED_POLL_MS = 10_000
 const INSTALL_FLUSH_MS = 150
 /**
  * 重启阶段超时兜底时长：略短于桌面端 90s `FLEET_RESTART_TIMEOUT_MS`，
@@ -118,6 +123,8 @@ export interface DaemonBusyWork {
   terminals: BusyTerminal[]
   /** Linux systemd 服务以 KillMode=mixed 运行时为 true，重启会终止 cgroup 内全部残留进程。 */
   systemdCgroupKill?: boolean
+  /** A host that runs did not say in time what it is doing. */
+  unknown?: boolean
 }
 
 export interface InstallExitResult {
@@ -179,6 +186,12 @@ export interface DaemonUpdaterDeps {
   bundleDir: string
   /** True when the daemon runs under launchd/systemd so install.sh restarts the service cleanly. */
   service: boolean
+  /**
+   * Takes updates from this app's own releases, which `version` is one of. Without the service,
+   * `arguments` are what the daemon is started again with; null in someone's terminal, whose
+   * program is not replaced under them.
+   */
+  product?: { arguments: string[] | null } | null
   env: NodeJS.ProcessEnv
   platform?: NodeJS.Platform
   arch?: string
@@ -631,11 +644,13 @@ export class DaemonUpdater implements AdminUpdates {
   private readonly githubBetaCache: GitHubBetaCache = { etag: null, version: null }
   private lastChannel: UpdateChannel
   private stopped = false
+  /** What to do about running work without asking anyone, for this update. */
+  private unattended: 'whenIdle' | 'now' | null = null
 
   constructor(private readonly deps: DaemonUpdaterDeps) {
     this.versionsDir = installedVersions(deps.bundleDir)
     const installed = this.versionsDir !== null
-    this.supported = installed && deps.service
+    this.supported = installed && (deps.service || Boolean(deps.product?.arguments))
     this.lastChannel = this.channel()
     this.status = this.supported
       ? {
@@ -751,6 +766,18 @@ export class DaemonUpdater implements AdminUpdates {
     return run
   }
 
+  /** Whether an update nobody asked for waits for running work to end. */
+  get waitsByItself(): boolean {
+    return this.unattended === 'whenIdle' && this.isBusyPhase(this.status.phase)
+  }
+
+  /** Updates without a question: once nothing at all runs, or at once whatever does. */
+  updateWhenIdle(force = false): UpdateStatus {
+    const status = this.startRemoteDownload({ kind: 'local', deviceId: null, deviceName: null })
+    if (this.isBusyPhase(status.phase)) this.unattended = force ? 'now' : 'whenIdle'
+    return status
+  }
+
   startRemoteDownload(initiator: UpdateInitiator): UpdateStatus {
     if (!this.supported) return this.getStatus()
     if (
@@ -769,6 +796,7 @@ export class DaemonUpdater implements AdminUpdates {
 
     const requestId = randomUUID()
     const token = ++this.downloadToken
+    this.unattended = null
     this.abortActiveDownload()
     this.clearIdleWatch()
     this.clearRestartWatch()
@@ -810,6 +838,7 @@ export class DaemonUpdater implements AdminUpdates {
 
     const requestId = randomUUID()
     const token = ++this.downloadToken
+    this.unattended = null
     this.abortActiveDownload()
     this.clearIdleWatch()
     this.clearRestartWatch()
@@ -866,23 +895,12 @@ export class DaemonUpdater implements AdminUpdates {
 
     // Wait for running sessions and busy terminals to settle before restarting the daemon service.
     const token = ++this.downloadToken
+    this.unattended = null
     this.clearIdleWatch()
-    this.idleConfirmStreak = 0
-    this.setStatus({
-      ...this.status,
-      state: { kind: 'ready', version: verified.version },
-      phase: 'waiting_for_idle',
-      requestId,
-      initiator,
-      confirmation: null,
-      restartWhenIdle: {
-        sessions: confirmation.busy.waitableSessions,
-        ...(confirmation.busy.terminals > 0 ? { terminals: confirmation.busy.terminals } : {}),
-      },
-      outcome: null,
-      progress: null,
+    this.waitForIdle(token, requestId, initiator, verified, {
+      sessions: confirmation.busy.waitableSessions,
+      ...(confirmation.busy.terminals > 0 ? { terminals: confirmation.busy.terminals } : {}),
     })
-    this.startIdleWatch(token, requestId, initiator, verified)
     return this.getStatus()
   }
 
@@ -947,7 +965,38 @@ export class DaemonUpdater implements AdminUpdates {
   }
 
   private sources(): string[] {
+    if (this.deps.product) return [RELEASES_URL]
     return resolveReleaseSources(this.deps.env[RELEASES_ENV], this.deps.releaseOptions())
+  }
+
+  private newer(a: string, b: string): boolean {
+    return this.deps.product ? isNewerRelease(a, b) : isNewer(a, b)
+  }
+
+  private newestOwn(signal?: AbortSignal): ReturnType<typeof newestDaemonRelease> {
+    return newestDaemonRelease({
+      fetch: (input, init) =>
+        this.deps.fetch(input, {
+          ...init,
+          ...(signal
+            ? { signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }
+            : {}),
+        }),
+      userAgent: this.userAgent(),
+      platform: this.platform(),
+      arch: this.arch(),
+    })
+  }
+
+  /** This app's newest release, as `latestRelease` answers for Kettu's. */
+  private async ownRelease(
+    signal: AbortSignal,
+  ): Promise<Awaited<ReturnType<typeof latestRelease>>> {
+    const { version, fileName, sha256 } = await this.newestOwn(signal)
+    if (!isNewerRelease(version, this.deps.version)) return { version, release: null, source: null }
+    if (!sha256) throw new Error(`The release ${version} has no ${fileName} yet`)
+    const checksums = `${sha256}  ${fileName}\n`
+    return { version, release: { script: replaceScript, checksums }, source: RELEASES_URL }
   }
 
   private channel(): UpdateChannel {
@@ -1012,14 +1061,16 @@ export class DaemonUpdater implements AdminUpdates {
 
     for (const source of releases) {
       try {
-        const version = await latestVersion({
-          releases: source,
-          channel: this.channel(),
-          githubBetaCache: this.githubBetaCache,
-          userAgent: ua,
-          fetch: this.deps.fetch,
-        })
-        if (isNewer(this.deps.version, version)) continue
+        const version = this.deps.product
+          ? (await this.newestOwn()).version
+          : await latestVersion({
+              releases: source,
+              channel: this.channel(),
+              githubBetaCache: this.githubBetaCache,
+              userAgent: ua,
+              fetch: this.deps.fetch,
+            })
+        if (!this.deps.product && isNewer(this.deps.version, version)) continue
         foundVersion = version
         break
       } catch (error) {
@@ -1031,7 +1082,8 @@ export class DaemonUpdater implements AdminUpdates {
 
     if (foundVersion === null) {
       const message = lastError instanceof Error ? lastError.message : 'Could not check for updates'
-      const githubUnreachable = releases.length === 1 && releases[0] === RELEASES
+      const githubUnreachable =
+        releases.length === 1 && (releases[0] === RELEASES || releases[0] === RELEASES_URL)
       this.setStatus({
         ...this.status,
         state: {
@@ -1047,7 +1099,7 @@ export class DaemonUpdater implements AdminUpdates {
       return this.getStatus()
     }
 
-    if (isNewer(foundVersion, this.deps.version)) {
+    if (this.newer(foundVersion, this.deps.version)) {
       if (
         this.verified &&
         this.verified.version === foundVersion &&
@@ -1122,17 +1174,19 @@ export class DaemonUpdater implements AdminUpdates {
     try {
       const sources = this.sources()
       const ua = this.userAgent()
-      const result = await latestRelease({
-        version: this.deps.version,
-        releases: sources,
-        channel: this.channel(),
-        githubBetaCache: this.githubBetaCache,
-        userAgent: ua,
-        fetch: this.deps.fetch,
-        keys: this.deps.keys,
-        signal,
-        write: (text) => log.info(text.trim()),
-      })
+      const result = this.deps.product
+        ? await this.ownRelease(signal)
+        : await latestRelease({
+            version: this.deps.version,
+            releases: sources,
+            channel: this.channel(),
+            githubBetaCache: this.githubBetaCache,
+            userAgent: ua,
+            fetch: this.deps.fetch,
+            keys: this.deps.keys,
+            signal,
+            write: (text) => log.info(text.trim()),
+          })
       if (this.stopped || token !== this.downloadToken || signal.aborted) return
       if (!result.release || !result.source) {
         this.discardVerified()
@@ -1169,7 +1223,7 @@ export class DaemonUpdater implements AdminUpdates {
       })
 
       const packageSources = orderPackageSources(result.source, sources)
-      const downloaded = await downloadVerifiedPackage({
+      let downloaded: DownloadedPackage = await downloadVerifiedPackage({
         version: result.version,
         fileName,
         expectedSha256,
@@ -1209,6 +1263,13 @@ export class DaemonUpdater implements AdminUpdates {
           })
         },
       })
+
+      if (this.deps.product && this.versionsDir) {
+        const archive = downloaded
+        downloaded = await unpackDaemon(archive.filePath, this.versionsDir)
+          .then((unpacked) => ({ ...archive, ...unpacked }))
+          .finally(() => rm(archive.stageDir, { recursive: true, force: true }).catch(() => {}))
+      }
 
       if (this.stopped || token !== this.downloadToken || signal.aborted) {
         await rm(downloaded.stageDir, { recursive: true, force: true }).catch(() => {})
@@ -1250,6 +1311,14 @@ export class DaemonUpdater implements AdminUpdates {
     initiator: UpdateInitiator,
     verified: StagedRelease,
   ): Promise<void> {
+    if (this.unattended === 'whenIdle') {
+      this.waitForIdle(token, requestId, initiator, verified, { sessions: 0 })
+      return
+    }
+    if (this.unattended === 'now') {
+      this.launchInstall(token, requestId, initiator, verified)
+      return
+    }
     let work: DaemonBusyWork
     try {
       work = await this.deps.busyWork(BUSY_TIMEOUT_MS)
@@ -1285,24 +1354,47 @@ export class DaemonUpdater implements AdminUpdates {
     this.launchInstall(token, requestId, initiator, verified)
   }
 
+  private waitForIdle(
+    token: number,
+    requestId: string,
+    initiator: UpdateInitiator,
+    verified: StagedRelease,
+    waiting: { sessions: number; terminals?: number },
+  ): void {
+    this.idleConfirmStreak = 0
+    this.setStatus({
+      ...this.status,
+      state: { kind: 'ready', version: verified.version },
+      phase: 'waiting_for_idle',
+      requestId,
+      initiator,
+      confirmation: null,
+      restartWhenIdle: waiting,
+      outcome: null,
+      progress: null,
+    })
+    this.startIdleWatch(token, requestId, initiator, verified)
+  }
+
   private startIdleWatch(
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
     verified: StagedRelease,
   ): void {
-    const pollMs = this.deps.idlePollMs ?? IDLE_POLL_MS
+    // Nobody said yes to an update of its own, so it ends no work, not even a background process.
+    const whole = this.unattended === 'whenIdle'
+    const pollMs = this.deps.idlePollMs ?? (whole ? UNATTENDED_POLL_MS : IDLE_POLL_MS)
     const poll = async (): Promise<void> => {
       if (this.stopped || token !== this.downloadToken || this.idleChecking) return
       this.idleChecking = true
       try {
-        const work = await this.deps.busyWork(BUSY_TIMEOUT_MS).catch(() => ({
-          sessions: [],
-          terminals: [],
-        }))
-        if (this.stopped || token !== this.downloadToken) return
+        const work = await this.deps
+          .busyWork(BUSY_TIMEOUT_MS)
+          .catch((): DaemonBusyWork | null => (whole ? null : { sessions: [], terminals: [] }))
+        if (!work || (whole && work.unknown) || this.stopped || token !== this.downloadToken) return
         const busy = summarizeBusy(work)
-        if (!hasWaitableWork(busy)) {
+        if (whole ? !hasBusyWork(busy) : !hasWaitableWork(busy)) {
           this.idleConfirmStreak++
           if (this.idleConfirmStreak >= 2) {
             this.clearIdleWatch()
@@ -1313,7 +1405,7 @@ export class DaemonUpdater implements AdminUpdates {
           this.idleConfirmStreak = 0
         }
         const nextWait = {
-          sessions: busy.waitableSessions,
+          sessions: whole ? busy.sessions : busy.waitableSessions,
           ...(busy.terminals > 0 ? { terminals: busy.terminals } : {}),
         }
         const prev = this.status.restartWhenIdle
@@ -1418,34 +1510,36 @@ export class DaemonUpdater implements AdminUpdates {
           : typeof ownRelayInput === 'string' && ownRelayInput
             ? [ownRelayInput]
             : []
-        const { fullEnv, overrides } = buildDaemonInstallEnv({
-          baseEnv: this.deps.env,
-          proxy: this.proxySettings(),
-          platform: this.platform(),
-          checksums: verified.release.checksums,
-          sources: this.sources(),
-          packageFile,
-          ownRelayUrl: ownRelayUrls[0] ?? null,
-          ...(ownRelayUrls.length > 0 ? { ownRelayUrls } : {}),
-        })
+        // Ours downloads nothing, and starts a daemon that must find the variables as they were.
+        const { fullEnv, overrides } = this.deps.product
+          ? { fullEnv: this.deps.env, overrides: {} }
+          : buildDaemonInstallEnv({
+              baseEnv: this.deps.env,
+              proxy: this.proxySettings(),
+              platform: this.platform(),
+              checksums: verified.release.checksums,
+              sources: this.sources(),
+              packageFile,
+              ownRelayUrl: ownRelayUrls[0] ?? null,
+              ...(ownRelayUrls.length > 0 ? { ownRelayUrls } : {}),
+            })
+        const args = this.deps.product
+          ? this.replaceArguments(verified.version, packageFile)
+          : ['--version', verified.version]
 
         let handle: InstallExecutionHandle | void
         if (this.deps.runInstall) {
-          handle = await this.deps.runInstall(
-            verified.release.script,
-            ['--version', verified.version],
-            overrides,
-          )
+          handle = await this.deps.runInstall(verified.release.script, args, overrides)
         } else {
           // 移交暂存包所有权给 detached 安装脚本，避免旧守护进程收到 SIGTERM 停机时误删正在解压的包。
           verified.staged = null
           handle = await spawnDetachedInstallScript(
             verified.release.script,
-            ['--version', verified.version],
+            args,
             overrides,
             fullEnv,
             {
-              packageFile,
+              ...(this.deps.product ? {} : { packageFile }),
               logDir: this.deps.logDir,
               tmpDir: this.deps.tmpDir,
               version: verified.version,
@@ -1516,6 +1610,12 @@ export class DaemonUpdater implements AdminUpdates {
       }
     }
     void run()
+  }
+
+  private replaceArguments(version: string, unpacked: string | undefined): string[] {
+    if (!unpacked) throw new Error('The new daemon is no longer unpacked')
+    const mode = this.deps.service ? ['service'] : ['foreground', ...this.deps.product!.arguments!]
+    return [path.dirname(this.deps.bundleDir), unpacked, version, String(process.pid), ...mode]
   }
 
   private cancelWithOutcome(

@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compareReleaseVersions, RELEASES_URL, releaseUrl } from '@shared/updates'
 import { cleanUpdates, replaceApp, updateFileOf } from './product-install'
-import { downloadReleaseFile, newestRelease } from './product-releases'
+import { newestRelease } from '../../common/node/product-releases'
+import { downloadReleaseFile } from './product-releases'
 
 const BYTES = Buffer.from('a disk image')
 const SHA = createHash('sha256').update(BYTES).digest('hex')

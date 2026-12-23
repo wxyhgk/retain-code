@@ -2544,7 +2544,7 @@
     },
     "automatic": {
       "name": "Automatic updates",
-      "description": "When new versions download, and when they install.",
+      "description": "When new versions download, and when they install. A background service without a window installs them once nothing runs.",
       "download": "Download, install on quit",
       "restart": "Download, install when I restart",
       "notify": "Ask before downloading",

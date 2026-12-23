@@ -156,8 +156,10 @@ import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-pl
 import { keyPath, SERVICE_ENV } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
+import { AutomaticUpdates } from './automatic-updates'
+import { failedToStart } from './product-update'
 import { DaemonUpdater } from './remote-updater'
-import { RELEASES_ENV } from './update'
+import { installedVersions, RELEASES_ENV } from './update'
 import { readSshPort, writeSshPort } from './ssh-port'
 import { createStorageCleanupService } from '../../backend/main/storage-cleanup'
 
@@ -363,7 +365,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   const collectBusyWork = async (
     timeoutMs: number,
     excludePids?: readonly number[],
-  ): Promise<DaemonBusyWorkReport> => {
+  ): Promise<DaemonBusyWorkReport & { unknown: boolean }> => {
     const runningHosts = hosts
     const isService = options.env[SERVICE_ENV] === '1'
     const [sessions, terminalResult] = runningHosts
@@ -387,15 +389,34 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       alreadyReportedPids,
       excludePids,
     })
+    const terminalRuns = runningHosts?.status().terminal.state === 'ready'
     return {
-      sessions,
+      sessions: sessions ?? [],
+      unknown: sessions === null || (terminalRuns && !terminalResult.covered),
       terminals: mergeBusyTerminals(terminalResult.terminals, cgroup.processes),
       systemdCgroupKill: cgroup.inServiceCgroup,
     }
   }
 
+  let ownUpdates: DaemonUpdater | null = null
+  const ownUpdater = (): DaemonUpdater => {
+    if (!ownUpdates?.supported) {
+      throw new ControlError(
+        'unavailable',
+        'This daemon cannot update itself: it runs in a terminal, a container or from a build',
+      )
+    }
+    return ownUpdates
+  }
   const handlers: ControlHandlers = {
     status: async () => status(),
+    'update.start': async ({ force }) => {
+      const updates = ownUpdater()
+      const status = await updates.check()
+      const { kind } = status.state
+      return kind === 'available' || kind === 'ready' ? updates.updateWhenIdle(force) : status
+    },
+    'update.status': async () => ownUpdater().getStatus(),
     'busy.get': async (params) => collectBusyWork(2_000, params?.excludePids),
     'host.socket': async ({ host }) => {
       try {
@@ -1531,12 +1552,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   void configSync.start().catch((error: unknown) => {
     configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
   })
+  // Kettu's releases would replace this daemon with Kettu's, so they are only for an owner who names
+  // the place to take them from.
+  const ownReleases = !options.env[RELEASES_ENV]
+  const inTerminal = process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY
   const updater = new DaemonUpdater({
-    version: options.version,
+    version: ownReleases ? PRODUCT_RELEASE : options.version,
     bundleDir: options.bundleDir,
-    // Kettu's own releases would replace this daemon with Kettu's, so it updates itself only from
-    // a place the owner names.
-    service: options.env[SERVICE_ENV] === '1' && Boolean(options.env[RELEASES_ENV]),
+    service: options.env[SERVICE_ENV] === '1',
+    product: ownReleases ? { arguments: inTerminal ? null : process.argv.slice(2) } : null,
     env: options.env,
     proxy: () => settings.get().proxy,
     ownRelayUrl: () => ownRelayBypassUrls(settings.get()),
@@ -1554,6 +1578,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
     onChanged: (next) => admin?.updatesChanged(next),
   })
+  const versionsDir = installedVersions(options.bundleDir)
+  const automaticUpdates = new AutomaticUpdates({
+    updater,
+    enabled: () => {
+      const { automatic } = settings.get().updates
+      return ownReleases && (automatic === 'download' || automatic === 'restart')
+    },
+    failed: async (version) => versionsDir !== null && failedToStart(versionsDir, version),
+  })
+  automaticUpdates.start()
+  if (ownReleases) ownUpdates = updater
   const daemonVersionsDir =
     path.basename(path.dirname(options.bundleDir)) === 'versions'
       ? path.dirname(options.bundleDir)
@@ -1679,7 +1714,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     configSync?.syncSoon()
     if (changed.has('diagnostics')) applyVerbose()
     if (changed.has('remote')) void account?.syncClientName()
-    if (changed.has('updates')) updater.settingsChanged(changed)
+    if (changed.has('updates')) {
+      updater.settingsChanged(changed)
+      automaticUpdates.settingsChanged()
+    }
   })
   running.start()
   if (signedIn()) void account?.syncClientName()
@@ -1834,6 +1872,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         stopping = true
         log.info('Stopping')
         clockJump.stop()
+        automaticUpdates.stop()
         updater.stop()
         configSync?.stop()
         relayToken?.stop()

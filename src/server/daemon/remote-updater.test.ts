@@ -1,12 +1,18 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync } from 'node:fs'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { UpdateChannel, UpdateStatus } from '@shared/updates'
+import {
+  PRODUCT_RELEASES_API_URL,
+  RELEASES_URL,
+  type UpdateChannel,
+  type UpdateStatus,
+} from '@shared/updates'
 import type { SettingsSection } from '../../backend/main/settings-schema'
-import { DaemonUpdater } from './remote-updater'
+import { DaemonUpdater, type DaemonBusyWork } from './remote-updater'
 import { keyPair, releasesFetch, signedFiles } from './testing/releases'
 import { daemonPackageFile, RELEASES_ENV } from './update'
 
@@ -289,5 +295,100 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
     updater.settingsChanged(new Set<SettingsSection>(['updates']))
     expect(changes).toHaveLength(0)
     expect(requests).toHaveLength(0)
+  })
+})
+
+describe("DaemonUpdater on this app's own releases", () => {
+  const VERSION = '2026.12.24'
+  const FILE = daemonPackageFile('linux', 'x64')
+
+  async function packageBytes(): Promise<Buffer> {
+    const dir = await makeTempDir('kettu-daemon-updater-package-')
+    const bin = path.join(dir, 'kettu-daemon-linux-x64', 'bin')
+    await mkdir(bin, { recursive: true })
+    await writeFile(path.join(bin, 'kettu'), '#!/bin/sh\necho 0.1.83\n', { mode: 0o755 })
+    const archive = path.join(dir, FILE)
+    execFileSync('tar', ['-czf', archive, '-C', dir, 'kettu-daemon-linux-x64'])
+    return readFileSync(archive)
+  }
+
+  async function start(options: { sha256?: string; busyWork: () => Promise<DaemonBusyWork> }) {
+    const bundleDir = await makeInstalledBundle('0.1.75')
+    const bytes = await packageBytes()
+    const sha256 = options.sha256 ?? createHash('sha256').update(bytes).digest('hex')
+    const url = `${RELEASES_URL}/download/${VERSION}/${FILE}`
+    const requests: string[] = []
+    const installs: { script: string; args: string[] }[] = []
+    const updater = new DaemonUpdater({
+      version: '2026.12.23',
+      bundleDir,
+      service: false,
+      product: { arguments: ['run'] },
+      env: {},
+      platform: 'linux',
+      arch: 'x64',
+      tmpDir: await makeTempDir('kettu-daemon-updater-tmp-'),
+      releaseOptions: () => ({ cloudEnabled: true, source: 'auto' }),
+      fetch: (async (input: string | URL | Request) => {
+        requests.push(String(input))
+        if (String(input).startsWith(PRODUCT_RELEASES_API_URL)) {
+          const assets = [{ name: FILE, browser_download_url: url, digest: `sha256:${sha256}` }]
+          return Response.json([{ tag_name: VERSION, assets }])
+        }
+        return String(input) === url
+          ? new Response(new Uint8Array(bytes))
+          : new Response('', { status: 404 })
+      }) as typeof fetch,
+      busyWork: options.busyWork,
+      runInstall: async (script, args) => void installs.push({ script, args }),
+      idlePollMs: 5,
+      installFlushMs: 0,
+      onChanged: () => {},
+    })
+    activeUpdaters.push(updater)
+    return { updater, bundleDir, installs, requests }
+  }
+
+  const idle = (): Promise<DaemonBusyWork> => Promise.resolve({ sessions: [], terminals: [] })
+
+  it('puts the unpacked package in place of the one installed, asking only our repository', async () => {
+    const t = await start({ busyWork: idle })
+    t.updater.updateWhenIdle()
+    await waitFor(() => t.installs.length > 0, 10_000)
+    const [target, unpacked, ...rest] = t.installs[0]!.args
+    expect(target).toBe(path.dirname(t.bundleDir))
+    expect(existsSync(path.join(unpacked!, 'bin', 'kettu'))).toBe(true)
+    expect(rest).toEqual([VERSION, String(process.pid), 'foreground', 'run'])
+    expect(t.requests.every((url) => url.includes('/wxyhgk/retain-code/'))).toBe(true)
+  })
+
+  it('refuses a package whose bytes are not those GitHub lists', async () => {
+    const t = await start({ busyWork: idle, sha256: 'a'.repeat(64) })
+    t.updater.updateWhenIdle()
+    await waitFor(() => t.updater.getStatus().phase === 'failed', 10_000)
+    expect(t.installs).toHaveLength(0)
+    expect(readdirSync(path.dirname(path.dirname(t.bundleDir)))).toEqual(['0.1.75'])
+  })
+
+  it('ends no work by itself, nor while it cannot tell what runs', async () => {
+    const pid = 4242
+    let work = (): Promise<DaemonBusyWork> =>
+      Promise.resolve({
+        sessions: [],
+        terminals: [{ id: 't', title: 'job', command: 'job', background: true, pid }],
+      } as unknown as DaemonBusyWork)
+    const t = await start({ busyWork: () => work() })
+    t.updater.updateWhenIdle()
+    await waitFor(() => t.updater.getStatus().restartWhenIdle?.terminals === 1, 10_000)
+    const answers = [
+      () => Promise.reject(new Error('timed out')),
+      () => Promise.resolve({ sessions: [], terminals: [], unknown: true }),
+    ]
+    for (work of answers) {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(t.installs).toHaveLength(0)
+    }
+    work = idle
+    await waitFor(() => t.installs.length > 0, 10_000)
   })
 })

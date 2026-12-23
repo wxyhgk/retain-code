@@ -47,6 +47,8 @@ async function startProxyControl(
   }
   const handlers: ControlHandlers = {
     status: stub,
+    'update.start': stub,
+    'update.status': stub,
     'busy.get': stub,
     'host.socket': stub,
     'devices.list': stub,

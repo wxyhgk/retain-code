@@ -10,7 +10,6 @@ import { parsePasswordSignIn } from '@shared/account-password'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import { PRODUCT_NAME } from '@shared/product'
-import { RELEASES_URL } from '@shared/updates'
 import { addressText } from '@shared/remote/address'
 import type { OwnRelayProblem } from '@shared/remote/own-relay'
 import {
@@ -167,6 +166,9 @@ async function confirmServiceRestart(
 }
 
 const RELAY_READY_WAIT_MS = 3_000
+const UPDATE_CHECK_WAIT_MS = 30_000
+/** The new daemon has 45 s to come up, and the old one as long again to come back. */
+const UPDATE_RESTART_WAIT_MS = 150_000
 
 /** Waits briefly for a just-enabled relay to finish connecting so pairing links carry it. */
 async function waitForRelay(client: ControlClient, signal: AbortSignal): Promise<RelayReport> {
@@ -659,6 +661,55 @@ async function runInstallScript(
     })
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+}
+
+/** Has the running daemon update itself to this app's newest release, and tells how it goes. */
+async function updateOwn(
+  socket: string,
+  running: DaemonStatus | null,
+  force: boolean,
+): Promise<number> {
+  if (!running) {
+    throw new Failure(`The ${PRODUCT_NAME} daemon updates itself while it runs; start it first`)
+  }
+  let status = await callControl(socket, 'update.start', { force }, UPDATE_CHECK_WAIT_MS)
+  let shown = ''
+  for (;;) {
+    const { phase, state } = status
+    if (state.kind === 'error') throw new Failure(state.message)
+    if (phase === 'idle') {
+      out(`The ${PRODUCT_NAME} daemon ${status.current} is up to date.\n`)
+      return 0
+    }
+    if (phase === 'cancelled') throw new Failure('The update was stopped')
+    const version = 'version' in state ? state.version : ''
+    if (phase === 'restarting') {
+      out(`Restarting into ${version}\n`)
+      const done = await until(async () => {
+        const next = await statusOf(socket)
+        return next && !next.stopping && next.pid !== running.pid ? next : null
+      }, UPDATE_RESTART_WAIT_MS)
+      if (done?.release !== version) {
+        throw new Failure(`${version} did not start; ${done?.release ?? 'nothing'} runs`)
+      }
+      out(`The ${PRODUCT_NAME} daemon ${version} is running (pid ${done.pid}).\n`)
+      return 0
+    }
+    const { sessions = 0, terminals = 0 } = status.restartWhenIdle ?? {}
+    if (phase === 'waiting_for_idle' && sessions + terminals > 0) {
+      out(
+        `${version} is downloaded and installs by itself once nothing runs ` +
+          `(${sessions} sessions and ${terminals} terminals do now); --force ends them.\n`,
+      )
+      return 0
+    }
+    const line =
+      phase === 'downloading' ? `Downloading ${version}: ${status.progress ?? 0}%` : `Checking`
+    if (line !== shown) out(`${line}\n`)
+    shown = line
+    await delay(1000)
+    status = await callControl(socket, 'update.status', undefined)
   }
 }
 
@@ -1306,14 +1357,10 @@ async function run(
     }
 
     case 'update': {
-      // Kettu's own releases would replace this daemon with Kettu's, and this app's are not signed
-      // with the key an update is checked against.
-      if (!process.env[RELEASES_ENV]) {
-        throw new Failure(
-          `The ${PRODUCT_NAME} daemon cannot update itself yet; its packages are at ${RELEASES_URL}`,
-        )
-      }
       const running = await statusOf(socket)
+      // Kettu's releases would replace this daemon with Kettu's, so they are only for an owner who
+      // names the place to take them from; the daemon itself takes this app's.
+      if (!process.env[RELEASES_ENV]) return updateOwn(socket, running, command.force)
       const serviceInstalled = await access(serviceFile(service)).then(
         () => true,
         () => false,

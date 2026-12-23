@@ -1429,19 +1429,19 @@ export class Hosts {
     })
   }
 
-  /** Working sessions on the agent host, or none when unavailable or silent past `timeoutMs`. */
-  busySessions(timeoutMs: number): Promise<BusySession[]> {
+  /** Working sessions on the agent host, none while it does not run, or null when it stays silent. */
+  busySessions(timeoutMs: number): Promise<BusySession[] | null> {
     if (this.agent.state !== 'ready') return Promise.resolve([])
     const requestId = this.nextAgentBusy++
     return new Promise((resolve) => {
-      const done = (sessions: BusySession[]): void => {
+      const done = (sessions: BusySession[] | null): void => {
         clearTimeout(timer)
         this.agentBusyRequests.delete(requestId)
         resolve(sessions)
       }
-      const timer = setTimeout(() => done([]), timeoutMs)
+      const timer = setTimeout(() => done(null), timeoutMs)
       this.agentBusyRequests.set(requestId, done)
-      if (!this.agent.post({ type: 'host:busy-request', requestId })) done([])
+      if (!this.agent.post({ type: 'host:busy-request', requestId })) done(null)
     })
   }
 

@@ -9,6 +9,7 @@ import { constants as fsConstants } from 'node:fs'
 import { access, chmod, mkdtemp, rm, rmdir, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { isProductRelease } from '@shared/updates'
 import {
   buildRangeHeaders,
   DAEMON_RESUME_DIR_NAME,
@@ -160,7 +161,8 @@ function uniqueSources(sources: readonly string[]): string[] {
 }
 
 function packageUrl(source: string, version: string, fileName: string): string {
-  return `${source}/download/v${encodeURIComponent(version)}/${encodeURIComponent(fileName)}`
+  const tag = isProductRelease(version) ? version : `v${version}`
+  return `${source}/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`
 }
 
 type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
