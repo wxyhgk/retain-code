@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, type WebContents } from 'electron'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { QuitRequest, RunningWork, UnsavedFile } from '@shared/ipc'
+import { PRODUCT_NAME } from '@shared/product'
 import type { SettingsFile } from '@shared/settings'
 import {
   LOCAL_UPDATE_INITIATOR,
@@ -599,10 +600,10 @@ export class QuitFlow {
         reason === 'update'
           ? t('quit.titleUpdate')
           : reason === 'restart'
-            ? t('quit.titleRestart', { name: app.name })
+            ? t('quit.titleRestart', { name: PRODUCT_NAME })
             : reason === 'close'
               ? t('quit.titleClose')
-              : t('quit.titleQuit', { name: app.name }),
+              : t('quit.titleQuit', { name: PRODUCT_NAME }),
       detail: describeWork(sessions, terminals, restarts, unsaved, reason, keepRunning, whenIdle),
       buttons,
       cancelId: 0,

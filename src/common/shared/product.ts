@@ -59,17 +59,14 @@ const THEIRS = [
   'settings.sync.free.signInAction',
   'settings.sync.dialogs.key.zeroKnowledgeWarn',
   'updates.beta.',
-  'updates.fleet.',
+  // What only a computer that still runs Kettu is told.
+  'updates.fleet.dialogForeground',
+  'updates.fleet.dialogLinkOnly',
+  'updates.fleet.dialogOldDaemon',
+  'updates.fleet.taskLinkOnlyTitle',
+  'updates.fleet.taskOldDaemon',
   'web.hosted.problem.unreachable',
 ]
-// Of those, the ones about the app on this computer.
-const OURS_THERE = [
-  'updates.fleet.taskRestartSelfTitle',
-  'updates.fleet.taskLinkOnlySelfTitle',
-  'updates.fleet.cardSingleRestartSelfSub',
-  'updates.fleet.detailsNote',
-]
-
 /** Text with the original's name replaced where it means this app. */
 export function withProductName(text: string): string {
   if (!text.includes('Kettu')) return text
@@ -82,7 +79,7 @@ function renamed(value: unknown, key: string): unknown {
   const under = (prefix: string): boolean => key.startsWith(prefix)
   if (typeof value === 'string') {
     if (!value.includes('Kettu')) return value
-    return THEIRS.some(under) && !OURS_THERE.some(under) ? value : withProductName(value)
+    return THEIRS.some(under) ? value : withProductName(value)
   }
   if (value === null || typeof value !== 'object') return value
   if (Array.isArray(value)) return value.map((item, i) => renamed(item, `${key}.${i}`))

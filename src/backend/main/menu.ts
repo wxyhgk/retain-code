@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
 import type { AppCommand } from '@shared/ipc'
+import { PRODUCT_NAME } from '@shared/product'
 import type { ZoomStep } from '@shared/settings'
 import {
   menuRegistersAcceleratorOnMac,
@@ -95,7 +96,7 @@ export function installMenu(deps: MenuDeps): void {
     Menu.setApplicationMenu(null)
     return
   }
-  const name = app.name
+  const name = PRODUCT_NAME
   const shortcutOverrides = deps.shortcuts?.()
   // 动态解析菜单加速器：未覆写的默认 Mod 项保持原生注册，用户覆写或非 Mod 项仅展示提示并交由渲染进程做焦点隔离。
   const menuAccelerator = (
