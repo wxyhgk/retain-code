@@ -3,7 +3,7 @@
 // developer's signature, so neither Squirrel.Mac nor electron-updater could install them. Kept
 // free of Electron so it can be tested.
 
-import { execFile as nodeExecFile } from 'node:child_process'
+import { execFile as nodeExecFile, execFileSync } from 'node:child_process'
 import { copyFileSync, renameSync, rmSync } from 'node:fs'
 import { access, chmod, constants, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -18,6 +18,14 @@ const APP_ID = 'sh.kettu.app'
 /** Holds the new app until it is installed, and the replaced one until the next start. */
 const STAGED = 'staged'
 const REPLACED = 'replaced'
+
+// Electron's own fs takes an app's app.asar for a folder and cannot delete it, so rm does.
+const RM = '/bin/rm'
+
+async function removeAll(path: string): Promise<void> {
+  if (process.platform === 'darwin') await execFile(RM, ['-rf', path])
+  else await rm(path, { recursive: true, force: true })
+}
 
 /** A release ready to replace the app at `target`; on Windows its installer finds the app itself. */
 export interface PreparedUpdate {
@@ -57,7 +65,7 @@ export function runningApp(
 /** Copies the app out of the disk image, and checks that it is this app, whole and `version`. */
 async function stageBundle(image: string, folder: string, version: string): Promise<string> {
   const staged = join(folder, STAGED)
-  await rm(staged, { recursive: true, force: true })
+  await removeAll(staged)
   await mkdir(staged, { recursive: true })
   const mount = await mkdtemp(join(folder, 'mount-'))
   let bundle: string
@@ -133,7 +141,7 @@ export function replaceApp({ staged, target }: PreparedUpdate, folder: string): 
   if (!staged || !target) throw new Error('No app is ready to replace this one')
   if (!staged.endsWith('.app')) return moveFile(staged, target)
   const replaced = join(folder, REPLACED)
-  rmSync(replaced, { recursive: true, force: true })
+  execFileSync(RM, ['-rf', replaced])
   renameSync(target, replaced)
   try {
     renameSync(staged, target)
@@ -155,6 +163,6 @@ export async function cleanUpdates(folder: string, current: string): Promise<voi
     const version = DOWNLOADED.exec(entry)?.[1]
     const done = version !== undefined && compareReleaseVersions(version, current) <= 0
     if (!done && entry !== STAGED && entry !== REPLACED && !entry.endsWith('.part')) continue
-    await rm(join(folder, entry), { recursive: true, force: true })
+    await removeAll(join(folder, entry))
   }
 }
