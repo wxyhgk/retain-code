@@ -16,6 +16,8 @@ import {
 import { SYSTEMD_UNIT } from './service'
 
 const DIGITS_RE = /^\d+$/
+/** Starts the id of a process that only shares the service's cgroup and is no child of the daemon. */
+export const CGROUP_ID = 'cgroup:'
 const MAX_CGROUP_DEPTH = 8
 
 /** 供单测注入的最小文件系统接口。 */
@@ -404,7 +406,7 @@ export async function detectServiceCgroupProcesses(
     .sort((a, b) => a.pid - b.pid)
 
   const processes: BusyTerminal[] = roots.map((proc) => ({
-    id: `cgroup:${proc.pid}`,
+    id: `${CGROUP_ID}${proc.pid}`,
     projectPath: '',
     title: commandTitle(proc.argv) || proc.comm || `pid ${proc.pid}`,
     pid: proc.pid,

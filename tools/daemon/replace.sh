@@ -20,6 +20,20 @@ shift 5
 previous=$target.previous
 staging=$(dirname "$package")
 
+# The unit's service manager: the user's, or the system's for a service of root's.
+unit=kettu.service
+if [ "$mode" = service ] && [ "$(uname -s)" = Linux ]; then
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  systemd=user
+  units=$XDG_RUNTIME_DIR/systemd/user
+  if ! systemctl --user --quiet is-active "$unit" 2>/dev/null; then
+    systemd=system
+    units=/run/systemd/system
+  fi
+else
+  systemd=
+fi
+
 say() { printf '%s\n' "$*"; }
 
 # "RetainCode daemon 2026.12.24 is running ..." is the first line of a daemon that is up.
@@ -67,6 +81,24 @@ start() {
   say 'This computer cannot run the new daemon; nothing was changed'
   exit 1
 }
+# What someone started from here and left running is in the service's group, which a stop would end
+# with it. For this one stop only the daemon is, which ends what it runs itself.
+if [ -n "$systemd" ]; then
+  keep=$units/$unit.d/kettu-update.conf
+  release_children() {
+    rm -f "$keep"
+    rmdir "$units/$unit.d" 2>/dev/null || true
+    systemctl "--$systemd" daemon-reload || true
+  }
+  trap release_children EXIT
+  mkdir -p "$units/$unit.d" && printf '[Service]\nKillMode=process\n' > "$keep" || true
+  systemctl "--$systemd" daemon-reload || true
+  if [ "$(systemctl "--$systemd" show -p KillMode --value "$unit")" != process ]; then
+    say 'The service could not be told to leave other programs running; nothing was changed'
+    exit 1
+  fi
+fi
+
 rm -rf "$previous"
 mv "$target" "$previous"
 if ! mv "$package" "$target"; then
@@ -95,7 +127,7 @@ rm -rf "$target.failed"
 if [ "$mode" = service ]; then
   # A service that failed several times in a row is not started again by itself.
   case $(uname -s) in
-    Linux) systemctl --user restart kettu.service || true ;;
+    Linux) systemctl "--$systemd" restart "$unit" || true ;;
     Darwin) launchctl kickstart -k "gui/$(id -u)/sh.kettu.daemon" || true ;;
   esac
 fi

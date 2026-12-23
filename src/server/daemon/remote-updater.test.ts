@@ -388,7 +388,15 @@ describe("DaemonUpdater on this app's own releases", () => {
       await new Promise((resolve) => setTimeout(resolve, 60))
       expect(t.installs).toHaveLength(0)
     }
-    work = idle
+    // It only shares the service's group, and the script leaves it running.
+    const detached = {
+      id: `cgroup:${pid}`,
+      title: 'server',
+      projectPath: '',
+      background: true,
+      pid,
+    }
+    work = () => Promise.resolve({ sessions: [], terminals: [detached] })
     await waitFor(() => t.installs.length > 0, 10_000)
   })
 })

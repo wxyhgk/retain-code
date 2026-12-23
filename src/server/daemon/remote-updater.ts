@@ -43,7 +43,7 @@ import { applyProxy } from '../../backend/agent-host/system/shell-env'
 import type { AdminUpdates } from '../../backend/main/host-admin'
 import { createLogger } from '../../common/node/log'
 import type { SettingsSection } from '../../backend/main/settings-schema'
-import { parseServiceCgroup } from './cgroup-processes'
+import { CGROUP_ID, parseServiceCgroup } from './cgroup-processes'
 import {
   downloadVerifiedPackage,
   STAGE_DIR_PREFIX,
@@ -1393,7 +1393,12 @@ export class DaemonUpdater implements AdminUpdates {
           .busyWork(BUSY_TIMEOUT_MS)
           .catch((): DaemonBusyWork | null => (whole ? null : { sessions: [], terminals: [] }))
         if (!work || (whole && work.unknown) || this.stopped || token !== this.downloadToken) return
-        const busy = summarizeBusy(work)
+        // The script that replaces the daemon leaves alone what only shares the service's group.
+        const ended =
+          whole && this.deps.product
+            ? { ...work, terminals: work.terminals.filter(({ id }) => !id.startsWith(CGROUP_ID)) }
+            : work
+        const busy = summarizeBusy(ended)
         if (whole ? !hasBusyWork(busy) : !hasWaitableWork(busy)) {
           this.idleConfirmStreak++
           if (this.idleConfirmStreak >= 2) {
