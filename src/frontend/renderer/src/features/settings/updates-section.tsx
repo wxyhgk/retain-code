@@ -172,6 +172,7 @@ function nodeSubtext(node: FleetNodeSnapshot, t: TFunction<'updates'>): string {
       if (node.skipReason === 'old_daemon') return t('fleet.nodeOldDaemon')
       if (node.skipReason === 'link_only') return t('fleet.nodeLinkOnly')
       if (node.skipReason === 'updates_itself') return t('fleet.nodeUpdatesItself')
+      if (node.skipReason === 'runs_kettu') return t('fleet.nodeRunsKettu')
       if (node.skipReason === 'development') return t('fleet.nodeDev')
       if (node.skipReason === 'package_manager') return t('fleet.nodePackageManager')
       if (node.skipReason === 'offline') return t('fleet.nodeOffline')

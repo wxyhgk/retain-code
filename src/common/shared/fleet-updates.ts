@@ -44,6 +44,8 @@ export type FleetSkipReason =
   | 'old_daemon'
   /** Runs this app, which updates itself there and takes no updates from afar. */
   | 'updates_itself'
+  /** Runs Kettu itself, whose updates are not this app's to install. */
+  | 'runs_kettu'
 
 export interface FleetRestartSession {
   fromVersion: string
@@ -87,6 +89,8 @@ export interface FleetNodeInput {
    * to tell whether it trails.
    */
   fleetLatestVersion: string | null
+  /** Leaves computers that run Kettu itself alone, as this app does. */
+  ownOnly?: boolean
   /** Currently running local desktop version, which is the version an SSH fallback update installs. */
   selfVersion?: string | null
   /** True when this host is actively participating in a batch initiated from this client. */
@@ -307,6 +311,11 @@ export function hostRelease(
   return status?.current || info?.release || info?.version || version
 }
 
+/** Whether a computer runs this app; those from before it said its release have only its name. */
+export function runsThisApp(info: HostInfo): boolean {
+  return Boolean(info.release) || info.name === PRODUCT_NAME
+}
+
 /**
  * Returns >0 if `a > b`, <0 if `a < b`, 0 if equal, unparseable, or a release of this app beside
  * one of Kettu's, neither of which updates the other.
@@ -451,7 +460,8 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
   // Kettu's updates are not for it.
   const unnamed =
     hostInfo?.name === PRODUCT_NAME && !hostInfo.release && !isProductRelease(effectiveCurrent)
-  const fleetLatestVersion = unnamed ? null : input.fleetLatestVersion
+  const foreign = !isSelf && input.ownOnly === true && hostInfo !== null && !runsThisApp(hostInfo)
+  const fleetLatestVersion = unnamed || foreign ? null : input.fleetLatestVersion
   const base: Omit<FleetNodeSnapshot, 'channel' | 'phase' | 'canTrigger' | 'inPrimaryList'> = {
     id,
     name,
@@ -478,6 +488,22 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     manualCommand: null,
     inBatch,
     updatedFrom: completedFromVersion,
+  }
+
+  // 0. Kettu itself there, which only its own computer updates. A daemon this computer can only
+  //    update over SSH gets this app that way, below.
+  if (foreign && !(hasSsh && hostInfo.updates === false)) {
+    return {
+      ...base,
+      channel: 'unsupported',
+      phase: 'skipped',
+      targetVersion: null,
+      confirmation: null,
+      hostConfirmation: null,
+      skipReason: connection && connection.state !== 'online' ? 'offline' : 'runs_kettu',
+      canTrigger: false,
+      inPrimaryList: false,
+    }
   }
 
   // 1. Cross-disconnect restart tracking wins over transient offline state while the host reboots,

@@ -59,6 +59,8 @@ export interface SshAutoUpdateCandidateInput {
   hasLegacyIdleWait: boolean
   /** Previously attempted desktop target version for this host, used to prevent retry loops. */
   attemptedVersion: string | null
+  /** Never has a computer that runs Kettu itself update itself, as this app does. */
+  ownOnly?: boolean
 }
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
@@ -234,6 +236,7 @@ export function evaluateSshAutoUpdate(input: SshAutoUpdateCandidateInput): SshAu
 
   const remoteParsed = parseSemver(effectiveRemote)!
   if (input.hostInfo.updates) {
+    if (input.ownOnly) return { action: 'skip', reason: 'unsupported_remote' }
     if (!input.remoteStatus) return { action: 'wait_for_info' }
     if (input.remoteStatus.state.kind === 'off') {
       return { action: 'skip', reason: 'unsupported_remote' }

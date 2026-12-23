@@ -26,6 +26,7 @@ import {
   FLEET_RESTART_TIMEOUT_MS,
   isRestartSessionExpired,
   needsRemoteUpdateCheck,
+  runsThisApp,
   shouldAutoConfirmRemote,
   targetVersionOf,
   type FleetLegacySshWaiting,
@@ -937,6 +938,9 @@ function latestKnownFleetVersion(current: string): string | null {
   return latest
 }
 
+/** Whether updates there are this app's to ask for: Kettu's own would download Kettu's. */
+const takesUpdates = (info: HostInfo): boolean => info.updates && runsThisApp(info)
+
 function canAutoCheckRemoteHost(hostId: string, now: number): boolean {
   const last = autoCheckAttempts.get(hostId)
   return last === undefined || now - last >= AUTO_CHECK_COOLDOWN_MS
@@ -973,7 +977,7 @@ export async function syncRemoteHostUpdates(
         recordCompleted(hostId, restart.fromVersion, release)
         autoRestartedVersions.delete(hostId)
       }
-      if (info.updates) {
+      if (takesUpdates(info)) {
         const status = await adminCall(hostId, 'updates.status')
         applyRemoteUpdateStatus(hostId, status)
         const now = Date.now()
@@ -1029,7 +1033,7 @@ export async function checkFleetNode(hostId: string): Promise<void> {
     useFleetUpdatesStore.setState((s) => ({
       hostInfos: { ...s.hostInfos, [hostId]: info },
     }))
-    if (info.updates) {
+    if (takesUpdates(info)) {
       autoCheckAttempts.set(hostId, Date.now())
       const status = await adminCall(hostId, 'updates.check')
       applyRemoteUpdateStatus(hostId, status)
@@ -1321,6 +1325,7 @@ export async function evaluateAutoUpdateSshHosts(onlyHostId?: string): Promise<v
       hasLegacyIdleWait:
         legacyIdleWatchers.has(host.id) || Boolean(fleet.legacySshWaiting[host.id]),
       attemptedVersion: sshAutoAttempts[host.id]?.targetVersion ?? null,
+      ownOnly: true,
     })
 
     if (decision.action === 'wait_for_info') {
@@ -1538,7 +1543,7 @@ export async function checkAllFleetUpdates(): Promise<void> {
             useFleetUpdatesStore.setState((s) => ({
               hostInfos: { ...s.hostInfos, [host.id]: info },
             }))
-            if (info.updates) {
+            if (takesUpdates(info)) {
               autoCheckAttempts.set(host.id, Date.now())
               const status = await adminCall(host.id, 'updates.check')
               applyRemoteUpdateStatus(host.id, status)
@@ -2230,6 +2235,7 @@ export function computeFleetSummary(now: number): FleetSummary {
         busySessions: busyByHost.get(host.id) ?? 0,
         fleetLatestVersion: latestKnownFleetVersion(hostRelease(status, hostInfo, host.version)),
         selfVersion,
+        ownOnly: true,
         inBatch: Boolean(fleet.batchActive && fleet.batchMembers[host.id]),
         batchSkipped: Boolean(fleet.batchSkipped[host.id]),
         now,

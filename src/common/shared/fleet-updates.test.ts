@@ -139,6 +139,38 @@ describe("this app beside Kettu's", () => {
     expect(node).toMatchObject({ phase: 'uptodate', targetVersion: null, canTrigger: false })
   })
 
+  it('never restarts or updates a computer that runs Kettu, even with an update ready there', () => {
+    const node = deriveFleetNode(
+      makeRemoteInput({
+        ownOnly: true,
+        status: makeStatus({ state: { kind: 'ready', version: '0.1.97' }, phase: 'ready' }),
+        fleetLatestVersion: '0.1.97',
+      }),
+    )
+    expect(node).toMatchObject({
+      phase: 'skipped',
+      skipReason: 'runs_kettu',
+      targetVersion: null,
+      canTrigger: false,
+      inPrimaryList: false,
+    })
+  })
+
+  it('still updates a computer that runs this app', () => {
+    const node = deriveFleetNode(
+      makeRemoteInput({
+        ownOnly: true,
+        hostInfo: makeHostInfo({ name: 'RetainCode', version: '0.1.83', release: '2026.12.23' }),
+        status: makeStatus({
+          current: '2026.12.23',
+          state: { kind: 'idle', checkedAt: NOW },
+        }),
+        fleetLatestVersion: '2026.12.24',
+      }),
+    )
+    expect(node).toMatchObject({ targetVersion: '2026.12.24', canTrigger: true })
+  })
+
   it('leaves a computer that takes no updates from afar to update itself', () => {
     const node = deriveFleetNode(
       makeRemoteInput({
