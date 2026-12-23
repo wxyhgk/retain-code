@@ -3,7 +3,7 @@ appId: sh.kettu.app
 # and the keychain entry after, so the app still finds what Kettu stored.
 productName: RetainCode
 # This release's day, as tools/release/set-date.mjs sets it here and for macOS below.
-buildVersion: '2026.12.22.4'
+buildVersion: '2026.12.23'
 protocols:
   - name: RetainCode
     schemes:
@@ -62,7 +62,7 @@ publish:
 
 mac:
   category: public.app-category.developer-tools
-  bundleShortVersion: '2026.12.22.4'
+  bundleShortVersion: '2026.12.23'
   # Compiled by Xcode 26's actool into Assets.car and an .icns for older macOS.
   icon: build/icon.icon
   # The text macOS shows when a command an agent or the terminal runs asks for Apple Events, the
