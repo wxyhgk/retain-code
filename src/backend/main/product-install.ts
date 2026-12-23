@@ -151,18 +151,19 @@ export function replaceApp({ staged, target }: PreparedUpdate, folder: string): 
   }
 }
 
-const DOWNLOADED = /^[A-Za-z]+-([\d.]+)-.*\.(?:dmg|exe)$/
+const DOWNLOADED = /^[A-Za-z]+-([\d.]+)-.*\.(?:dmg|exe)(?:\.part)?$/
 
 /**
- * Removes what earlier updates left, but not a downloaded file of a version newer than `current`;
- * run at start, when nothing is prepared.
+ * Removes what earlier updates left, but not a downloaded file of a version newer than `current`,
+ * nor one that was cut off; run at start, when nothing is prepared.
  */
 export async function cleanUpdates(folder: string, current: string): Promise<void> {
   const entries = await readdir(folder).catch(() => [])
   for (const entry of entries) {
     const version = DOWNLOADED.exec(entry)?.[1]
     const done = version !== undefined && compareReleaseVersions(version, current) <= 0
-    if (!done && entry !== STAGED && entry !== REPLACED && !entry.endsWith('.part')) continue
+    const unknown = version === undefined && entry.endsWith('.part')
+    if (!done && !unknown && entry !== STAGED && entry !== REPLACED) continue
     await removeAll(join(folder, entry))
   }
 }

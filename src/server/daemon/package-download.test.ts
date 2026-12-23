@@ -723,6 +723,76 @@ describe('downloadVerifiedPackage HTTP Range resume over local mock HTTP server 
     expect(existsSync(metaPath)).toBe(false)
   })
 
+  describe('over several connections', () => {
+    const big = Buffer.alloc(9 * 1024 * 1024 + 123, 'big-package-')
+    big.writeUInt32LE(7, 5 * 1024 * 1024)
+    const bigSha256 = createHash('sha256').update(big).digest('hex')
+
+    const download = (srv: { baseUrl: string }, tmpDir: string, received: number[] = []) =>
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: bigSha256,
+        sources: [srv.baseUrl],
+        userAgent: 'test',
+        fetch,
+        tmpDir,
+        onProgress: (progress) => received.push(progress.received),
+      })
+    const send = (req: http.IncomingMessage, res: http.ServerResponse, cut = false): void => {
+      const [from, to] = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '')?.slice(1) ?? []
+      const start = Number(from ?? 0)
+      const end = to ? Number(to) + 1 : big.byteLength
+      res.writeHead(from === undefined ? 200 : 206, {
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end - start,
+        ...(from === undefined
+          ? {}
+          : { 'Content-Range': `bytes ${start}-${end - 1}/${big.byteLength}` }),
+      })
+      if (!cut) return void res.end(big.subarray(start, end))
+      res.write(big.subarray(start, start + 1000), () => res.destroy())
+    }
+
+    it('puts the parts in order, and asks again for the rest of one that was cut off', async () => {
+      const srv = await startRangeServer((req, res, count) => send(req, res, count === 3))
+      servers.push(srv.close)
+      const received: number[] = []
+      const result = await download(srv, makeTmpRoot(), received)
+      expect(readFileSync(result.filePath).equals(big)).toBe(true)
+      expect(srv.requests.length).toBeGreaterThan(5)
+      expect(received).toEqual([...received].sort((a, b) => a - b))
+      expect(received.at(-1)).toBe(big.byteLength)
+    })
+
+    it('keeps what came in order when the source goes away, and goes on from there', async () => {
+      let gone = false
+      const srv = await startRangeServer((req, res, count) => {
+        if (count === 4) gone = true
+        if (gone) res.writeHead(503).end()
+        else send(req, res)
+      })
+      servers.push(srv.close)
+      const tmpDir = makeTmpRoot()
+      await expect(download(srv, tmpDir)).rejects.toThrow(PackageDownloadError)
+      gone = false
+      const before = srv.requests.length
+      const result = await download(srv, tmpDir)
+      expect(readFileSync(result.filePath).equals(big)).toBe(true)
+      expect(srv.requests[before]!.range).toMatch(/^bytes=[1-9]\d*-$/)
+    }, 20_000)
+
+    it('takes the whole from a server that says it gives parts and does not', async () => {
+      const srv = await startRangeServer((_req, res) => {
+        res.writeHead(200, { 'Accept-Ranges': 'bytes', 'Content-Length': big.byteLength })
+        res.end(big)
+      })
+      servers.push(srv.close)
+      const result = await download(srv, makeTmpRoot())
+      expect(readFileSync(result.filePath).equals(big)).toBe(true)
+    }, 20_000)
+  })
+
   it('cleans up stale cross-version and expired .part entries before starting a new download', async () => {
     const tmpDir = makeTmpRoot()
     const resumeDir = path.join(tmpDir, RESUME_CACHE_DIR_NAME)

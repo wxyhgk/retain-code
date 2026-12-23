@@ -51,6 +51,7 @@ const mockState = vi.hoisted(() => ({
   appEmitter: null as EventEmitter | null,
   squirrel: null as EventEmitter | null,
   autoUpdater: null as FakeAutoUpdater | null,
+  releaseFile: Buffer.alloc(0),
   quit: vi.fn(),
   hide: vi.fn(),
   relaunch: vi.fn(),
@@ -81,7 +82,15 @@ vi.mock('electron', async () => {
       getSwitchValue: () => '',
     },
   })
+  const session = {
+    fromPartition: () => ({
+      setProxy: async () => {},
+      closeAllConnections: async () => {},
+      fetch: async () => new Response(new Uint8Array(mockState.releaseFile)),
+    }),
+  }
   return {
+    session,
     app,
     autoUpdater: squirrel,
     BrowserWindow: {
@@ -1596,7 +1605,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
           },
         ],
       }
-      let served = Buffer.from('something else')
+      mockState.releaseFile = Buffer.from('something else')
       const settings = makeSettings()
       settings.updates.automatic = 'download'
       const runWindowsInstaller = vi.fn(async (): Promise<WindowsInstallResult> => ({
@@ -1611,10 +1620,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
         platform: 'win32',
         arch: 'x64',
         userDataDir: dir,
-        fetchReleaseNotes: async (url) =>
-          url.startsWith(RELEASES_URL)
-            ? new Response(new Uint8Array(served))
-            : Response.json([release]),
+        fetchReleaseNotes: async () => Response.json([release]),
         requestRestart: () => true,
         waitableSessions: async () => 0,
         requestMove: () => {},
@@ -1625,7 +1631,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       await vi.waitFor(() => expect(updater.getStatus().state.kind).toBe('available'))
       expect(await readdir(join(dir, 'updates'))).toEqual([])
 
-      served = bytes
+      mockState.releaseFile = bytes
       await updater.check()
       await vi.waitFor(() => expect(updater.getStatus().state.kind).toBe('ready'))
       const restart = { requestId: null, initiator: LOCAL_UPDATE_INITIATOR }

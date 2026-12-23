@@ -1,5 +1,6 @@
 // Daemon package downloader with HTTP Range resume:
-// Streams release packages via Node fetch with connect/stall/slow-source timeouts, preserves
+// Streams release packages via Node fetch, over several connections where the source allows it,
+// with connect/stall/slow-source timeouts, preserves
 // partial downloads across retries and source switches using a stable resume cache, validates
 // 206 Content-Range / 200 / 416 responses safely, and requires full-file SHA-256 verification
 // before atomically moving the package into an exclusive staging directory.
@@ -10,6 +11,7 @@ import { access, chmod, mkdtemp, rm, rmdir, type FileHandle } from 'node:fs/prom
 import os from 'node:os'
 import path from 'node:path'
 import { isProductRelease } from '@shared/updates'
+import { parallelBody } from '../../common/node/parallel-body'
 import {
   buildRangeHeaders,
   DAEMON_RESUME_DIR_NAME,
@@ -163,38 +165,6 @@ function uniqueSources(sources: readonly string[]): string[] {
 function packageUrl(source: string, version: string, fileName: string): string {
   const tag = isProductRelease(version) ? version : `v${version}`
   return `${source}/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`
-}
-
-type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
-
-/** Awaits a stream read or AbortSignal abort so custom streams ignoring fetch signal cannot hang. */
-function readChunkOrAbort(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  signal: AbortSignal,
-): Promise<StreamReadResult> {
-  if (signal.aborted) {
-    return Promise.reject(
-      signal.reason instanceof Error ? signal.reason : new Error('Download aborted'),
-    )
-  }
-  return new Promise<StreamReadResult>((resolve, reject) => {
-    const onAbort = (): void => {
-      const reason = signal.reason instanceof Error ? signal.reason : new Error('Download aborted')
-      void reader.cancel(reason).catch(() => {})
-      reject(reason)
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    reader.read().then(
-      (chunk) => {
-        signal.removeEventListener('abort', onAbort)
-        resolve(chunk)
-      },
-      (error: unknown) => {
-        signal.removeEventListener('abort', onAbort)
-        reject(error)
-      },
-    )
-  })
 }
 
 /**
@@ -385,7 +355,6 @@ async function downloadFromSingleSource(
     let connectTimer: ReturnType<typeof setTimeout> | null = null
     let stallTimer: ReturnType<typeof setTimeout> | null = null
     let slowTimer: ReturnType<typeof setTimeout> | null = null
-    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
     let handle: FileHandle | null = null
     let activeMeta: PartResumeMeta | null = existing.meta
     let wroteBytes = existing.offset
@@ -493,9 +462,9 @@ async function downloadFromSingleSource(
       }
       await writePartMeta(metaPath, activeMeta)
 
-      reader = response.body.getReader()
       const incrementalHash = resumedFrom === 0 ? createHash('sha256') : null
       let bytes = resumedFrom
+      let arrived = resumedFrom
       wroteBytes = resumedFrom
       let windowStart = now()
       let windowBytes = 0
@@ -543,13 +512,28 @@ async function downloadFromSingleSource(
         source,
       })
 
-      for (;;) {
-        const { done, value } = await readChunkOrAbort(reader, attemptAbort.signal)
-        if (done) break
-        if (!value || value.byteLength === 0) continue
-
+      const body = parallelBody({
+        response,
+        start: resumedFrom,
+        total,
+        url,
+        headers: { 'User-Agent': userAgent },
+        fetch: (target, init) => doFetch(target, init),
+        signal: attemptAbort.signal,
+        onBytes: (count) => {
+          arrived += count
+          windowBytes += count
+          armStallTimer()
+          onProgress?.({
+            received: arrived,
+            total,
+            percent: computePercent(arrived, total),
+            source,
+          })
+        },
+      })
+      for await (const value of body) {
         if (bytes + value.byteLength > maxBytes) {
-          await reader.cancel().catch(() => {})
           throw new CorruptPartError(
             `Could not download ${url}: package exceeded limit of ${maxBytes} bytes`,
           )
@@ -558,8 +542,6 @@ async function downloadFromSingleSource(
         await handle.write(value, 0, value.byteLength, bytes)
         bytes += value.byteLength
         wroteBytes = bytes
-        windowBytes += value.byteLength
-        armStallTimer()
 
         if (enforceSlowThreshold) {
           const elapsedMs = now() - windowStart
@@ -577,12 +559,6 @@ async function downloadFromSingleSource(
         }
 
         incrementalHash?.update(value)
-        onProgress?.({
-          received: bytes,
-          total,
-          percent: computePercent(bytes, total),
-          source,
-        })
       }
 
       clearTimers()
@@ -625,9 +601,6 @@ async function downloadFromSingleSource(
       onProgress?.({ received: bytes, total: total ?? bytes, percent: 100, source })
       return { bytes, sha256: actualSha256 }
     } catch (error) {
-      if (reader) {
-        await reader.cancel().catch(() => {})
-      }
       if (handle) {
         await handle.close().catch(() => {})
         handle = null

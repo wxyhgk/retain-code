@@ -93,6 +93,46 @@ describe('releases named by their day', () => {
     // The one kept is used again, whatever the network would give.
     expect(await get(Buffer.from('something else'))).toBe(path)
   })
+
+  it('goes on with a download that was cut off, and drops one that does not match', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'product-releases-'))
+    folders.push(folder)
+    const file = updateFileOf(newestRelease([release('2026.12.23')])!, 'darwin', 'arm64')!
+    const partial = join(folder, `${NAME}.part`)
+    const asked: (string | null)[] = []
+    const get = () =>
+      downloadReleaseFile({
+        file,
+        folder,
+        fetch: async (_url, init) => {
+          const range = new Headers(init.headers).get('range')
+          asked.push(range)
+          const from = Number(/\d+/.exec(range ?? '')?.[0] ?? 0)
+          return new Response(new Uint8Array(BYTES.subarray(from)), {
+            status: range ? 206 : 200,
+            headers: range
+              ? { 'Content-Range': `bytes ${from}-${BYTES.length - 1}/${BYTES.length}` }
+              : {},
+          })
+        },
+        userAgent: 'test',
+        signal: new AbortController().signal,
+        progress: () => {},
+      })
+    await writeFile(partial, 'broken')
+    await expect(get()).rejects.toThrow()
+    expect(await readdir(folder)).toEqual([])
+
+    await writeFile(partial, BYTES.subarray(0, 6))
+    await cleanUpdates(folder, '2026.12.22')
+    expect(await readFile(await get())).toEqual(BYTES)
+    expect(asked).toEqual(['bytes=6-', 'bytes=6-'])
+
+    await writeFile(partial, BYTES.subarray(0, 6))
+    await cleanUpdates(folder, '2026.12.23')
+    expect(await readdir(folder)).toEqual([])
+  })
+
   it('puts the app back when the new one cannot take its place', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'product-releases-'))
     folders.push(folder)

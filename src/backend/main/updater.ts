@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { access, constants } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { app, autoUpdater as squirrel, shell } from 'electron'
+import { app, autoUpdater as squirrel, session, shell } from 'electron'
 import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from 'electron-updater'
 import { parse as parseYaml } from 'yaml'
 import type { Platform } from '@shared/platform'
@@ -38,6 +38,7 @@ import { loadAutoUpdater } from './auto-updater'
 import { broadcast } from './events'
 import { t } from './i18n'
 import { createLogger } from '../../common/node/log'
+import { DOWNLOAD_CONNECTIONS } from '../../common/node/parallel-body'
 import { sessionProxy } from './proxy'
 import type { QuitRequestOptions, UpdateRestartPrepareResult } from './quit'
 import { RELEASE_HIGHLIGHT_CACHE_DIR, ReleaseNotesHighlightLoader } from './release-notes-highlight'
@@ -73,6 +74,7 @@ import {
 import {
   downloadReleaseFile,
   latestRelease,
+  type DownloadFetch,
   type Fetch,
   type ProductRelease,
 } from './product-releases'
@@ -2305,6 +2307,25 @@ export class Updater {
     return this.deps.fetchReleaseNotes ?? ((url, init) => fetch(url, init))
   }
 
+  /**
+   * Each connection of a download in a session of its own: within one, Chromium puts all requests
+   * to a host on a single HTTP/2 connection.
+   */
+  private async downloadFetch(): Promise<DownloadFetch> {
+    const proxy = sessionProxy(this.deps.settings().proxy)
+    const sessions = await Promise.all(
+      Array.from({ length: DOWNLOAD_CONNECTIONS }, async (_, connection) => {
+        const own = session.fromPartition(`kettu-update-${connection}`, { cache: false })
+        await own.setProxy(proxy)
+        // One a stopped download left has its rest to deliver first.
+        await own.closeAllConnections()
+        return own
+      }),
+    )
+    return (url, init, connection) =>
+      sessions[connection]!.fetch(url, init) as unknown as Promise<Response>
+  }
+
   private load(): Promise<AppUpdater> {
     // electron-updater would replace this app with Kettu's.
     if (this.deps.productRelease) return Promise.reject(new Error(t('updater.nothingReady')))
@@ -2573,7 +2594,7 @@ export class Updater {
     const path = await downloadReleaseFile({
       file,
       folder,
-      fetch: this.releasesFetch(),
+      fetch: await this.downloadFetch(),
       userAgent: this.userAgent(),
       signal,
       progress: (percent) => this.dispatch({ type: 'progress', percent }),

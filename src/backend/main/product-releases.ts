@@ -4,11 +4,10 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import type { ReadableStream } from 'node:stream/web'
+import { parallelBody } from '../../common/node/parallel-body'
 import {
   latestRelease as newest,
   ReleasesError,
@@ -17,10 +16,20 @@ import {
   type ReleaseFile,
 } from '../../common/node/product-releases'
 import { t } from './i18n'
+import { evaluateRangeResponse } from './update-range-resume'
 
 export type { Fetch, ProductRelease, ReleaseFile } from '../../common/node/product-releases'
 
 const STALL_MS = 60_000
+const MAX_BYTES = 1024 * 1024 * 1024
+
+/** A fetch told which of a download's connections, counted from 0, the request goes on. */
+export type DownloadFetch = (
+  url: string,
+  init: RequestInit,
+  connection: number,
+) => Promise<Response>
+
 /** GitHub's newest release, or null while there is none, with what went wrong in the user's language. */
 export async function latestRelease(
   fetcher: Fetch,
@@ -51,20 +60,26 @@ async function sha256Of(file: string): Promise<string | null> {
 
 /**
  * Downloads one file of a release into `folder`, in place of the ones kept there, and resolves with
- * its path once its checksum matched. One kept from an earlier click is used again.
+ * its path once its checksum matched. One kept from an earlier click is used again, and one that was
+ * cut off goes on from where it stopped.
  */
 export async function downloadReleaseFile(options: {
   file: ReleaseFile
   folder: string
-  fetch: Fetch
+  fetch: DownloadFetch
   userAgent: string
   signal: AbortSignal
   progress(percent: number): void
 }): Promise<string> {
   const { file, folder, signal } = options
+  const partialName = `${file.name}.part`
   await mkdir(folder, { recursive: true })
   for (const entry of await readdir(folder)) {
-    if (entry !== file.name && /\.(?:dmg|exe|AppImage|part)$/.test(entry)) {
+    if (
+      entry !== file.name &&
+      entry !== partialName &&
+      /\.(?:dmg|exe|AppImage|part)$/.test(entry)
+    ) {
       await rm(join(folder, entry), { force: true })
     }
   }
@@ -78,39 +93,80 @@ export async function downloadReleaseFile(options: {
     timer = setTimeout(() => stalled.abort(), STALL_MS)
   }
   const stop = AbortSignal.any([signal, stalled.signal])
-  const partial = `${final}.part`
+  const partial = join(folder, partialName)
+  const headers = { 'User-Agent': options.userAgent }
   try {
     watch()
-    const response = await options.fetch(file.url, {
-      headers: { 'User-Agent': options.userAgent },
-      signal: stop,
-    })
-    if (!response.ok || !response.body) {
+    let start = await stat(partial).then(
+      ({ size }) => size,
+      () => 0,
+    )
+    const ask = async (): Promise<Response> => {
+      const range = start > 0 ? { Range: `bytes=${start}-` } : undefined
+      return options.fetch(file.url, { headers: { ...headers, ...range }, signal: stop }, 0)
+    }
+    let response = await ask()
+    const judge = (): ReturnType<typeof evaluateRangeResponse> =>
+      evaluateRangeResponse({
+        status: response.status,
+        sentRange: start > 0,
+        expectedOffset: start,
+        expectedTotal: null,
+        contentRange: response.headers.get('content-range'),
+        contentLength: response.headers.get('content-length'),
+        etag: null,
+        maxBytes: MAX_BYTES,
+      })
+    let answer = judge()
+    if (answer.kind === 'retry_from_zero') {
+      void response.body?.cancel()
+      start = 0
+      response = await ask()
+      answer = judge()
+    }
+    if ((answer.kind !== 'full' && answer.kind !== 'append') || !response.body) {
       void response.body?.cancel()
       throw new Error(t('updater.releasesHttpError', { status: response.status }))
     }
-    const total = Number(response.headers.get('content-length'))
+    if (answer.kind === 'full') start = 0
+    const { total } = answer
     const hash = createHash('sha256')
-    let received = 0
+    if (start > 0) {
+      for await (const chunk of createReadStream(partial)) hash.update(chunk as Buffer)
+    }
+    let arrived = start
+    const body = parallelBody({
+      response,
+      start,
+      total,
+      url: file.url,
+      headers,
+      fetch: options.fetch,
+      signal: stop,
+      onBytes: (count) => {
+        watch()
+        arrived += count
+        if (total) options.progress((arrived / total) * 100)
+      },
+    })
     await pipeline(
-      Readable.fromWeb(response.body as ReadableStream<Uint8Array>),
+      body,
       async function* (chunks: AsyncIterable<Uint8Array>) {
         for await (const chunk of chunks) {
-          watch()
           hash.update(chunk)
-          received += chunk.length
-          if (total > 0) options.progress((received / total) * 100)
           yield chunk
         }
       },
-      createWriteStream(partial),
+      createWriteStream(partial, { flags: start > 0 ? 'a' : 'w' }),
       { signal: stop },
     )
-    if (hash.digest('hex') !== file.sha256) throw new Error(t('updater.diskImageMismatch'))
+    if (hash.digest('hex') !== file.sha256) {
+      await rm(partial, { force: true })
+      throw new Error(t('updater.diskImageMismatch'))
+    }
     await rename(partial, final)
     return final
   } catch (error) {
-    await rm(partial, { force: true })
     if (stalled.signal.aborted && !signal.aborted) {
       throw new Error(t('updater.stalled', { seconds: STALL_MS / 1000 }), { cause: error })
     }
