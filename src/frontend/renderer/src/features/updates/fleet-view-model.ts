@@ -13,6 +13,7 @@ import {
   FLEET_RESTART_INCOMPLETE_ERROR,
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
+import { PRODUCT_NAME } from '@shared/product'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { mediumAgo } from '@renderer/lib/format'
 import type { FleetSidebarState } from '@renderer/stores/fleet-updates'
@@ -157,7 +158,7 @@ function collectPrograms(
     programs.push({
       id: 'kettu',
       agentId: null,
-      name: 'Kettu',
+      name: PRODUCT_NAME,
       version: version ?? summary.highestTargetVersion,
       hosts,
     })
@@ -201,7 +202,7 @@ function activeNowDescriptor(
     (node) => node.phase === 'downloading' || node.phase === 'restarting',
   )
   if (activeClient) {
-    return { host: hostLabelOf(activeClient.isSelf, activeClient.name, t), name: 'Kettu' }
+    return { host: hostLabelOf(activeClient.isSelf, activeClient.name, t), name: PRODUCT_NAME }
   }
   const waitingHarness = harnesses.items.find(
     (item) => item.phase === 'queued' || item.phase === 'waiting',
@@ -214,7 +215,7 @@ function activeNowDescriptor(
   }
   const waitingClient = summary.primaryNodes.find((node) => node.phase === 'waiting_idle')
   if (waitingClient) {
-    return { host: hostLabelOf(waitingClient.isSelf, waitingClient.name, t), name: 'Kettu' }
+    return { host: hostLabelOf(waitingClient.isSelf, waitingClient.name, t), name: PRODUCT_NAME }
   }
   return null
 }
@@ -267,7 +268,7 @@ function buildTasks(
       tone: 'bad',
       hostLabel: host,
       hostId: node.id,
-      title: t('fleet.taskFailedTitle', { name: 'Kettu', host }),
+      title: t('fleet.taskFailedTitle', { name: PRODUCT_NAME, host }),
       sub: formatFailedSub(cause, node.currentVersion, t),
       cardTitle: isForeground
         ? t('fleet.cardSingleOldDaemonTitle', { host })

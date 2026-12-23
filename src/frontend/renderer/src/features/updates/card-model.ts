@@ -1,4 +1,5 @@
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
+import { PRODUCT_NAME } from '@shared/product'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/thread'
 import { i18n } from '@renderer/lib/i18n'
 import type { HarnessSessionCount } from '@renderer/stores/sessions'
@@ -244,12 +245,12 @@ export function harnessRowNote(item: HarnessItem): string {
   return i18n.t('updates:review.background')
 }
 
-/** An update's name: Kettu, or the harness's. */
+/** An update's name: the app's, or the harness's. */
 export function itemName(item: UpdateItem): string {
-  return item.kind === 'app' ? 'Kettu' : item.offer.name
+  return item.kind === 'app' ? PRODUCT_NAME : item.offer.name
 }
 
-/** The subtitle of the several-updates card, their names: "Kettu, Claude Code, Codex". */
+/** The subtitle of the several-updates card, their names: "RetainCode, Claude Code, Codex". */
 export function severalNote(items: readonly UpdateItem[]): string {
   return items.map(itemName).join(i18n.t('sidebar:footer.listSeparator'))
 }

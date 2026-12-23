@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { Progress as ProgressPrimitive } from '@base-ui/react/progress'
 import { ArrowRight01Icon, Cancel01Icon, Clock01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { PRODUCT_NAME } from '@shared/product'
 import type { AgentId } from '@shared/thread'
 import { useTranslation } from 'react-i18next'
 import { CommandLine } from '@renderer/components/command-line'
@@ -115,7 +116,7 @@ function itemEntry(item: UpdateItem, current: string | undefined): StackEntry {
   return {
     key: 'kettu',
     agentId: null,
-    name: 'Kettu',
+    name: PRODUCT_NAME,
     versions: from ? `${from} → ${notice.version}` : notice.version,
   }
 }

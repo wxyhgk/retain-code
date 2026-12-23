@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { PRODUCT_NAME } from '@shared/product'
 import type { AgentId } from '@shared/thread'
 import { RELEASES_URL } from '@shared/updates'
 import { Button } from '@renderer/components/ui/button'
@@ -84,7 +85,7 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
         {app?.kind === 'app' && (
           <Row
             agentId={null}
-            name="Kettu"
+            name={PRODUCT_NAME}
             versions={appVersions(app.notice, current)}
             note={appUpdateText(app.notice).rowNote}
             action={<AppAction notice={app.notice} />}
