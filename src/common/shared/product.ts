@@ -11,7 +11,7 @@ export const PRODUCT_NAME = 'RetainCode'
  * This release, named by its day; tools/release/set-date.mjs changes it. The app's version stays that
  * of the Kettu it is based on, which plugins, daemons and updates are matched against.
  */
-export const PRODUCT_RELEASE = '2026.12.23'
+export const PRODUCT_RELEASE = '2026.12.23.2'
 
 /** This app's repository on GitHub: its releases, issues and source. */
 export const PRODUCT_REPOSITORY = 'wxyhgk/retain-code'
