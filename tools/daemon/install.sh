@@ -15,6 +15,7 @@
 #   --local-archive <path>    Install from a local package archive verified against KETTU_CHECKSUMS
 #
 # KETTU_RELEASES_URL names the one place to download releases from, laid out as GitHub's.
+# KETTU_PACKAGE_URL names the one folder to download the package from, with KETTU_CHECKSUMS given.
 # KETTU_CHECKSUMS holds the text of kettu-daemon-sha256sums.txt that the caller has already
 # verified; the checksums are then not downloaded, and the package must match them.
 # KETTU_PACKAGE_FILE names a pre-downloaded package archive to verify against KETTU_CHECKSUMS and
@@ -244,7 +245,9 @@ use_local_package() {
 # checks the package, or sets why not.
 fetch() {
   has_fallback=${2:-0}
-  if [ -n "$wanted" ]; then
+  if [ -n "${KETTU_PACKAGE_URL:-}" ]; then
+    from=$1
+  elif [ -n "$wanted" ]; then
     from=$1/download/v$wanted
   elif [ "$channel" = beta ]; then
     from=$1/beta/latest/download
@@ -283,7 +286,10 @@ fetch() {
 why=''
 if ! use_local_package; then
   [ -n "$download_tool" ] || fail 'Downloading needs curl or wget'
-  if [ -n "${KETTU_RELEASES_URL:-}" ]; then
+  if [ -n "${KETTU_PACKAGE_URL:-}" ]; then
+    [ "$given" = 1 ] || fail 'KETTU_PACKAGE_URL requires verified KETTU_CHECKSUMS; nothing was installed'
+    fetch "$KETTU_PACKAGE_URL" 1 || fail "$why; nothing was installed"
+  elif [ -n "${KETTU_RELEASES_URL:-}" ]; then
     fetch "$KETTU_RELEASES_URL" 0 || fail "$why; nothing was installed"
   elif [ "$channel" = beta ] && [ -z "$wanted" ]; then
     fetch "$downloads" 0 || fail "$why; nothing was installed"

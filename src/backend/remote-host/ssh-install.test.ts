@@ -14,6 +14,8 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { PRODUCT_RELEASE } from '@shared/product'
+import { PRODUCT_RELEASES_API_URL, RELEASES_URL } from '@shared/updates'
 import { CHECKSUMS_ENV, PACKAGE_FILE_ENV, RELEASES_ENV } from '../../server/daemon/update'
 import { CHECKSUMS, INSTALL_SCRIPT, SignedReleaseError } from '../../server/daemon/signed-release'
 import {
@@ -22,7 +24,7 @@ import {
   signedFiles,
   type TestPlace,
 } from '../../server/daemon/testing/releases'
-import { installRun, verifiedInstallRun } from './ssh'
+import { installRun, ownInstallPlan, verifiedInstallRun } from './ssh'
 
 const release = keyPair()
 const stranger = keyPair()
@@ -96,6 +98,42 @@ describe('the script the desktop app runs to install the daemon over SSH', () =>
     })
     await expect(verifiedInstallRun('0.2.0', deps, { [RELEASES_ENV]: mirror })).rejects.toThrow()
     expect(asked.every((url) => url.startsWith(mirror))).toBe(true)
+  })
+})
+
+describe("the script that installs this app's own daemon over SSH", () => {
+  const FILE = 'kettu-daemon-linux-x64.tar.gz'
+  const own = `${RELEASES_URL}/download/${PRODUCT_RELEASE}`
+  const github = (tag: string, asked: string[]) =>
+    (async (input: string | URL | Request) => {
+      asked.push(String(input))
+      const url = `${RELEASES_URL}/download/${tag}/${FILE}`
+      const assets = [
+        { name: FILE, browser_download_url: url, digest: `sha256:${'e'.repeat(64)}` },
+        {
+          name: 'elsewhere.tar.gz',
+          browser_download_url: 'https://example.com/elsewhere.tar.gz',
+          digest: `sha256:${'f'.repeat(64)}`,
+        },
+      ]
+      return Response.json([{ tag_name: tag, assets }])
+    }) as typeof fetch
+
+  it('names only our release and the checksums GitHub lists for it', async () => {
+    const asked: string[] = []
+    const { script, checksums } = await ownInstallPlan('0.1.83', {
+      fetch: github(PRODUCT_RELEASE, asked),
+      userAgent: 'test',
+    })
+    expect(checksums).toBe(`${'e'.repeat(64)}  ${FILE}\n`)
+    expect(script).toContain(`KETTU_PACKAGE_URL=${own}\n`)
+    expect(asked.every((url) => url.startsWith(PRODUCT_RELEASES_API_URL))).toBe(true)
+  })
+
+  it('installs nothing when GitHub does not list the release', async () => {
+    await expect(
+      ownInstallPlan('0.1.83', { fetch: github('2020.1.1', []), userAgent: 'test' }),
+    ).rejects.toThrow(PRODUCT_RELEASE)
   })
 })
 
@@ -198,6 +236,20 @@ describe.skipIf(!system.supported)('the install script with checksums given', ()
     const run = sh(script, [], t.home, {})
     expect(run.status).toBe(0)
     expect(run.stdout).toContain('Installed the Kettu daemon 0.2.0')
+    expect(t.linked()).toBe(true)
+  })
+
+  it('takes the package only from the folder named for it, and only with checksums', () => {
+    const t = setup()
+    const folder = `${t.releases}/download/v0.2.0`
+    const given = `${t.hash}  ${t.file}\n`
+    const env = { KETTU_PACKAGE_URL: folder }
+    const args = [INSTALL, '--version', '0.2.0', '--no-service']
+    expect(sh(null, args, t.home, env).stderr).toContain('requires verified KETTU_CHECKSUMS')
+    expect(t.linked()).toBe(false)
+    const run = sh(installRun('0.2.0', given, {}, folder), [], t.home, {})
+    expect(run.stdout).toContain('Installed the Kettu daemon 0.2.0')
+    expect(run.stdout).not.toContain('kettu.sh')
     expect(t.linked()).toBe(true)
   })
 

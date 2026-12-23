@@ -54,31 +54,40 @@ function releaseFiles(assets: unknown, version: string): ReleaseFile[] {
   })
 }
 
-/** The newest release in GitHub's list, without drafts, previews and names that are no day. */
-export function newestRelease(list: unknown): ProductRelease | null {
+/** The releases in GitHub's list, without drafts, previews and names that are no day. */
+function listedReleases(list: unknown): ProductRelease[] {
   if (!Array.isArray(list))
     throw new ReleasesError('invalid', 'GitHub answered with no list of releases')
-  let newest: ProductRelease | null = null
+  const releases: ProductRelease[] = []
   for (const item of list as (Record<string, unknown> | null)[]) {
     const version = item?.tag_name
     if (typeof version !== 'string' || !isProductRelease(version)) continue
     if (item?.draft === true || item?.prerelease === true) continue
-    if (newest && compareReleaseVersions(version, newest.version) <= 0) continue
-    newest = {
+    releases.push({
       version,
       notes: typeof item?.body === 'string' ? item.body : '',
       publishedAt: typeof item?.published_at === 'string' ? item.published_at : null,
       files: releaseFiles(item?.assets, version),
-    }
+    })
   }
-  return newest
+  return releases
 }
 
-/** Asks GitHub for the newest release, or null while there is none. */
-export async function latestRelease(
+/** The newest release in GitHub's list, or null while there is none. */
+export function newestRelease(list: unknown): ProductRelease | null {
+  return listedReleases(list).reduce<ProductRelease | null>(
+    (newest, release) =>
+      newest && compareReleaseVersions(release.version, newest.version) <= 0 ? newest : release,
+    null,
+  )
+}
+
+async function readReleases(
   fetcher: Fetch,
   userAgent: string,
-): Promise<ProductRelease | null> {
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const timeout = AbortSignal.timeout(CHECK_TIMEOUT_MS)
   let body: Buffer | null
   try {
     const response = await fetcher(`${PRODUCT_RELEASES_API_URL}?per_page=20`, {
@@ -87,7 +96,7 @@ export async function latestRelease(
         'User-Agent': userAgent,
         'X-GitHub-Api-Version': '2022-11-28',
       },
-      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     if (!response.ok) {
       void response.body?.cancel()
@@ -106,5 +115,24 @@ export async function latestRelease(
   } catch {
     // Said below, as for any answer that is no list.
   }
-  return newestRelease(list)
+  return list
+}
+
+/** Asks GitHub for the newest release, or null while there is none. */
+export async function latestRelease(
+  fetcher: Fetch,
+  userAgent: string,
+): Promise<ProductRelease | null> {
+  return newestRelease(await readReleases(fetcher, userAgent))
+}
+
+/** Asks GitHub for the release named `version`, or null when it lists none. */
+export async function releaseNamed(
+  version: string,
+  fetcher: Fetch,
+  userAgent: string,
+  signal?: AbortSignal,
+): Promise<ProductRelease | null> {
+  const releases = listedReleases(await readReleases(fetcher, userAgent, signal))
+  return releases.find((release) => release.version === version) ?? null
 }

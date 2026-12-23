@@ -15,6 +15,9 @@ import type { DirectAddress } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
 import installScript from '../../../tools/daemon/install.sh?raw'
 import uninstallScript from '../../../tools/daemon/uninstall.sh?raw'
+import { PRODUCT_RELEASE } from '@shared/product'
+import { RELEASES_URL } from '@shared/updates'
+import { releaseNamed } from '../../common/node/product-releases'
 import { quotePosix } from '../../common/node/quote'
 import { downloadVerifiedPackage } from '../../server/daemon/package-download'
 import { signedChecksums, type SignedRequests } from '../../server/daemon/signed-release'
@@ -388,6 +391,8 @@ export function installRun(
   version: string,
   checksums: string,
   env: NodeJS.ProcessEnv = process.env,
+  /** The one folder to download the package from, instead of Kettu's releases. */
+  packageUrl: string | null = null,
 ): string {
   const releases = env[RELEASES_ENV]?.trim()
   return [
@@ -396,6 +401,9 @@ export function installRun(
     `${CHECKSUMS_ENV}=${quotePosix(checksums)}`,
     `export ${CHECKSUMS_ENV}`,
     ...(releases ? [`${RELEASES_ENV}=${quotePosix(releases)}`, `export ${RELEASES_ENV}`] : []),
+    ...(packageUrl
+      ? [`KETTU_PACKAGE_URL=${quotePosix(packageUrl)}`, 'export KETTU_PACKAGE_URL']
+      : []),
     installScript,
   ].join('\n')
 }
@@ -417,6 +425,33 @@ export async function verifiedInstallPlan(
 ): Promise<VerifiedInstallPlan> {
   const checksums = await signedChecksums(requests, releaseSources(env[RELEASES_ENV]), version)
   return { script: installRun(version, checksums, env), checksums }
+}
+
+/**
+ * The same from this app's own release, so a computer added over SSH runs this app and not Kettu:
+ * the release this app is, whose daemon reports the same `version`, with the checksums GitHub
+ * lists for its files.
+ */
+export async function ownInstallPlan(
+  version: string,
+  requests: Pick<SignedRequests, 'fetch' | 'userAgent' | 'signal'>,
+): Promise<VerifiedInstallPlan> {
+  const checksums = await ownChecksums(requests)
+  const place = `${RELEASES_URL}/download/${PRODUCT_RELEASE}`
+  return { script: installRun(version, checksums, {}, place), checksums }
+}
+
+async function ownChecksums(
+  requests: Pick<SignedRequests, 'fetch' | 'userAgent' | 'signal'>,
+): Promise<string> {
+  const release = await releaseNamed(
+    PRODUCT_RELEASE,
+    (url, init) => requests.fetch(url, init),
+    requests.userAgent,
+    requests.signal,
+  )
+  if (!release) throw new Error(`GitHub lists no release ${PRODUCT_RELEASE} of this app`)
+  return release.files.map(({ name, sha256 }) => `${sha256}  ${name}\n`).join('')
 }
 
 /**
@@ -629,6 +664,8 @@ export interface RelayInstallOptions {
   requests: SignedRequests
   /** Pre-verified signed checksums if already fetched for the direct attempt. */
   checksums?: string
+  /** Takes the package from this app's own release instead of Kettu's. */
+  own?: boolean
   env?: NodeJS.ProcessEnv
   timeoutMs?: number
   signal: AbortSignal
@@ -649,6 +686,7 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
     address,
     version,
     requests,
+    own = false,
     env = process.env,
     timeoutMs = INSTALL_TIMEOUT_MS,
     signal,
@@ -682,11 +720,13 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
     }
   }
 
-  const sources = releaseSources(env[RELEASES_ENV])
+  const sources = own ? [RELEASES_URL] : releaseSources(env[RELEASES_ENV])
   let checksums = options.checksums
   if (!checksums) {
     try {
-      checksums = await signedChecksums(requests, sources, version)
+      checksums = own
+        ? await ownChecksums(requests)
+        : await signedChecksums(requests, sources, version)
     } catch (error) {
       if (signal.aborted) return null
       return {
@@ -716,7 +756,7 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
   let downloaded: Awaited<ReturnType<typeof downloadVerifiedPackage>>
   try {
     downloaded = await downloadVerifiedPackage({
-      version,
+      version: own ? PRODUCT_RELEASE : version,
       fileName,
       expectedSha256,
       sources,

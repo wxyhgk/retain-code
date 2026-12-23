@@ -3,10 +3,12 @@
 
 import { PAIR_HOST_TIMEOUT_MS, type SshAddress } from '@shared/remote/hosts'
 import { updaterUserAgent } from '../../main/update-sources'
+import { RELEASES_ENV } from '../../../server/daemon/update'
 import type { HostClient } from '../client'
 import type { Connect } from '../dial'
 import { connectTransport } from '../direct'
 import {
+  ownInstallPlan,
   relayInstallOverSsh,
   type SshProgram,
   type SshRun,
@@ -66,9 +68,12 @@ export class ClientCore {
       userAgent: updaterUserAgent(options.client.version, options.client.platform, process.arch),
       signal,
     })
+    // Kettu's releases are only for an owner who names the place to take them from.
+    const own = !process.env[RELEASES_ENV]?.trim()
     this.installPlan = options.installScript
       ? async (version, signal) => ({ script: await options.installScript!(version, signal) })
-      : (version, signal) => verifiedInstallPlan(version, signedRequests(signal))
+      : (version, signal) =>
+          (own ? ownInstallPlan : verifiedInstallPlan)(version, signedRequests(signal))
     this.installScript =
       options.installScript ??
       (async (version, signal) => (await this.installPlan(version, signal)).script)
@@ -81,6 +86,7 @@ export class ClientCore {
           version,
           system,
           requests: signedRequests(signal),
+          own,
           ...(checksums ? { checksums } : {}),
           signal,
           log: (level, message) => options.log(level, message),
