@@ -189,6 +189,8 @@ export interface DiscoveredPairOptions {
 export interface AppInfo {
   name: string
   version: string
+  /** The day this app's release is named by; Kettu's own apps have none. */
+  release?: string
   /** The system and its version, then the architecture, as a bug report names them. */
   system: string
   userDataPath: string

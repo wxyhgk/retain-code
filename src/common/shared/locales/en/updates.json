@@ -381,6 +381,7 @@
     "nodePackageManager": "Installed via package manager · update manually",
     "nodeOldDaemon": "Older background service can’t update remotely",
     "nodeLinkOnly": "Manual download required",
+    "nodeUpdatesItself": "It downloads the update itself and installs it when it quits",
     "nodeOffline": "Offline",
     "harnessManual": "Installed manually · no automatic update command",
     "remoteCardTitle": "Kettu on {{host}}",

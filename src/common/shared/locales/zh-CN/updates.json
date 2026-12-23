@@ -350,6 +350,7 @@
     "nodePackageManager": "通过包管理器安装，需手动更新",
     "nodeOldDaemon": "旧版后台服务不支持远程更新",
     "nodeLinkOnly": "需要手动下载安装包更新",
+    "nodeUpdatesItself": "它会自己下载，退出时装好",
     "nodeOffline": "离线",
     "harnessManual": "自行安装，无自动更新命令",
     "remoteCardTitle": "{{host}} 上的 Kettu",

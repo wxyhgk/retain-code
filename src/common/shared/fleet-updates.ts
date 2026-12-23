@@ -1,15 +1,17 @@
 // Pure state model and policy rules for orchestrating Kettu client updates across this computer
 // and all paired remote hosts (desktop apps, service daemons, and SSH-managed daemons).
 
+import { PRODUCT_NAME } from './product'
 import type { Platform } from './platform'
 import type { HostInfo } from './remote/host-admin'
 import type { HostStatus, SshManageResult } from './remote/hosts'
-import type {
-  UpdateBusyTerminalDetail,
-  UpdateConfirmationAction,
-  UpdateConfirmationRequest,
-  UpdateHostConfirmation,
-  UpdateStatus,
+import {
+  isProductRelease,
+  type UpdateBusyTerminalDetail,
+  type UpdateConfirmationAction,
+  type UpdateConfirmationRequest,
+  type UpdateHostConfirmation,
+  type UpdateStatus,
 } from './updates'
 
 export type FleetUpdateStrategy = 'whenIdle' | 'now' | 'downloadOnly'
@@ -34,7 +36,14 @@ export type FleetNodePhase =
   | 'skipped'
 
 export type FleetSkipReason =
-  'offline' | 'uptodate' | 'development' | 'package_manager' | 'link_only' | 'old_daemon'
+  | 'offline'
+  | 'uptodate'
+  | 'development'
+  | 'package_manager'
+  | 'link_only'
+  | 'old_daemon'
+  /** Runs this app, which updates itself there and takes no updates from afar. */
+  | 'updates_itself'
 
 export interface FleetRestartSession {
   fromVersion: string
@@ -73,7 +82,10 @@ export interface FleetNodeInput {
   completedToVersion: string | null
   localError: string | null
   busySessions: number
-  /** Latest known target version across the fleet, used to tell whether an SSH host trails. */
+  /**
+   * Latest known version across the fleet of the app this computer runs, this one or Kettu's, used
+   * to tell whether it trails.
+   */
   fleetLatestVersion: string | null
   /** Currently running local desktop version, which is the version an SSH fallback update installs. */
   selfVersion?: string | null
@@ -208,7 +220,7 @@ export function isRestartSessionExpired(session: FleetRestartSession, now: numbe
  */
 export function evaluateRestartSession(input: FleetRestartEvaluationInput): FleetRestartEvaluation {
   const { session, currentVersion, hostInfo, status, online, sshUpdateState, now } = input
-  const effectiveCurrent = status?.current || hostInfo?.version || currentVersion
+  const effectiveCurrent = hostRelease(status, hostInfo, currentVersion)
   const reportedVersion =
     compareFleetVersions(currentVersion, effectiveCurrent) > 0 ? currentVersion : effectiveCurrent
 
@@ -283,19 +295,36 @@ export function parseSemverTriplet(
   return [Number(match[1]), Number(match[2]), Number(match[3])]
 }
 
-/** Returns >0 if `a > b`, <0 if `a < b`, 0 if equal or unparseable. */
+/**
+ * The version a host's updates go by: the day of its release when it runs this app, else Kettu's
+ * version. The one it connects with is always that of the Kettu it is based on.
+ */
+export function hostRelease(
+  status: UpdateStatus | null,
+  info: HostInfo | null,
+  version: string,
+): string {
+  return status?.current || info?.release || info?.version || version
+}
+
+/**
+ * Returns >0 if `a > b`, <0 if `a < b`, 0 if equal, unparseable, or a release of this app beside
+ * one of Kettu's, neither of which updates the other.
+ */
 export function compareFleetVersions(
   a: string | null | undefined,
   b: string | null | undefined,
 ): number {
   const left = parseSemverTriplet(a)
   const right = parseSemverTriplet(b)
-  if (!left || !right) return 0
+  if (!left || !right || isProductRelease(plain(a!)) !== isProductRelease(plain(b!))) return 0
   for (let i = 0; i < 3; i++) {
     if (left[i]! !== right[i]!) return left[i]! - right[i]!
   }
   return sameDayRelease(a!) - sameDayRelease(b!)
 }
+
+const plain = (version: string): string => version.trim().replace(/^v/i, '')
 
 /** Which release of its day a name such as `2026.12.22.3` is; 1 without a fourth number. */
 function sameDayRelease(version: string): number {
@@ -411,14 +440,18 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     completedToVersion,
     localError,
     busySessions,
-    fleetLatestVersion,
     selfVersion = null,
     inBatch,
     batchSkipped,
     now,
   } = input
 
-  const effectiveCurrent = status?.current || hostInfo?.version || currentVersion
+  const effectiveCurrent = hostRelease(status, hostInfo, currentVersion)
+  // This app from before it said its release reports the version of the Kettu it is based on, and
+  // Kettu's updates are not for it.
+  const unnamed =
+    hostInfo?.name === PRODUCT_NAME && !hostInfo.release && !isProductRelease(effectiveCurrent)
+  const fleetLatestVersion = unnamed ? null : input.fleetLatestVersion
   const base: Omit<FleetNodeSnapshot, 'channel' | 'phase' | 'canTrigger' | 'inPrimaryList'> = {
     id,
     name,
@@ -520,6 +553,20 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       channel: 'offline',
       phase: 'skipped',
       skipReason: 'offline',
+      canTrigger: false,
+      inPrimaryList: false,
+    }
+  }
+
+  // 3b. This app there, which takes no updates from afar: it brings itself up to date.
+  if (!isSelf && hostInfo?.updates === false && (hostInfo.release || unnamed)) {
+    const trails = compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0
+    return {
+      ...base,
+      channel: 'unsupported',
+      phase: trails ? 'skipped' : 'uptodate',
+      targetVersion: trails ? fleetLatestVersion : null,
+      skipReason: trails ? 'updates_itself' : 'uptodate',
       canTrigger: false,
       inPrimaryList: false,
     }

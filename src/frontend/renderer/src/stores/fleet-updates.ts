@@ -17,6 +17,7 @@ import {
 } from '@shared/fleet-harness-updates'
 import {
   compareFleetVersions,
+  hostRelease,
   deriveFleetNode,
   deriveFleetSummary,
   evaluateRestartSession,
@@ -911,24 +912,28 @@ function versionBesideHosts(status: UpdateStatus | null, own: string | null): st
   return current && !isProductRelease(current) ? current : own
 }
 
-function latestKnownFleetVersion(): string | null {
+/**
+ * The newest version known across the computers, of this app when `current` is one of its releases,
+ * else of Kettu: neither updates the other.
+ */
+function latestKnownFleetVersion(current: string): string | null {
   const hostsStatus = useHostsStore.getState().status
   const localStatus = useUpdatesStore.getState().status
-  const fleet = useFleetUpdatesStore.getState()
-  let latest: string | null = targetVersionOf(localStatus) ?? versionBesideHosts(localStatus, null)
-  if (latest && isProductRelease(latest)) latest = null
+  const { remoteStatuses, hostInfos } = useFleetUpdatesStore.getState()
+  const ours = isProductRelease(current)
+  let latest: string | null = null
   const consider = (candidate: string | null | undefined): void => {
-    if (candidate && (!latest || compareFleetVersions(candidate, latest) > 0)) {
-      latest = candidate
-    }
+    if (!candidate || isProductRelease(candidate) !== ours) return
+    if (!latest || compareFleetVersions(candidate, latest) > 0) latest = candidate
   }
+  consider(targetVersionOf(localStatus))
+  consider(localStatus?.current)
   consider(hostsStatus?.self.version)
-  for (const status of Object.values(fleet.remoteStatuses)) {
+  for (const status of Object.values(remoteStatuses)) {
     consider(targetVersionOf(status) ?? status.current)
   }
-  for (const host of hostsStatus?.hosts ?? []) {
-    consider(host.version)
-  }
+  for (const info of Object.values(hostInfos)) consider(info.release)
+  for (const host of hostsStatus?.hosts ?? []) consider(host.version)
   return latest
 }
 
@@ -963,8 +968,9 @@ export async function syncRemoteHostUpdates(
         hostInfos: { ...s.hostInfos, [hostId]: info },
       }))
       const restart = useFleetUpdatesStore.getState().restartSessions[hostId]
-      if (restart && compareFleetVersions(info.version, restart.fromVersion) > 0) {
-        recordCompleted(hostId, restart.fromVersion, info.version)
+      const release = info.release ?? info.version
+      if (restart && compareFleetVersions(release, restart.fromVersion) > 0) {
+        recordCompleted(hostId, restart.fromVersion, release)
         autoRestartedVersions.delete(hostId)
       }
       if (info.updates) {
@@ -973,7 +979,7 @@ export async function syncRemoteHostUpdates(
         const now = Date.now()
         if (
           needsRemoteUpdateCheck(status, now, {
-            fleetLatestVersion: latestKnownFleetVersion(),
+            fleetLatestVersion: latestKnownFleetVersion(status.current),
           }) &&
           (options?.forceCheck || canAutoCheckRemoteHost(hostId, now))
         ) {
@@ -1350,7 +1356,6 @@ export function initFleetUpdates(): () => void {
     reconcileRestartSessions()
     const hosts = useHostsStore.getState().status?.hosts ?? []
     const now = Date.now()
-    const latest = latestKnownFleetVersion()
     for (const host of hosts) {
       if (host.connection.state !== 'online') continue
       const store = useFleetUpdatesStore.getState()
@@ -1359,7 +1364,9 @@ export function initFleetUpdates(): () => void {
       const needsCheck =
         Boolean(info?.updates) &&
         (!remoteStatus ||
-          (needsRemoteUpdateCheck(remoteStatus, now, { fleetLatestVersion: latest }) &&
+          (needsRemoteUpdateCheck(remoteStatus, now, {
+            fleetLatestVersion: latestKnownFleetVersion(remoteStatus.current),
+          }) &&
             canAutoCheckRemoteHost(host.id, now)))
       if (!info || needsCheck) {
         void syncRemoteHostUpdates(host.id)
@@ -2161,19 +2168,17 @@ export function computeFleetSummary(now: number): FleetSummary {
       .getState()
       .fleetHarnessQueued.some((key) => !key.startsWith(`${fleetHarnessHostKey(null)}\0`))
 
-  // Determine the highest known version across self and online hosts (used to evaluate trailing hosts).
-  const latest = latestKnownFleetVersion()
-
   const nodes: FleetNodeSnapshot[] = []
   if (hostsStatus?.self) {
     const self = hostsStatus.self
+    const current = localStatus?.current ?? self.version
     nodes.push(
       deriveFleetNode({
         id: null,
         name: self.name,
         platform: self.platform,
         isSelf: true,
-        currentVersion: localStatus?.current ?? self.version,
+        currentVersion: current,
         connection: null,
         hasSsh: false,
         hostInfo: null,
@@ -2184,7 +2189,7 @@ export function computeFleetSummary(now: number): FleetSummary {
         completedToVersion: null,
         localError: fleet.localErrors[SELF_KEY] ?? null,
         busySessions: busyByHost.get(null) ?? 0,
-        fleetLatestVersion: latest,
+        fleetLatestVersion: latestKnownFleetVersion(current),
         inBatch: Boolean(fleet.batchActive && fleet.batchMembers[SELF_KEY]),
         batchSkipped: Boolean(fleet.batchSkipped[SELF_KEY]),
         now,
@@ -2199,6 +2204,8 @@ export function computeFleetSummary(now: number): FleetSummary {
   for (const host of remoteHosts) {
     const ssh = sshUpdates[host.id]
     const done = fleet.completed[host.id] ?? null
+    const hostInfo = fleet.hostInfos[host.id] ?? null
+    const status = fleet.remoteStatuses[host.id] ?? null
     nodes.push(
       deriveFleetNode({
         id: host.id,
@@ -2208,8 +2215,8 @@ export function computeFleetSummary(now: number): FleetSummary {
         currentVersion: host.version,
         connection: host.connection,
         hasSsh: Boolean(host.ssh),
-        hostInfo: fleet.hostInfos[host.id] ?? null,
-        status: fleet.remoteStatuses[host.id] ?? null,
+        hostInfo,
+        status,
         sshUpdate: ssh
           ? ssh.state === 'updating'
             ? { state: 'updating', version: ssh.version }
@@ -2221,7 +2228,7 @@ export function computeFleetSummary(now: number): FleetSummary {
         completedToVersion: done?.toVersion ?? null,
         localError: fleet.localErrors[host.id] ?? null,
         busySessions: busyByHost.get(host.id) ?? 0,
-        fleetLatestVersion: latest,
+        fleetLatestVersion: latestKnownFleetVersion(hostRelease(status, hostInfo, host.version)),
         selfVersion,
         inBatch: Boolean(fleet.batchActive && fleet.batchMembers[host.id]),
         batchSkipped: Boolean(fleet.batchSkipped[host.id]),

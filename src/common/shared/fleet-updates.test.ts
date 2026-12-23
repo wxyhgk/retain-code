@@ -116,6 +116,47 @@ describe('needsRemoteUpdateCheck', () => {
   })
 })
 
+describe("this app beside Kettu's", () => {
+  const ours = (release?: string) =>
+    makeHostInfo({ name: 'RetainCode', version: '0.1.83', updates: false, release })
+
+  it("never offers Kettu's version to a computer that runs this app", () => {
+    for (const hostInfo of [ours('2026.12.23'), ours()]) {
+      const node = deriveFleetNode(
+        makeRemoteInput({ hostInfo, status: null, fleetLatestVersion: '0.1.97' }),
+      )
+      expect(node).toMatchObject({ phase: 'uptodate', targetVersion: null, manualCommand: null })
+    }
+  })
+
+  it("never offers this app's release to a computer that runs Kettu", () => {
+    const node = deriveFleetNode(
+      makeRemoteInput({
+        status: makeStatus({ state: { kind: 'idle', checkedAt: NOW } }),
+        fleetLatestVersion: '2026.12.24',
+      }),
+    )
+    expect(node).toMatchObject({ phase: 'uptodate', targetVersion: null, canTrigger: false })
+  })
+
+  it('leaves a computer that takes no updates from afar to update itself', () => {
+    const node = deriveFleetNode(
+      makeRemoteInput({
+        hostInfo: ours('2026.12.23'),
+        status: null,
+        fleetLatestVersion: '2026.12.24',
+      }),
+    )
+    expect(node).toMatchObject({
+      currentVersion: '2026.12.23',
+      targetVersion: '2026.12.24',
+      skipReason: 'updates_itself',
+      manualCommand: null,
+      canTrigger: false,
+    })
+  })
+})
+
 describe('deriveFleetNode paired remote version comparison', () => {
   it('marks a lagging paired remote host in idle(checkedAt: null) as available instead of uptodate', () => {
     const node = deriveFleetNode(

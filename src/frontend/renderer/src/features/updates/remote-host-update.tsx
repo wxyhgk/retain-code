@@ -90,6 +90,7 @@ export function PairedHostKettuRow({
     !isRestarting &&
     !isWaitingIdle &&
     !isOldDaemon &&
+    skipReason !== 'updates_itself' &&
     skipReason !== 'development' &&
     skipReason !== 'package_manager'
 
@@ -168,6 +169,8 @@ export function PairedHostKettuRow({
     description = targetVersion
       ? `${currentVersion} → ${targetVersion} · ${t('fleet.nodeLinkOnly')}`
       : `${currentVersion} · ${t('fleet.nodeLinkOnly')}`
+  } else if (skipReason === 'updates_itself') {
+    description = `${currentVersion} → ${targetVersion} · ${t('fleet.nodeUpdatesItself')}`
   } else if (skipReason === 'development') {
     description = `${currentVersion} · ${t('fleet.nodeDev')}`
   } else if (skipReason === 'package_manager') {

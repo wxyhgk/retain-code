@@ -3079,6 +3079,7 @@ async function start(): Promise<void> {
     remoteStatus,
     info: async () => ({
       ...(await appInfo()),
+      release: PRODUCT_RELEASE,
       sharing: true,
       updates: false,
       remoteUpdateFlow: false,

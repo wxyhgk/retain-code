@@ -229,6 +229,8 @@ export function evaluateSshAutoUpdate(input: SshAutoUpdateCandidateInput): SshAu
   // Wait until host.info (and updates.status when supported) have been fetched so we prefer the
   // daemon's native AdminUpdates whenIdle flow instead of falling back prematurely to SSH.
   if (!input.hostInfo) return { action: 'wait_for_info' }
+  // Runs this app, which Kettu's install script would replace with Kettu.
+  if (input.hostInfo.release) return { action: 'skip', reason: 'unsupported_remote' }
 
   const remoteParsed = parseSemver(effectiveRemote)!
   if (input.hostInfo.updates) {
