@@ -177,6 +177,15 @@ export function CollapsedFolderIndicator({
   )
 }
 
+/** Where a row starts: how it stands, or a faint dot while there is nothing to say. */
+export function RowLead({ children }: { children?: ReactNode }) {
+  return (
+    <span className="ui-as-chat-row__logo relative">
+      {children || <i aria-hidden className="kettu-row-idle" />}
+    </span>
+  )
+}
+
 /**
  * What a row shows after its caret. On plain rows this fades out under the hover tools through a
  * static mask; on badged rows its end slot swaps on hover so badges clear the tools

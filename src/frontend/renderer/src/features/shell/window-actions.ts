@@ -64,6 +64,7 @@ export function useToolbarItems(): ReturnType<typeof visibleToolbarItems> {
   const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const toolbarHidden = useSettingsStore((s) => s.settings.appearance.toolbarHidden)
+  const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
   const plugins = useToolbarEntries()
   const layout = useThemeLayout('window.actions')
   const untouched =
@@ -71,13 +72,14 @@ export function useToolbarItems(): ReturnType<typeof visibleToolbarItems> {
     same(toolbarRight, DEFAULT_TOOLBAR_RIGHT) &&
     same(toolbarHidden, DEFAULT_TOOLBAR_HIDDEN)
   if (!layout || !untouched) {
-    return visibleToolbarItems({ toolbarLeft, toolbarRight, toolbarHidden }, plugins)
+    return visibleToolbarItems({ toolbarLeft, toolbarRight, toolbarHidden }, plugins, pinned)
   }
   const asked = toolbarHidden.filter((item) => !layout.order?.includes(item))
   const hidden = [...asked, ...((layout.hide ?? []) as ToolbarHideableItem[])]
   const { left, right, showHistory } = visibleToolbarItems(
     { toolbarLeft, toolbarRight, toolbarHidden: hidden },
     plugins,
+    pinned,
   )
   const order = { order: layout.order }
   return {

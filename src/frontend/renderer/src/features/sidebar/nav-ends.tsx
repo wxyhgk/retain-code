@@ -14,7 +14,6 @@ import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { exactCount, limitLabel, tokens } from '@renderer/lib/format'
 import { LIMIT_TEXT, limitLevel, limitPercent } from '@renderer/lib/plan-limit'
-import { formatShortcut } from '@renderer/lib/platform'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -214,15 +213,6 @@ export function RemoteDesktopSignalMark({
 
 const ROW_END =
   'ml-auto shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums'
-
-/** A row's shortcut, a hint for the eye; the shortcut sheet lists it for everyone. */
-export function NavShortcut({ keys }: { keys: string }) {
-  return (
-    <kbd aria-hidden className={cn('kettu-nav-shortcut font-sans phone:hidden', ROW_END)}>
-      {formatShortcut(keys)}
-    </kbd>
-  )
-}
 
 /** Unsent draft pill replacing the trailing shortcut on the global New session nav row. */
 export function NavDraftPill({ active = false }: { active?: boolean }) {

@@ -36,7 +36,7 @@ import type { HostWorkspace } from './host-workspaces'
 
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
 export type { HostWorkspace }
-import { SIDEBAR_PAGES, type SidebarPage } from './sidebar-pages'
+import { HIDDEN_SIDEBAR_PAGES, SIDEBAR_PAGES, type SidebarPage } from './sidebar-pages'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import {
@@ -1388,13 +1388,13 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarStyle: DEFAULT_SIDEBAR_STYLE,
     sidebarHover: true,
     sidebarAutoFollow: true,
-    sidebarActivityTime: true,
+    sidebarActivityTime: false,
     closeSidePanelWithLastTab: false,
     sidebarArrangement: 'byHost',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
-    sidebarHidden: [],
+    sidebarHidden: [...HIDDEN_SIDEBAR_PAGES],
     pluginSlots: {},
     toolbarLeft: [...DEFAULT_TOOLBAR_LEFT],
     toolbarRight: [...DEFAULT_TOOLBAR_RIGHT],

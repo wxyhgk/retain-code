@@ -14,6 +14,8 @@ import type {
   RelayRoutingMode,
   SettingsFile,
 } from '@shared/settings'
+import { HIDDEN_SIDEBAR_PAGES } from '@shared/sidebar-pages'
+import { DEFAULT_TOOLBAR_HIDDEN, isDefaultToolbar } from '@shared/toolbar'
 import type { DirectListen } from '@shared/remote/listen'
 import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
@@ -300,6 +302,19 @@ export class SettingsStore {
       read.kind === 'ok' && isRecord(read.value) && isRecord(read.value.appearance)
         ? read.value.appearance
         : null
+    // The menu starts with two pages and has the others under More, and the pin waits until a window
+    // is pinned. A file from before the sidebar had a style holds the old, fuller defaults, which
+    // change once, unless the user had arranged them.
+    const oldChrome = rawAppearance !== null && rawAppearance.sidebarStyle === undefined
+    const foldedPages = oldChrome && settings.appearance.sidebarHidden.length === 0
+    if (foldedPages) settings.appearance.sidebarHidden = [...HIDDEN_SIDEBAR_PAGES]
+    const hidPin =
+      oldChrome &&
+      isDefaultToolbar({
+        ...settings.appearance,
+        toolbarHidden: [...settings.appearance.toolbarHidden, 'pin'],
+      })
+    if (hidPin) settings.appearance.toolbarHidden = [...DEFAULT_TOOLBAR_HIDDEN]
     const migratedSizes =
       rawAppearance !== null &&
       ((rawAppearance.textSize !== undefined &&
@@ -335,6 +350,8 @@ export class SettingsStore {
       needsStartedSessionsMigration ||
       migratedFigmaMcp ||
       clearedRetiredDefault ||
+      foldedPages ||
+      hidPin ||
       migratedSizes
     ) {
       store.save()

@@ -17,6 +17,15 @@ export const SIDEBAR_PAGES = [
   'remoteDesktop',
 ] as const
 export type OwnSidebarPage = (typeof SIDEBAR_PAGES)[number]
+/** The pages that wait under More until the user puts them in the menu. */
+export const HIDDEN_SIDEBAR_PAGES = [
+  'notes',
+  'artifacts',
+  'apps',
+  'marketplace',
+  'usage',
+  'remoteDesktop',
+] as const satisfies readonly OwnSidebarPage[]
 /** A page a plugin adds. */
 export type PluginSidebarPage = PluginSlotKey
 export type SidebarPage = OwnSidebarPage | PluginSidebarPage
@@ -67,10 +76,23 @@ export function fullSidebarOrder(
   return [...order, ...there.filter((page) => !order.includes(page))]
 }
 
+/** Whether Kettu's pages are in the order they first come in. */
+export function isDefaultOrder(order: readonly SidebarPage[]): boolean {
+  return order.every((page, i) => page === SIDEBAR_PAGES[i])
+}
+
+/** Whether the pages under More are the ones that first come there. */
+export function isDefaultHidden(hidden: readonly SidebarPage[]): boolean {
+  return (
+    hidden.length === HIDDEN_SIDEBAR_PAGES.length &&
+    HIDDEN_SIDEBAR_PAGES.every((page) => hidden.includes(page))
+  )
+}
+
 /** Whether the order and the hidden pages are as they first come; plugins' come after Kettu's. */
 export function isDefaultSidebar(
   order: readonly SidebarPage[],
   hidden: readonly SidebarPage[],
 ): boolean {
-  return hidden.length === 0 && order.every((page, i) => page === SIDEBAR_PAGES[i])
+  return isDefaultHidden(hidden) && isDefaultOrder(order)
 }

@@ -33,6 +33,22 @@
   height: 18px;
   margin-right: -1px;
 }
+/* A row with nothing to say: a faint dot holds its place. */
+.kettu-row-idle {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--faint);
+  opacity: 0.55;
+}
+/* A project is a small gray heading over its sessions. */
+.ui-as.ui-as .ui-as-side__item.kettu-project-head {
+  font-size: var(--text-small);
+  color: var(--sidebar-group-fg);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-project-head:hover {
+  color: var(--sidebar-item-hover-fg);
+}
 /* Kettu's running turn: nine dots in the fox orange (features/session/turn-dots.tsx). */
 .ui-as-app [data-turn-dots] {
   flex: none;

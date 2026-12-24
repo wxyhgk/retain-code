@@ -1852,10 +1852,31 @@ describe('the pages the sidebar lists', () => {
     'remoteDesktop',
   ]
 
+  const HIDDEN = ['notes', 'artifacts', 'apps', 'marketplace', 'usage', 'remoteDesktop']
+
   it('shows every page in its default order until the user changes them', async () => {
     const { appearance } = (await SettingsStore.load(dir)).get()
     expect(appearance.sidebarOrder).toEqual(ALL)
+    expect(appearance.sidebarHidden).toEqual(HIDDEN)
+  })
+
+  it('folds the pages and the pin of a file with the old defaults once', async () => {
+    const old = {
+      sidebarOrder: ALL,
+      sidebarHidden: [],
+      toolbarLeft: ['pin'],
+      toolbarRight: DEFAULT_SETTINGS.appearance.toolbarRight,
+      toolbarHidden: ['new-session', 'overview', 'all-history', 'terminal', 'settings'],
+    }
+    await save({ version: 1, appearance: old })
+    const store = await SettingsStore.load(dir)
+    expect(store.get().appearance.sidebarHidden).toEqual(HIDDEN)
+    expect(store.get().appearance.toolbarHidden).toContain('pin')
+    await store.update({ appearance: { sidebarHidden: [], toolbarHidden: old.toolbarHidden } })
+    await store.flush()
+    const { appearance } = (await SettingsStore.load(dir)).get()
     expect(appearance.sidebarHidden).toEqual([])
+    expect(appearance.toolbarHidden).toEqual(old.toolbarHidden)
   })
 
   it('keeps a stored order and hidden pages on load', async () => {
@@ -1978,7 +1999,7 @@ describe('the pages the sidebar lists', () => {
       await save({ version: 1, appearance: { sidebarOrder: bad, sidebarHidden: bad } })
       const { appearance } = (await SettingsStore.load(dir)).get()
       expect(appearance.sidebarOrder).toEqual(ALL)
-      expect(appearance.sidebarHidden).toEqual([])
+      expect(appearance.sidebarHidden).toEqual(HIDDEN)
     }
   })
 
@@ -2066,7 +2087,7 @@ describe('the title bar toolbar', () => {
     'terminal',
     'settings',
   ]
-  const DEFAULT_HIDDEN = ['new-session', 'overview', 'all-history', 'terminal', 'settings']
+  const DEFAULT_HIDDEN = ['new-session', 'overview', 'all-history', 'terminal', 'settings', 'pin']
 
   it('uses the default sides and hidden items until customized', async () => {
     const { appearance } = (await SettingsStore.load(dir)).get()
@@ -2628,34 +2649,34 @@ describe('auto-following the active session in the sidebar', () => {
 })
 
 describe('showing compact activity time on sidebar session rows', () => {
-  it('defaults to true and keeps a stored boolean on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
+  it('defaults to false and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
     await save({ version: 1, appearance: { sidebarActivityTime: false } })
     expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
     await save({ version: 1, appearance: { sidebarActivityTime: true } })
     expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
     for (const bad of ['yes', 1, null, {}]) {
       await save({ version: 1, appearance: { sidebarActivityTime: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
+      expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
     }
   })
 
   it('validates, merges, persists, catalogs and keeps the setting on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { sidebarActivityTime: false } })
-    expect(patch).toEqual({ appearance: { sidebarActivityTime: false } })
+    const patch = validateSettingsPatch({ appearance: { sidebarActivityTime: true } })
+    expect(patch).toEqual({ appearance: { sidebarActivityTime: true } })
     const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.sidebarActivityTime).toBe(false)
+    expect(next.appearance.sidebarActivityTime).toBe(true)
     expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
     expect(
       withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarActivityTime,
-    ).toBe(false)
-    expect(CATALOG['appearance.sidebar-activity-time'].get?.(DEFAULT_SETTINGS, null)).toBe(true)
-    expect(CATALOG['appearance.sidebar-activity-time'].get?.(next, null)).toBe(false)
+    ).toBe(true)
+    expect(CATALOG['appearance.sidebar-activity-time'].get?.(DEFAULT_SETTINGS, null)).toBe(false)
+    expect(CATALOG['appearance.sidebar-activity-time'].get?.(next, null)).toBe(true)
 
     const store = await SettingsStore.load(dir)
     store.update(patch)
     await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
 
     for (const bad of ['false', 0, null, []]) {
       expect(() => validateSettingsPatch({ appearance: { sidebarActivityTime: bad } })).toThrow()

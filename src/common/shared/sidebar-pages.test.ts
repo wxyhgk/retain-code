@@ -4,6 +4,7 @@ import { PLUGIN_SLOT_ENTRY_ID } from './plugin-slots'
 import { PLUGIN_ID } from './plugins'
 import {
   fullSidebarOrder,
+  HIDDEN_SIDEBAR_PAGES,
   isDefaultSidebar,
   isPluginSidebarPage,
   isSidebarOrder,
@@ -72,8 +73,9 @@ describe('the order of the sidebar’s pages', () => {
   })
 
   it('knows the order it first comes in', () => {
-    expect(isDefaultSidebar([...SIDEBAR_PAGES], [])).toBe(true)
-    expect(isDefaultSidebar([BOARD, ...SIDEBAR_PAGES], [])).toBe(false)
+    expect(isDefaultSidebar([...SIDEBAR_PAGES], [...HIDDEN_SIDEBAR_PAGES])).toBe(true)
+    expect(isDefaultSidebar([BOARD, ...SIDEBAR_PAGES], [...HIDDEN_SIDEBAR_PAGES])).toBe(false)
+    expect(isDefaultSidebar([...SIDEBAR_PAGES], [])).toBe(false)
     expect(isDefaultSidebar([...SIDEBAR_PAGES], [BOARD])).toBe(false)
   })
 })

@@ -6,7 +6,7 @@ import {
   type SidebarPage,
   type SidebarStyle,
 } from '@shared/settings'
-import { fullSidebarOrder, isDefaultSidebar } from '@shared/sidebar-pages'
+import { fullSidebarOrder, isDefaultHidden, isDefaultOrder } from '@shared/sidebar-pages'
 import { arrange, type ThemeComponentLayout } from '@shared/theme-components/layout'
 import { toast } from '@renderer/components/ui/toast'
 import { OWN_SLOTS } from '@renderer/features/slots'
@@ -34,11 +34,11 @@ export function arrangePages(
   const order = fullSidebarOrder(stored, there)
   if (!layout) return { order, hidden }
   return {
-    order: isDefaultSidebar(stored, [])
+    order: isDefaultOrder(stored)
       ? [...arrange(order, (page) => page, { order: layout.order })]
       : order,
     hidden:
-      hidden.length === 0 && layout.hide
+      isDefaultHidden(hidden) && layout.hide
         ? order.filter((page) => layout.hide!.includes(page))
         : hidden,
   }

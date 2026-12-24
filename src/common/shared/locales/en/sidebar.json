@@ -562,8 +562,6 @@
   "row": {
     "collapse": "Collapse sub-sessions",
     "expand": "Expand sub-sessions",
-    "subSessions_one": "{{count}} sub-session",
-    "subSessions_other": "{{count}} sub-sessions",
     "rename": "Rename…",
     "renameTitle": "Rename session",
     "regenerateTitle": "Regenerate title with AI",

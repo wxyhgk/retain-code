@@ -12,7 +12,7 @@ import {
   type SidebarPage,
   type SidebarStyle,
 } from '@shared/settings'
-import { fullSidebarOrder, isDefaultSidebar } from '@shared/sidebar-pages'
+import { fullSidebarOrder, HIDDEN_SIDEBAR_PAGES, isDefaultSidebar } from '@shared/sidebar-pages'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { PluginHomeButton } from '@renderer/features/slots'
@@ -512,7 +512,12 @@ export function SidebarCard({ rows }: { rows: RowDef[] }) {
               <SetButton
                 disabled={isDefaultSidebar(stored, hidden)}
                 onClick={() =>
-                  apply({ appearance: { sidebarOrder: [...SIDEBAR_PAGES], sidebarHidden: [] } })
+                  apply({
+                    appearance: {
+                      sidebarOrder: [...SIDEBAR_PAGES],
+                      sidebarHidden: [...HIDDEN_SIDEBAR_PAGES],
+                    },
+                  })
                 }
               >
                 {t('appearance.sidebarPages.restore')}

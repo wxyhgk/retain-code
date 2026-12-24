@@ -1,11 +1,9 @@
 import { memo, useMemo, useState } from 'react'
-import { Home01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { BotChannelView, BotChat } from '@shared/bots'
+import type { BotChat } from '@shared/bots'
 import { botChatDraftId } from '@shared/sidebar-drafts'
-import type { AgentId } from '@shared/thread'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -16,37 +14,26 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { compactAgo } from '@renderer/lib/format'
-import { useNow } from '@renderer/lib/use-now'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot } from '@renderer/stores/view'
 import { BotSubChatMenuItems } from './bot-menu'
 import { DraftTag } from './draft-tag'
 import { botChatStatus, hasSessionIndicator } from './row-status'
-import { SessionIndicator } from './session-indicator'
+import { RowLead, SessionIndicator } from './session-indicator'
 import { SubagentBadge } from './subagent-badge'
 import { useBadgeSubagents, waitsOf } from './use-badge-subagents'
 import { TreeLine } from './tree-line'
 
 const noop = () => {}
 
-/** Ticks by itself, so the clock redraws no row. */
-function ChatTime({ at }: { at: number }) {
-  useTranslation('common')
-  return <span className="kettu-bot-subchat__time">{compactAgo(at, useNow())}</span>
-}
-
 /**
  * One chat on the Bot's tree line, with context and hover menus. Its marks come in a session row's
- * order: sub-agents, draft, then the one status, or the time without any.
+ * order: the one status, then sub-agents and draft.
  */
 export const BotSubChatRow = memo(function BotSubChatRow({
   botId,
-  agentId,
-  hostId,
   chat,
   summary,
   title,
@@ -59,8 +46,6 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   isWaiting,
   isWorking,
   isUnread,
-  at,
-  channelView,
   handleRef,
   onRename,
   onSetDefault,
@@ -68,8 +53,6 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   onRequestDelete,
 }: {
   botId: string
-  agentId: AgentId
-  hostId: string | null
   chat: BotChat
   summary: SessionSummary | undefined
   title: string
@@ -84,8 +67,6 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   /** A message is on its way, or work asked for in this chat goes on. */
   isWorking: boolean
   isUnread: boolean
-  at: number
-  channelView: BotChannelView | undefined
   /** Picks the row up to move it; the main chat has none. */
   handleRef?: (element: Element | null) => void
   onRename: (chat: BotChat) => void
@@ -149,25 +130,12 @@ export const BotSubChatRow = memo(function BotSubChatRow({
       }}
       className="kettu-bot-subchat"
     >
-      <span className="kettu-bot-subchat__icon" aria-hidden>
-        {chat.channel ? (
-          <ChannelMark channel={channelView} size={13} />
-        ) : isDefault ? (
-          <Glyph icon={Home01Icon} size={13} />
-        ) : (
-          <AgentMark agent={agentId} hostId={hostId} size={13} />
-        )}
-      </span>
+      <RowLead>
+        {hasSessionIndicator(status, null) && <SessionIndicator status={status} expiring={null} />}
+      </RowLead>
       <span className="kettu-bot-subchat__title">{title}</span>
       {subagents.length > 0 && <SubagentBadge subagents={subagents} onOpen={noop} />}
-      <span className="kettu-bot-subchat__end">
-        {hasDraft && <DraftTag />}
-        {hasSessionIndicator(status, null) ? (
-          <SessionIndicator status={status} expiring={null} />
-        ) : at > 0 ? (
-          <ChatTime at={at} />
-        ) : null}
-      </span>
+      <span className="kettu-bot-subchat__end">{hasDraft && <DraftTag />}</span>
     </button>
   )
 

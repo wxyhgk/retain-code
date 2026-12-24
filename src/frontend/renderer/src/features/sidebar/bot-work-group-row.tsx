@@ -10,11 +10,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import { isActiveBotRequest, type BotAvatar as BotAvatarSpec } from '@shared/bots'
+import { isActiveBotRequest } from '@shared/bots'
 import { collectCandidateTreeIds, collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
-import { INDENT_PAD } from '@shared/sidebar-tree'
+import { ROW_PAD } from '@shared/sidebar-tree'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -29,7 +29,6 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
@@ -49,12 +48,11 @@ import {
   setBotWorkGroupOpen,
 } from './bot-work-group-model'
 import { hasSessionIndicator } from './row-status'
-import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
+import { RowBody, RowEnd, RowLead, SessionIndicator } from './session-indicator'
 import { SessionRow, SessionRowTime } from './session-row'
 import { SidebarFold } from './sidebar-fold'
 
 /** Stands in for a Bot the list has not loaded, or one that is gone: its name's first letter. */
-const UNKNOWN_BOT_AVATAR: BotAvatarSpec = { kind: 'monogram', text: '', palette: 'slate' }
 
 /**
  * One Bot's work sessions in a project, folded into a row of the Bot: its avatar, its name, how
@@ -107,7 +105,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
       hasIndicator,
       updatedAt: newest,
     })
-  const hasEndContent = !open && (hasDraft || hasIndicator || showTime)
+  const hasEndContent = !open && (hasDraft || showTime)
 
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuMounted, setMenuMounted] = useState(false)
@@ -155,18 +153,10 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
           setBotWorkGroupOpen(groupKey, false)
         }
       }}
-      style={{ paddingLeft: INDENT_PAD, WebkitTouchCallout: 'none' }}
+      style={{ paddingLeft: ROW_PAD, WebkitTouchCallout: 'none' }}
     >
       <RowBody>
-        <span className="ui-as-chat-row__logo ui-as-chat-row__logo--bot relative">
-          <BotAvatar
-            avatar={bot?.avatar ?? UNKNOWN_BOT_AVATAR}
-            name={name}
-            botId={botId}
-            size={18}
-            surface="sidebar"
-          />
-        </span>
+        <RowLead>{hasIndicator && <SessionIndicator status={status} expiring={null} />}</RowLead>
         <span className="ui-as-side__text" dir="auto">
           {name}
         </span>
@@ -186,11 +176,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
               {t('sidebar:row.draft')}
             </span>
           )}
-          {hasIndicator ? (
-            <SessionIndicator status={status} expiring={null} collapseEmpty />
-          ) : showTime ? (
-            <SessionRowTime updatedAt={newest} />
-          ) : null}
+          {showTime && <SessionRowTime updatedAt={newest} />}
         </RowEnd>
       </RowBody>
     </button>

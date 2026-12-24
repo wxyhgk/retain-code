@@ -174,10 +174,14 @@ export function toolbarItemThere(
   return canCustomizeToolbarPin || item !== 'pin'
 }
 
-/** Visible optional buttons on each side, of those that are there and not hidden. */
+/**
+ * Visible optional buttons on each side, of those that are there and not hidden. A pinned window
+ * always shows its pin, so what keeps it on top can be seen and undone.
+ */
 export function visibleToolbarItems(
   appearance: Pick<SettingsFile['appearance'], 'toolbarLeft' | 'toolbarRight' | 'toolbarHidden'>,
   plugins: ReadonlyMap<ToolbarItem, unknown>,
+  pinned: boolean,
 ): {
   left: ToolbarItem[]
   right: ToolbarItem[]
@@ -185,7 +189,7 @@ export function visibleToolbarItems(
 } {
   const hidden = new Set<ToolbarHideableItem>(appearance.toolbarHidden)
   const available = (item: ToolbarItem): boolean =>
-    toolbarItemThere(item, plugins) && !hidden.has(item)
+    toolbarItemThere(item, plugins) && (!hidden.has(item) || (item === 'pin' && pinned))
   return {
     left: appearance.toolbarLeft.filter(available),
     right: appearance.toolbarRight.filter(available),

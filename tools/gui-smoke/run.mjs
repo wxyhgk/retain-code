@@ -77,6 +77,9 @@ const SETTINGS_BUTTON = '[data-ab-item="settings"], [data-kettu-slot="user-actio
 const CLASSIC_PAGES =
   '.ui-as-side__nav > .ui-as-side__group:first-child [data-kettu-slot="sidebar-item"]'
 
+// The pages the classic sidebar keeps under More, which is the last of its pages.
+const MORE_PAGES = '[data-sidebar-hidden-page]'
+
 // Console messages that only appear when a component cannot settle; React logs them before (or
 // instead of) throwing, so they fail the run even when the page survives them.
 const FATAL_CONSOLE = [
@@ -270,6 +273,8 @@ async function walkPages() {
     for (const id of ids) {
       await step(`page: ${id}`, () => page.locator(`button[data-page="${id}"]`).click())
     }
+    if ((await moreButton().count()) > 0) await step('page: more', () => moreButton().click())
+    await walkMorePages()
     return
   }
   const names = await page
@@ -279,16 +284,39 @@ async function walkPages() {
   for (const [index, name] of names.entries()) {
     await step(`page: ${name || index + 1}`, () => page.locator(CLASSIC_PAGES).nth(index).click())
   }
+  // The last step opened More, when the sidebar has it.
+  await walkMorePages()
+}
+
+/** Each page in the open More menu, as a step of its own. */
+async function walkMorePages() {
+  const more = page.locator(MORE_PAGES)
+  const ids = await more.evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute('data-sidebar-hidden-page') ?? ''),
+  )
+  if (ids.length > 0) await page.keyboard.press('Escape')
+  for (const id of ids) await step(`page: ${id}`, () => openMorePage(id))
+}
+
+/** What opens the pages the sidebar does not list. */
+function moreButton() {
+  return sidebar === 'activity'
+    ? page.locator('[data-ab-item="more"]')
+    : page.locator(CLASSIC_PAGES).last()
+}
+
+/**
+ * Opens a page the sidebar keeps under More.
+ * @param {string} id
+ */
+async function openMorePage(id) {
+  await moreButton().click()
+  await page.locator(`[data-sidebar-hidden-page="${id}"]`).click()
 }
 
 async function walkMarketplace() {
   await step('marketplace: open', async () => {
-    if (sidebar === 'activity') {
-      await page.locator('button[data-page="marketplace"]').click()
-    } else {
-      // The classic pass runs in English, so the page is found by its name.
-      await page.locator(CLASSIC_PAGES).filter({ hasText: 'Marketplace' }).first().click()
-    }
+    await openMorePage('marketplace')
     await page.locator('[data-market-tab]').first().waitFor()
   })
   const tabs = await page

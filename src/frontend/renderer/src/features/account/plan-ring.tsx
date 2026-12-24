@@ -77,7 +77,6 @@ import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { movePlanCard, usePlanCardOrder } from '@renderer/stores/plan-order'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough, setUsageView } from '@renderer/stores/usage'
 import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
@@ -106,7 +105,6 @@ import {
   type RingCardRef,
 } from './model'
 import { PlanLimitCard, PlanLimitCardDetails } from './plan-limit-card'
-import { UsageButton } from './usage-button'
 
 /**
  * Reads the plan limits the popover lists again, each account once through one of its hosts; the
@@ -680,10 +678,6 @@ export function PlanRing({
       !activeProvider &&
       agentsOn(s, shownAgent.hostId).byId[shownAgent.agentId]?.limitsPending === true,
   )
-  // With Usage out of the sidebar, the ring's place still leads there. Not before the agents are
-  // known, or the button would flash where the ring is about to be.
-  const usageHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden.includes('usage'))
-  const agentsLoaded = useAgentsStore((s) => s.loaded)
   if (!shown && open) setOpen(false)
   if (!shown && hoverOpen) setHoverOpen(false)
   if (!shown) {
@@ -697,8 +691,6 @@ export function PlanRing({
       >
         <Spinner aria-hidden className="size-4" />
       </span>
-    ) : usageHidden && agentsLoaded ? (
-      <UsageButton placement={placement} tabIndex={tabIndex} />
     ) : null
   }
 

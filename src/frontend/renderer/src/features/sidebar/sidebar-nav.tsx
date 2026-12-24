@@ -36,7 +36,6 @@ import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import {
   MarketplaceSignalMark,
   NavDraftPill,
-  NavShortcut,
   OverviewBadge,
   PluginBadgeMark,
   RemoteDesktopSignalMark,
@@ -251,11 +250,10 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   ) : undefined
   const newSessionEnd = hasNewSessionDraft ? (
     <NavDraftPill active={active === 'newSession'} />
-  ) : (
-    <NavShortcut keys="Mod+N" />
-  )
+  ) : undefined
   const moreEnd =
-    hiddenPages.some((page) => page.key === 'marketplace') && marketplaceSignal ? (
+    hiddenPages.some((page) => page.key === 'marketplace') &&
+    marketplaceSignal?.kind === 'attention' ? (
       <MarketplaceSignalMark signal={marketplaceSignal} />
     ) : undefined
   const nav: ShellNavItem[] = [

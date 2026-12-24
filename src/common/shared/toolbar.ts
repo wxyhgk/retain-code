@@ -49,6 +49,7 @@ export const DEFAULT_TOOLBAR_HIDDEN: readonly ToolbarHideableItem[] = [
   'all-history',
   'terminal',
   'settings',
+  'pin',
 ]
 
 const TOOLBAR_ITEM_SET = new Set<string>(TOOLBAR_ITEMS)
