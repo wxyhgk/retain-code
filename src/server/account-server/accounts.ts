@@ -11,6 +11,7 @@ import {
   normalizeClientField,
   normalizeClientName,
   normalizeDeviceId,
+  IOS_CLIENT,
   WEB_CLIENT,
 } from '@shared/account-api'
 import { Statements } from './statements'
@@ -20,7 +21,13 @@ export const REFRESH_TTL_MS = 60 * 24 * 60 * 60_000
 /** How long a refresh token that was used already is taken again, for an answer that got lost. */
 export const REUSE_GRACE_MS = 120_000
 const MAX_FAMILIES = 200
-const CLIENT_IDS: readonly string[] = [DESKTOP_CLIENT, DAEMON_CLIENT, WEB_CLIENT]
+const CLIENT_IDS: readonly string[] = [DESKTOP_CLIENT, DAEMON_CLIENT, WEB_CLIENT, IOS_CLIENT]
+// What the account's list of sign-ins calls each; any other is a desktop app.
+const CLIENT_KINDS: Readonly<Record<string, ClientFields['kind']>> = {
+  [DAEMON_CLIENT]: 'daemon',
+  [WEB_CLIENT]: 'web',
+  [IOS_CLIENT]: 'ios',
+}
 const SIGN_IN_KEY = /^[A-Za-z0-9_-]{43}$/
 
 /** A refusal, answered as `{error, error_description}` with its status. */
@@ -38,7 +45,7 @@ export class Refused extends Error {
 
 /** What a client says about itself when it signs in. */
 export interface ClientFields {
-  kind: 'desktop' | 'daemon' | 'web'
+  kind: 'desktop' | 'daemon' | 'web' | 'ios'
   name: string
   os: string
   arch: string
@@ -137,7 +144,7 @@ export function clientFields(clientId: string, value: unknown): ClientFields {
   const text = (field: unknown): string | null =>
     typeof field === 'string' ? normalizeClientField(field) : null
   return {
-    kind: clientId === DAEMON_CLIENT ? 'daemon' : clientId === WEB_CLIENT ? 'web' : 'desktop',
+    kind: CLIENT_KINDS[clientId] ?? 'desktop',
     name: (typeof info.name === 'string' ? normalizeClientName(info.name) : null) ?? 'Computer',
     os: text(info.os) ?? 'unknown',
     arch: text(info.arch) ?? 'unknown',

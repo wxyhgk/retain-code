@@ -65,6 +65,23 @@ describe('a sign-in', () => {
     await expect(signIn(KEY, 'b@example.com')).rejects.toEqual(wrong)
   })
 
+  it('takes the phone app, listed as one, and no client it does not know', async () => {
+    const { accounts, register } = setup()
+    await register('a@example.com')
+    const signIn = (clientId: string) =>
+      accounts.signIn({
+        email: 'a@example.com',
+        key: KEY,
+        clientId,
+        client: clientFields(clientId, { name: 'Phone' }),
+      })
+    const tokens = await signIn('kettu-ios')
+    const listed = accounts.clients(accounts.caller(tokens.accessToken)!)
+    expect(listed).toContainEqual(expect.objectContaining({ kind: 'ios', name: 'Phone' }))
+    expect(accounts.refresh('kettu-ios', tokens.refreshToken).accessToken).toBeTruthy()
+    await expect(signIn('kettu-other')).rejects.toEqual(refused('invalid_client'))
+  })
+
   it('takes neither token for the other', async () => {
     const { accounts, register } = setup()
     const tokens = await register('a@example.com')
