@@ -311,7 +311,12 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...under(group('language', t('general.groups.language')), take(general, ['language'])),
         ...under(
           group('startup', t('general.groups.startup')),
-          take(general, ['open-at-login', 'restore', 'auto-resume-after-update']),
+          take(general, [
+            'open-at-login',
+            'restore',
+            'auto-resume-after-update',
+            'auto-resume-after-restart',
+          ]),
         ),
         ...under(
           // Keeps the note on what remote access and the tray icon rule out.
@@ -650,7 +655,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...part(computerUse, headed(computerUseMainRows, 'computer-use', computerUse.title)),
         ...under(
           group('agents', t('permissions.groups.agents')),
-          take(agents, ['agent-passwords']),
+          take(agents, ['agent-passwords', 'block-agent-push']),
         ),
         ...under(group('bot-mcp-tools', t('botMcpTools.group')), [
           {

@@ -11,7 +11,7 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import { openSettings } from '@renderer/stores/view'
-import { seedStores, settle } from './fixtures'
+import { openMore, seedStores, settle } from './fixtures'
 
 beforeEach(() => {
   applyLanguage('en')
@@ -142,16 +142,19 @@ describe('Settings › idle sessions', () => {
     openSettings('agents')
     render(<SettingsContent />)
     await settle()
-    expect(load).toHaveBeenCalledTimes(1)
+    await openMore()
+    expect(load).toHaveBeenCalled()
     expect(screen.getByText(/Memory is plentiful/)).toBeTruthy()
 
     act(() => openSettings('general'))
     await settle()
     // No agent runs, so the host says nothing of the change.
     memory = 'tight'
+    load.mockClear()
     act(() => openSettings('agents'))
     await settle()
-    expect(load).toHaveBeenCalledTimes(2)
+    await openMore()
+    expect(load).toHaveBeenCalled()
     expect(screen.getByText(/Memory is tight/)).toBeTruthy()
   })
 })

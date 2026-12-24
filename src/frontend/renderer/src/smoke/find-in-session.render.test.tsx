@@ -222,12 +222,12 @@ describe('finding inside folded parts of a previewed file', () => {
     const { container } = render(<Preview />, guard.rootOptions)
     act(() => emitAppEvent({ kind: 'find-in-file', target: 'file' }))
     await wait(50)
-    const input = container.querySelector<HTMLInputElement>('.km-find__input')!
+    const input = container.querySelector<HTMLInputElement>('.kp-findbar__input')!
     fireEvent.change(input, { target: { value: query } })
     return {
       container,
       input,
-      count: () => container.querySelector('.km-find__count')?.textContent,
+      count: () => container.querySelector('.kp-findbar__count')?.textContent,
       open: () => [...container.querySelectorAll('details[open]')].map((fold) => fold.id),
     }
   }

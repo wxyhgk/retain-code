@@ -766,9 +766,9 @@ const ENTRIES = {
     ...flag('general', 'agentPasswords', (file) => file.general.agentPasswords),
   },
   'general.block-agent-push': {
-    section: 'agents',
+    section: 'permissions',
     row: 'block-agent-push',
-    group: 'agents.groups.sessions',
+    group: 'permissions.groups.agents',
     name: 'general.blockAgentPush.name',
     description: 'general.blockAgentPush.description',
     keywords: 'general.blockAgentPush.keywords',

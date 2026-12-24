@@ -75,7 +75,7 @@ function show(entries: ThreadEntry[], latest = true) {
     return found?.textContent ?? ''
   }
   return {
-    line: () => text('.ui-tcc-group__title'),
+    line: () => text('.ui-tcc-group__top'),
     label: () => text('.ui-tcc-group__label'),
     said: () => text('.ui-tcc-group > [role="status"]'),
     title: () => view.container.querySelector('.ui-tcc-group__title'),

@@ -658,7 +658,7 @@ export function ToolCallGroup({
         </span>
         {chevron === "after" && <Chevron />}
       </button>
-      {!running && failed > 0 && onFailedClick && (
+      {(!running || ongoing) && failed > 0 && onFailedClick && (
         <button
           type="button"
           className="ui-tcc-group__failed"

@@ -15,6 +15,16 @@ const FATAL_CONSOLE = [
 ]
 
 /** Lets lazy views load, effects run and the renders they cause finish. */
+/** Opens what a Settings page keeps under its More button, if it has one. */
+export async function openMore(): Promise<void> {
+  const more = document.querySelector<HTMLButtonElement>(
+    '.kettu-settings__more[aria-expanded=false]',
+  )
+  if (!more) return
+  act(() => more.click())
+  await settle()
+}
+
 export async function settle(): Promise<void> {
   for (let round = 0; round < 3; round += 1) {
     await act(async () => {

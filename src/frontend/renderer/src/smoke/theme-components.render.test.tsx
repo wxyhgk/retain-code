@@ -24,11 +24,14 @@ import { useSettingsStore } from '@renderer/stores/settings'
 
 afterEach(cleanup)
 
-const STARTERS = import.meta.glob<string>('../../../shared/theme-components/kettu/*.html', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-})
+const STARTERS = import.meta.glob<string>(
+  '../../../../common/shared/theme-components/kettu/*.html',
+  {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  },
+)
 
 async function draw(html: string, props: Partial<ThemedViewProps> = {}): Promise<HTMLElement> {
   const { container } = await act(async () =>
@@ -113,11 +116,14 @@ it.each(COMPONENT_IDS)('draws what Kettu gives to start from for %s', async (id)
   const { actions = {}, parts = {} } = componentSpec(id)
   const all = <T,>(names: object, value: T) =>
     Object.fromEntries(Object.keys(names).map((name) => [name, value]))
-  const part = await draw(STARTERS[`../../../shared/theme-components/kettu/${id}.html`]!, {
-    data: COMPONENT_SAMPLES[id],
-    actions: all(actions, () => {}),
-    parts: all(parts, <s>part</s>),
-  })
+  const part = await draw(
+    STARTERS[`../../../../common/shared/theme-components/kettu/${id}.html`]!,
+    {
+      data: COMPONENT_SAMPLES[id],
+      actions: all(actions, () => {}),
+      parts: all(parts, <s>part</s>),
+    },
+  )
   expect(part.textContent).not.toBe('Kettu')
   expect(part.childElementCount).toBeGreaterThan(0)
 })

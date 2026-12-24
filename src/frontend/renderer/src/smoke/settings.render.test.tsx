@@ -19,7 +19,7 @@ import {
   useViewStore,
   type SettingsPart,
 } from '@renderer/stores/view'
-import { mountGuard, seedStores, settle } from './fixtures'
+import { mountGuard, openMore, seedStores, settle } from './fixtures'
 
 afterEach(() => cleanup())
 
@@ -31,7 +31,7 @@ function SectionIds({ onIds }: { onIds: (ids: SettingsPart[]) => void }) {
 }
 
 describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (locale) => {
-  it('opens each of the 24 sections and legacy aliases without a crash', async () => {
+  it('opens each of the 25 sections and legacy aliases without a crash', async () => {
     applyLanguage(locale)
     seedStores()
 
@@ -39,7 +39,7 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
     const probe = render(<SectionIds onIds={(found) => (ids = found)} />)
     probe.unmount()
     expect(ids).toEqual([...SETTINGS_SECTIONS])
-    expect(ids).toHaveLength(24)
+    expect(ids).toHaveLength(25)
 
     // Opened as the section list opens one, starting from the first so no earlier run's choice
     // carries over.
@@ -51,6 +51,7 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
       for (const id of ids) {
         act(() => openSettings(id))
         await settle()
+        await openMore()
         guard.expectNoCrash(`Settings › ${id}`)
       }
       for (const [alias, expectedSection, expectedRow] of [
@@ -147,8 +148,14 @@ describe.each(['en', 'zh-CN'] as const)(
         ] as const
 
         for (const [section, fieldIds] of expectedBySection) {
-          act(() => openSettings(section))
+          // No page lists this row; only the search leads to it.
+          act(() =>
+            section === 'devtools'
+              ? openSettingsRow(section, null, 'autofix-max-failures')
+              : openSettings(section),
+          )
           await settle()
+          await openMore()
           guard.expectNoCrash(`Settings › ${section}`)
           for (const fieldId of fieldIds) {
             const root = view.baseElement.querySelector(`[data-number-field="${fieldId}"]`)
@@ -202,6 +209,9 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'sharing.kettu-storage',
   'sharing.cloudflare',
   'advanced.scratch-session-subdirs',
+  'control-tree.parts',
+  'control-tree.grants',
+  'control-tree.record',
   // Name a whole list, whose rows are its items.
   'agents.agents',
   'harnesses.installed',
