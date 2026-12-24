@@ -1180,8 +1180,6 @@ function HostInstalledView({
           aria-labelledby={installedTabId(subtab)}
           className={switched ? 'mx-space-panel--enter' : undefined}
         >
-          <p className="mk5-intro">{t(`marketplace:v5.installed.intro.${subtab}`)}</p>
-
           {subtab === 'plugins' &&
             (pluginsTabCount === 0 ? (
               <div className="mk4-tab-empty">
@@ -1200,7 +1198,7 @@ function HostInstalledView({
                 />
               </div>
             ) : (
-              <InstalledTable middle={t('marketplace:v5.installed.columns.does')}>
+              <InstalledTable>
                 {nativeList.map((native) => (
                   <InstalledNativePluginRow
                     key={native.id}

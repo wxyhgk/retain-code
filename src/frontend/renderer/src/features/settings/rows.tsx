@@ -94,14 +94,18 @@ export function LaidRow({ row }: { row: RowDef }) {
   if (row.layout !== 'custom' && row.layout !== 'bare') return <Row row={row} />
   return (
     <RowShell id={row.id}>
-      {row.render(
-        row.layout === 'bare' ? (
-          <RowText name={rowText(row).name} description={row.rich ?? rowText(row).description} />
-        ) : null,
-      )}
+      {row.render(row.layout === 'bare' ? <RowText {...shownText(row)} /> : null)}
     </RowShell>
   )
 }
+
+/** Whether a group's heading says no more than the name of its only row. */
+const repeats = (group: GroupDef, rows: readonly RowDef[]): boolean =>
+  rows.length === 1 &&
+  !group.actions &&
+  !group.card &&
+  !group.plain &&
+  rowText(rows[0]!).name === group.label
 
 /** A section's rows, each run of rows that share a group under its heading. */
 export function SectionBody({ section }: { section: SectionDef }) {
@@ -118,7 +122,7 @@ export function SectionBody({ section }: { section: SectionDef }) {
         <GroupSection
           key={group?.id ?? i}
           label={group?.label}
-          group={group && !group.unlabeled ? group : undefined}
+          group={group && !group.unlabeled && !repeats(group, rows) ? group : undefined}
           first={i === 0}
           card={!group?.card && !group?.plain}
           note={
@@ -268,8 +272,7 @@ export function Group({
 
 /** A row as a group's card draws it: its words beside its control. */
 export function Row({ row }: { row: RowDef }) {
-  const words = rowText(row)
-  const text = <RowText name={words.name} description={row.rich ?? words.description} />
+  const text = <RowText {...shownText(row)} />
   if (row.layout === 'block') {
     return (
       <RowShell id={row.id}>
@@ -304,9 +307,33 @@ export function RowShell({
   )
 }
 
-export function RowText({ name, description }: { name: ReactNode; description?: ReactNode }) {
+/** The parts whose rows say what they allow or risk, so nobody turns one on unread. */
+const EXPLAINED =
+  /^(general\.(agent-passwords|strict-permissions)|(remote|sync|computer-use|browser|advanced|system-permissions)\.)/
+
+/**
+ * What a row says on its page: its name, and only what the state or the risk makes worth reading.
+ * What a setting is for in general is under the pointer, and search finds it.
+ */
+function shownText(row: RowDef): ComponentProps<typeof RowText> {
+  const { name, description } = rowText(row)
+  if (EXPLAINED.test(row.setting)) return { name, description: row.rich ?? description }
+  if (row.description || row.item) return { name, description }
+  return { name, title: description }
+}
+
+export function RowText({
+  name,
+  description,
+  title,
+}: {
+  name: ReactNode
+  description?: ReactNode
+  /** What the row is for, under the pointer. */
+  title?: string
+}) {
   return (
-    <span className="ui-sg-label">
+    <span className="ui-sg-label" title={title}>
       <b>{name}</b>
       {description && <small>{description}</small>}
     </span>

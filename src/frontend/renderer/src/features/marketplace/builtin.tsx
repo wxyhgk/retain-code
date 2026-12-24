@@ -14,7 +14,6 @@ import {
   Flag01Icon,
   Flowchart01Icon,
   HierarchyFilesIcon,
-  InformationCircleIcon,
   Message01Icon,
   Note01Icon,
   PlugSocketIcon,
@@ -320,11 +319,6 @@ export function BuiltinToolsTab() {
                 </Button>
               </div>
             )}
-
-            <p className="mx-bi-help">
-              <Icon icon={InformationCircleIcon} size={14} />
-              <span>{t('builtinPage.guideNote')}</span>
-            </p>
           </section>
         </div>
 
@@ -370,18 +364,16 @@ function BuiltinGroupRow({
   const toolNames = useMemo(() => rows.map((row) => row.tool.name), [rows])
   const onCount = rows.filter((row) => !row.off).length
   const totalCount = rows.length
-  const totalBytes = rows.reduce((sum, row) => sum + row.bytes, 0)
   const onBytes = rows.reduce((sum, row) => sum + (row.off ? 0 : row.bytes), 0)
   const linkedSkill = isPlugins ? undefined : BUILTIN_GROUP_SKILL[id]
 
   const title = t(`builtinPage.groupNames.${id}`)
   const plainDesc = t(`builtinPage.groupDescriptions.${id}`)
-  const subtitle =
-    onCount === 0
-      ? t('builtinPage.groupOffSaves', { tokens: tokens(tokensOf(totalBytes), tokenUnit) })
-      : onCount < totalCount
-        ? `${plainDesc} · ${t('builtinPage.groupPartial', { on: onCount, total: totalCount })}`
-        : plainDesc
+  // How much of the group is on, when it is not all or nothing, which the switch shows.
+  const partly =
+    onCount > 0 && onCount < totalCount
+      ? t('builtinPage.groupPartial', { on: onCount, total: totalCount })
+      : null
 
   const runtimeNote =
     id === 'workflows'
@@ -418,8 +410,10 @@ function BuiltinGroupRow({
           <Icon icon={icon} size={15} />
         </span>
         <div className="mx-bi-row__text">
-          <div className="mx-bi-row__name">{title}</div>
-          <div className="mx-bi-row__sub">{subtitle}</div>
+          <div className="mx-bi-row__name" title={plainDesc}>
+            {title}
+          </div>
+          {partly && <div className="mx-bi-row__sub">{partly}</div>}
         </div>
         <div
           className="mx-bi-row__end"

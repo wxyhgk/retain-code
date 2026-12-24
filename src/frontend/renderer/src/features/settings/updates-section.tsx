@@ -61,7 +61,7 @@ import {
 import { manualUpdateText } from '@renderer/features/updates'
 import { skipVersionOn, stopSkippingOn } from '@renderer/features/updates'
 import { UpdateMark, UpdateNowDialog } from '@renderer/features/updates/update-parts'
-import { useHostContext, useHostHas } from '@renderer/lib/host-features'
+import { useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -257,7 +257,6 @@ function harnessSubtext(item: FleetHarnessItem, t: TFunction<'updates'>): string
 export function UpdatesHero() {
   const { t } = useTranslation(['settings', 'updates'])
   const { t: tUpdates } = useTranslation('updates')
-  const onHost = useHostContext()
   const updatable = useHostHas('updates')
   const localStatus = useUpdatesStore((s) => s.status)
   const fleet = useFleetCombinedView()
@@ -310,9 +309,7 @@ export function UpdatesHero() {
 
   return (
     <div className="k-updates-head">
-      <PageHeader id="settings-updates" title={t('settings:sections.updates')}>
-        {t('settings:pages.updates', onHost)}
-      </PageHeader>
+      <PageHeader id="settings-updates" title={t('settings:sections.updates')} />
       {(showActions || (!isWeb && fleet.harnesses.items.length > 0)) && (
         <div className="k-updates-head__actions">
           <SetButton

@@ -515,7 +515,6 @@ export function AgentsFooter() {
         {t('sections.harnesses')}
       </button>
       {t('agents.footerAfter')}
-      <span className="block">{t('agents.registrationNote')}</span>
     </p>
   )
 }

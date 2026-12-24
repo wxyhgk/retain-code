@@ -547,8 +547,7 @@ export function RoutineCard({
           <div className="k-rk__runs">
             {strip}
             <div className="k-rk__caption">
-              <span>{stripSpan(runs, routine.state !== 'off', now)}</span>
-              {verdict.total > 0 && <Verdict verdict={verdict} />}
+              {(verdict.streak || verdict.failed > 0) && <Verdict verdict={verdict} />}
             </div>
           </div>
           <div id={`${id}-last`} className="k-rk__last">
@@ -575,20 +574,12 @@ export function RoutineCard({
                     {runWord(last)}
                   </b>
                   <span className="k-rk__last-meta">
-                    {lastFacts(last, now)
-                      .map((part) => ` · ${part}`)
-                      .join('')}
+                    {runAt(last) !== null && ` · ${mediumAgo(last.endedAt ?? runAt(last)!, now)}`}
                   </span>
-                  {unseenLabel && (
-                    <span
-                      className="k-rk__pill"
-                      data-tone={unseenKind === 'failed' ? 'bad' : 'new'}
-                    >
-                      {unseenLabel}
-                    </span>
-                  )}
                 </span>
-                <span className="k-rk__last-text">{runLine(last)}</span>
+                {FAILED_RUN_STATUSES.includes(last.status) && (
+                  <span className="k-rk__last-text">{runLine(last)}</span>
+                )}
               </button>
             ) : (
               <span className="k-rk__last-open" data-empty="">
@@ -598,7 +589,6 @@ export function RoutineCard({
                   </span>
                   <b>{t('card.noRuns')}</b>
                 </span>
-                <span className="k-rk__last-text">{t('card.neverHint')}</span>
               </span>
             )}
           </div>
@@ -711,7 +701,7 @@ function nextFacts(
   }
 }
 
-/** The strip's verdict: a streak of failures, else the counts that matter. */
+/** The strip's verdict, there only when runs failed: a streak of them, else how many. */
 function Verdict({ verdict }: { verdict: ReturnType<typeof stripVerdict> }) {
   const { t } = useTranslation('routines')
   if (verdict.streak) {
@@ -723,26 +713,7 @@ function Verdict({ verdict }: { verdict: ReturnType<typeof stripVerdict> }) {
       </span>
     )
   }
-  if (verdict.failed > 0) {
-    return (
-      <span>
-        {t('card.succeeded', { count: verdict.succeeded })} ·{' '}
-        <span data-tone="bad">{t('card.failed', { count: verdict.failed })}</span>
-      </span>
-    )
-  }
-  if (verdict.skipped > 0) {
-    return (
-      <span>
-        {t('card.succeeded', { count: verdict.succeeded })} ·{' '}
-        {t('card.skipped', { count: verdict.skipped })}
-      </span>
-    )
-  }
-  if (verdict.succeeded === verdict.total) {
-    return <span data-tone="ok">{t('card.allSucceeded')}</span>
-  }
-  return <span>{t('card.succeeded', { count: verdict.succeeded })}</span>
+  return <span data-tone="bad">{t('card.failed', { count: verdict.failed })}</span>
 }
 
 /** When it runs next on one line, or what it is doing; a countdown that turns into Run now. */

@@ -474,7 +474,6 @@ export function HomeBlockingEntryBody({
                 onClick={onLater}
               >
                 <span>{t('home.actions.later')}</span>
-                <kbd className="k-ov-kbd">L</kbd>
               </Button>
               {denyOption && (
                 <Button
@@ -624,7 +623,6 @@ export function HomeBlockingEntryBody({
                 onClick={onLater}
               >
                 <span>{t('home.actions.later')}</span>
-                <kbd className="k-ov-kbd">L</kbd>
               </Button>
               {planOptions.keepOption && (
                 <Button
@@ -769,7 +767,6 @@ export function HomeBlockingEntryBody({
       >
         <Button variant="ghost" size="sm" aria-keyshortcuts="L" onClick={onLater}>
           <span>{t('home.actions.later')}</span>
-          <kbd className="k-ov-kbd">L</kbd>
         </Button>
         {noteText.trim().length > 0 && (
           <Button
@@ -841,7 +838,6 @@ export function HomeBlockingSuggestionBody({
       <StageActionDock>
         <Button variant="ghost" size="sm" aria-keyshortcuts="L" onClick={onLater}>
           <span>{t('home.actions.later')}</span>
-          <kbd className="k-ov-kbd">L</kbd>
         </Button>
       </StageActionDock>
     </div>
@@ -881,7 +877,6 @@ export function HomeBlockingTaskBody({
       <StageActionDock>
         <Button variant="ghost" size="sm" aria-keyshortcuts="L" onClick={onLater}>
           <span>{t('home.actions.later')}</span>
-          <kbd className="k-ov-kbd">L</kbd>
         </Button>
         <Button
           variant="default"
@@ -1052,7 +1047,6 @@ export function NativeBotDeliveryDetail({
       >
         <Button variant="ghost" size="sm" aria-keyshortcuts="L" disabled={busy} onClick={onLater}>
           <span>{t('home.actions.later')}</span>
-          <kbd className="k-ov-kbd">L</kbd>
         </Button>
         <Button
           variant="outline"

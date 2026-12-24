@@ -395,7 +395,6 @@ export function useMemorySection(): SectionDef {
   if (read.enabled && needle === '' && suggestions.count > 0) {
     const upkeepGroup = group('upkeep', t('memory.upkeep.group'), {
       count: suggestions.count,
-      note: <GroupNote>{t('memory.upkeep.note')}</GroupNote>,
     })
     rows.push(
       ...suggestions.shown.map((suggestion): RowDef => ({

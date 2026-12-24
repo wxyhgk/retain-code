@@ -515,7 +515,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       },
       [
         ...under(
-          group('git', t('git.groups.gitAndGithub'), { description: git.description }),
+          group('git', t('git.groups.gitAndGithub')),
           take(git, ['git', 'gh', 'fetch', 'autofix-max-failures']),
         ),
         ...under(worktrees, take(git, ['new-session-workspace', 'worktree-root'])),

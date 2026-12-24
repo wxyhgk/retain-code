@@ -117,7 +117,6 @@ export interface DiscoverSources {
 export interface DiscoverSectionModel {
   id: string
   titleKey: string
-  subtitleKey?: string
   /** Real count shown next to the title when the section is not Featured. */
   showCount?: boolean
   /** Preview limit on the Discover home view before clicking See all. */
@@ -290,53 +289,16 @@ export function entryPublisherLabel(entry: DiscoverEntry): string {
   }
 }
 
-export type FeaturedWhy =
-  | { kind: 'oauth' }
-  | { kind: 'mcp-remote' }
-  | { kind: 'mcp-local' }
-  | { kind: 'workflow'; steps: number; waits: number }
-  | { kind: 'plugin-sandbox' }
-  | { kind: 'plugin-local' }
-  | { kind: 'skill' }
-  | { kind: 'theme' }
-
-/** Concise factual highlight shown at the bottom of each Featured card. */
-export function entryFeaturedWhy(entry: DiscoverEntry): FeaturedWhy {
-  switch (entry.kind) {
-    case 'mcp':
-      if (oauthFlow(entry.server.spec)) return { kind: 'oauth' }
-      return entry.server.spec.type === 'http' ? { kind: 'mcp-remote' } : { kind: 'mcp-local' }
-    case 'skill':
-      return { kind: 'skill' }
-    case 'workflow': {
-      const wf = entry.workflow.workflow
-      const steps = wf?.steps.length ?? 0
-      const waits =
-        wf?.steps.filter((s) => s.mode === 'input' || s.mode === 'review' || s.by === 'you')
-          .length ?? 0
-      return { kind: 'workflow', steps, waits }
-    }
-    case 'native':
-      return { kind: 'plugin-local' }
-    case 'community': {
-      const item = entry.item
-      if (item.kind === 'workflow') {
-        return {
-          kind: 'workflow',
-          steps: item.steps?.length ?? 0,
-          waits: item.waits?.length ?? 0,
-        }
-      }
-      if (item.kind === 'agent-plugin' || item.kind === 'plugin') {
-        return item.runtimeTier === undefined || item.runtimeTier <= 2
-          ? { kind: 'plugin-sandbox' }
-          : { kind: 'plugin-local' }
-      }
-      if (item.kind === 'skill') return { kind: 'skill' }
-      if (item.kind === 'theme' || item.kind === 'avatar-pack') return { kind: 'theme' }
-      return { kind: 'mcp-remote' }
-    }
+/** What adding an entry puts on this computer: a program an agent starts, or a plugin's own. */
+export function entryRunsHere(entry: DiscoverEntry): 'mcp' | 'plugin' | null {
+  if (entry.kind === 'native') return 'plugin'
+  if (entry.kind === 'mcp') {
+    return entry.server.spec.type === 'http' || oauthFlow(entry.server.spec) ? null : 'mcp'
   }
+  if (entry.kind !== 'community') return null
+  const { kind, runtimeTier } = entry.item
+  if (kind !== 'agent-plugin' && kind !== 'plugin') return null
+  return runtimeTier !== undefined && runtimeTier > 2 ? 'plugin' : null
 }
 
 /** Maps a catalog MCP server's section id to one of the Discover use groups. */
@@ -535,7 +497,6 @@ export function buildDiscoverAllSections(
     sections.push({
       id: 'featured',
       titleKey: 'redesign.sections.featured',
-      subtitleKey: 'redesign.sections.featuredSub',
       entries: featured,
       pending: 0,
       previewLimit: 3,

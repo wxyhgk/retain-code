@@ -2073,7 +2073,6 @@
     "default": "默认",
     "footerBefore": "要用别的程序，先到 ",
     "footerAfter": " 里安装。",
-    "registrationNote": "首次启动时找到的 Harness，以及你在 Kettu 里安装的 Harness，Kettu 会各添加一个智能体。别的，比如之后在终端里装的程序，请在这里自己添加。移除的智能体不会自己加回来。",
     "onHarness": "运行于 {{harness}}",
     "openHarness": "到 Harness 里打开 {{harness}}",
     "mcpServers": {
@@ -2531,7 +2530,6 @@
     },
     "bots": {
       "group": "Bots",
-      "note": "可选防跑飞限额对这台电脑上所有 Bot 共同生效。",
       "keywords": "bot bots 协调 派发 并发 交接",
       "unlimited": "无限制",
       "invalid": "留空表示无限制，或填 {{min}} 到 {{max}} 之间的整数。",
@@ -3327,7 +3325,6 @@
       "group": "工作区",
       "description": "将多台已配对电脑保存为命名分组（如 Company、Home），在侧边栏一键整组切换。",
       "keywords": "工作区 主机分组 多机 切换 公司 家里 电脑 workspaces",
-      "note": "工作区仅在本机保存用于快速切换视图。删除工作区只移除分组本身，不会解绑电脑，也不会删除任何项目或会话。",
       "newButton": "新建工作区",
       "emptyTitle": "还没有工作区",
       "emptyHint": "把公司或家里的多台电脑保存为工作区，在侧边栏一键切换。",
@@ -3394,7 +3391,6 @@
         "stopped_externally": "已在外部停止"
       }
     },
-    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
@@ -4706,7 +4702,6 @@
       "description": "谁连着这台电脑、这台电脑连着谁，每条连接走的哪条路。",
       "description_web": "谁连着 {{host}}、{{host}} 连着谁，每条连接走的哪条路。",
       "keywords": "拓扑, 网络, 连接图, 路径, 中继, 延迟, 连接",
-      "hint": "点任意一台看它怎么连；往上经过中继的是绕了一圈，留在下面的是直连。",
       "expand": "展开",
       "live": "实时",
       "title": "网络拓扑",
@@ -5302,7 +5297,6 @@
     },
     "upkeep": {
       "group": "值得整理",
-      "note": "根据标题、内容和日期比对得出。在你编辑或删除之前，不会有任何改动。",
       "pair": "{{first}} 和 {{second}}",
       "conflict": "两条记忆标题相同，内容却不同",
       "duplicate": "这两条记忆内容几乎一样",
@@ -6445,15 +6439,15 @@
       "heroGroup": "登录或选择存储后端",
       "proTitle": "端到端加密云同步现已向所有账号免费开放",
       "proDesc": "登录即可启用 Kettu Cloud 零知识加密云库（Free 1 GB / Pro 20 GB），也可直接使用下方的自建 Relay 或第三方存储后端插件。",
-      "signedOutTitle": "登录免费启用 Kettu Cloud 云同步，或选用自建存储后端",
-      "signedOutDesc": "配置同步需要先启用存储后端：登录 Kettu 账号即可免费使用 Kettu Cloud 端到端加密云同步（Free 1 GB / Pro 20 GB），或在本地模式下配置自建 Relay、第三方存储后端插件（Git / WebDAV / S3）。",
+      "signedOutTitle": "登录后开启云同步",
+      "signedOutDesc": "端到端加密。免费 1 GB，Pro 20 GB；也可以用自己的存储后端。",
       "signInAction": "登录 Kettu 账号",
       "useOwnRelay": "使用自建 Relay 同步",
       "upgradePro": "管理存储空间",
       "browsePlugins": "浏览第三方同步后端插件",
       "availableGroup": "无需登录也能用",
       "pluginBackendName": "自选存储后端插件（Git / WebDAV / S3）",
-      "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
+      "pluginBackendDesc": "加密后存到你自己的 Git 仓库、WebDAV 或 S3。",
       "pluginBackendInstalledDesc_other": "已检测到 {{count}} 个存储后端插件，选择一个即可继续初始化端到端加密同步。",
       "selectPluginBackend": "选择插件后端",
       "openMarketplace": "去 Marketplace 查看",
@@ -6591,7 +6585,6 @@
       "inApp": "应用内"
     },
     "global": {
-      "groupDescription": "在任意应用界面下均生效，默认关闭以避免抢占系统或其他工具热键。",
       "notSet": "未设置",
       "clear": "清除",
       "clearTitle": "关闭全局快捷键",
@@ -7061,7 +7054,6 @@
   },
   "changed": {
     "title": "我改过的设置",
-    "line": "这些设置已经不是默认值。权限、密钥和连接不在此列。",
     "none": "所有设置都是默认值",
     "reset": "恢复默认"
   },

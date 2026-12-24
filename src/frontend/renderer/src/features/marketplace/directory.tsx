@@ -414,7 +414,6 @@ function AppearanceKindPage({
     <>
       <MarketPageHead
         title={t('page.tabs.themes')}
-        subtitle={t('kindIntro.themes')}
         end={filter !== 'avatars' ? <SortDropdown sort={sort} onChange={setSort} /> : undefined}
       />
       <AppearanceDiscoverView
@@ -526,11 +525,6 @@ function DiscoverBody({
             {expandedSection.showCount && (
               <span className="mx-sechead__n">{expandedSection.entries.length}</span>
             )}
-            {expandedSection.subtitleKey && (
-              <span className="mx-sechead__sub">
-                {t(expandedSection.subtitleKey as 'redesign.sections.featuredSub')}
-              </span>
-            )}
           </div>
           <PagedRows
             list="section"
@@ -556,7 +550,7 @@ function DiscoverBody({
         </section>
       ) : (
         <>
-          <MarketPageHead title={t('v2.spaces.discover')} subtitle={t('rail.discoverSubtitle')} />
+          <MarketPageHead title={t('v2.spaces.discover')} />
 
           {catalogOff && <LocalCatalogOffCard discover />}
 
@@ -609,11 +603,6 @@ function DiscoverSection({
             {section.hasMorePages
               ? t('sections.countOpen', { count: section.entries.length })
               : section.entries.length}
-          </span>
-        )}
-        {section.subtitleKey && (
-          <span className="mx-sechead__sub">
-            {t(section.subtitleKey as 'redesign.sections.featuredSub')}
           </span>
         )}
         {hasOverflow && (

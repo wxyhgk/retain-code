@@ -59,9 +59,7 @@ export function useGeneralSection(): SectionDef {
         ? 'general.trayIcon.nameWindows'
         : 'general.trayIcon.nameLinux',
   )
-  const cloud = group('cloud', t('general.groups.cloud'), {
-    note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
-  })
+  const cloud = group('cloud', t('general.groups.cloud'))
   const cloudOn = useSettingsStore((s) => s.settings.cloud.enabled)
   const security = group('security', t('general.groups.security'))
   const webLockAvailable = useWebLockStore((s) => s.available)

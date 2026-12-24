@@ -78,14 +78,13 @@ import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { PAGE_TITLE, PageHead } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import {
-  useActiveHostWorkspace,
   useHostName,
   useNamesHosts,
   useWindowHost,
   useWindowHosts,
 } from '@renderer/stores/window-host'
 import { useWindowArtifacts } from './window-artifacts'
-import { isMac, isMod, isWeb } from '@renderer/lib/platform'
+import { isMod, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
@@ -110,13 +109,7 @@ import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { localSharing } from '@renderer/stores/sharing'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import {
-  ONLINE_HOSTS,
-  openArtifact,
-  returnedTo,
-  setArtifactsView,
-  useViewStore,
-} from '@renderer/stores/view'
+import { openArtifact, returnedTo, setArtifactsView, useViewStore } from '@renderer/stores/view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, isArtifactPublishedNow } from './artifact-host'
 import { ArtifactCard, CardSkeleton, type SelectEvent } from './artifact-card'
@@ -239,9 +232,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const { t, i18n } = useTranslation(['artifacts', 'common'])
   const { list, deleted: trash, away, read } = useWindowArtifacts()
   const windowHost = useWindowHost()
-  const activeWorkspace = useActiveHostWorkspace()
   const windowHostList = useWindowHosts()
-  const hostFilter = useViewStore((s) => s.hostFilter)
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   // Every host side by side: each card of another host says which one it is on.
@@ -1113,7 +1104,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
 
   return (
     <div data-kettu-region="artifacts" className="k-arts-shell">
-      <PageHead page="artifacts" title={t('page.title')} />
+      <PageHead title={t('page.title')} />
       <div ref={scroller} onScroll={handleScroll} className="k-arts-scroll">
         <div
           ref={pageContent}
@@ -1121,21 +1112,6 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
           data-bulk-bar={showBulkBar || undefined}
         >
           <h1 className={PAGE_TITLE}>{t('page.title')}</h1>
-          <p className="ui-as-page-sub">
-            {!namesHosts
-              ? t('page.description')
-              : windowHost.kind === 'all'
-                ? activeWorkspace
-                  ? t('page.descriptionOn', { host: activeWorkspace.name })
-                  : t(
-                      hostFilter === ONLINE_HOSTS
-                        ? 'page.descriptionOnline'
-                        : 'page.descriptionAll',
-                    )
-                : windowHost.hostId === null
-                  ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
-                  : t('page.descriptionOn', { host: hostName(windowHost.hostId) })}
-          </p>
           {any && <MakeRow />}
           {any && (
             <SectionHead
@@ -1731,8 +1707,7 @@ function ArrangeMenu({ arrange }: { arrange: ArtifactArrange }) {
 function MakeRow() {
   const { t } = useTranslation('artifacts')
   return (
-    <div className="k-arts__make">
-      <span className="k-arts__make-label">{t('page.askLabel')}</span>
+    <div className="k-arts__make" role="group" aria-label={t('page.askLabel')}>
       <div className="k-arts__make-row">
         {ARTIFACT_KINDS.map((kind) => (
           <button
@@ -1745,10 +1720,7 @@ function MakeRow() {
             <span className="k-arts__make-mark">
               <Icon icon={KIND_ICON[kind]} size={15} />
             </span>
-            <span className="k-arts__make-text">
-              <b>{t(`page.askKinds.${kind}.name`)}</b>
-              <small>{t(`page.askKinds.${kind}.line`)}</small>
-            </span>
+            <b>{t(`page.askKinds.${kind}.name`)}</b>
           </button>
         ))}
       </div>

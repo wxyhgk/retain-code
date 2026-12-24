@@ -36,12 +36,11 @@ import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-hos
 import { Pill } from '@renderer/features/settings'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
-import { isMac } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHosts } from '@renderer/stores/hosts'
 import { clearNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
-import { ONLINE_HOSTS, openRoutine, returnedTo, useViewStore } from '@renderer/stores/view'
-import { useActiveHostWorkspace, useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { openRoutine, returnedTo, useViewStore } from '@renderer/stores/view'
+import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
 import { Notice, SettingsStyles } from './kit'
@@ -56,8 +55,6 @@ let listScrollTop = 0
 export default function RoutinesPage() {
   const { t } = useTranslation('routines')
   const { routines, read, hostId, away } = useWindowRoutines()
-  const hostFilter = useViewStore((s) => s.hostFilter)
-  const activeWorkspace = useActiveHostWorkspace()
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.routines)
@@ -118,8 +115,11 @@ export default function RoutinesPage() {
     scroller.current?.scrollTo({ top: 0 })
   }, [resetSeq])
 
-  const rowHost = (routine: RoutineView): string | null =>
-    namesHosts && hostId === undefined ? hostName(routineHost(routine.id)) : null
+  // Only another computer's routine says where it is.
+  const rowHost = (routine: RoutineView): string | null => {
+    const id = routineHost(routine.id)
+    return namesHosts && hostId === undefined && id !== null ? hostName(id) : null
+  }
 
   const ownerCounts = useMemo(() => countRoutinesByOwnership(routines), [routines])
   const filteredRoutines = useMemo(
@@ -254,7 +254,7 @@ export default function RoutinesPage() {
 
   return (
     <div data-kettu-region="routines" className="flex h-full flex-col">
-      <PageHead page="routines" title={t('page.title')} />
+      <PageHead title={t('page.title')} />
       <div
         ref={scroller}
         className="k-scroll"
@@ -268,21 +268,6 @@ export default function RoutinesPage() {
           <header className="k-rpage__head">
             <span>
               <h1 className={PAGE_TITLE}>{t('page.title')}</h1>
-              <p className="ui-as-page-sub">
-                {!namesHosts
-                  ? t('page.description')
-                  : hostId === undefined
-                    ? activeWorkspace
-                      ? t('page.descriptionOn', { host: activeWorkspace.name })
-                      : t(
-                          hostFilter === ONLINE_HOSTS
-                            ? 'page.descriptionOnline'
-                            : 'page.descriptionAll',
-                        )
-                    : hostId === null
-                      ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
-                      : t('page.descriptionOn', { host: hostName(hostId) })}
-              </p>
             </span>
             {!empty && !away && (
               <span className="k-rpage__head-actions">
@@ -396,7 +381,6 @@ function Examples({ hostId }: { hostId: string | null | undefined }) {
         </Button>
       </div>
       <SectionHead title={t('examples.heading')} />
-      <p className="ui-sg-hint k-rex__hint">{t('examples.hint')}</p>
       <div className="k-rex">
         {ROUTINE_EXAMPLES.map((id, i) => (
           <ExampleCard key={id} id={id} index={i} />

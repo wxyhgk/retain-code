@@ -70,9 +70,7 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
   const hostName = useWebHostStore((s) => s.host?.name ?? '')
   return (
     <>
-      <PageHeader id="settings-about" title={t('sections.about')}>
-        {t('pages.about')}
-      </PageHeader>
+      <PageHeader id="settings-about" title={t('sections.about')} />
       <div className="k-about">
         <BrandIcon size={48} />
         <span className="ui-sg-label">

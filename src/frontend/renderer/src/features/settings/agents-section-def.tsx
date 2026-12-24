@@ -131,7 +131,6 @@ export function useAgentsSection(): SectionDef {
             id: 'agents',
             label: t('agents.groups.list', onHost),
             count: agentMeta.length,
-            description: t('agents.order.caption'),
             actions: <AgentsGroupActions />,
             card: (rows) => <AgentsSortableCard rows={rows} />,
             note: <AgentsFooter />,

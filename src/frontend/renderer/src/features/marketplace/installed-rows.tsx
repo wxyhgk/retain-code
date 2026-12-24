@@ -1,7 +1,7 @@
 // The parts every list tab of Marketplace › Installed is drawn with: column titles, a row with its
 // tile, name and author, the kind's middle column, its state and next step, and its switch.
 
-import type { ReactElement, ReactNode } from 'react'
+import { createContext, useContext, type ReactElement, type ReactNode } from 'react'
 import { Alert02Icon, ArrowUp02Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
@@ -17,19 +17,22 @@ import { InstalledItemPart } from './item-parts'
 
 const glideRows = pageGlide('.mk5-row')
 
+/** Whether the table around a row has a column between its name and its state. */
+const MiddleColumn = createContext(true)
+
 /** A list tab of Installed: column titles, then one row per item. */
-export function InstalledTable({ middle, children }: { middle: string; children: ReactNode }) {
+export function InstalledTable({ middle, children }: { middle?: string; children: ReactNode }) {
   const { t } = useTranslation('marketplace')
   return (
-    <div className="mk5-table">
+    <div className="mk5-table" data-two={middle === undefined || undefined}>
       <div className="mk5-table__head" aria-hidden="true">
         <span>{t('v5.installed.columns.name')}</span>
-        <span>{middle}</span>
+        {middle !== undefined && <span>{middle}</span>}
         <span>{t('v5.installed.columns.status')}</span>
         <span />
       </div>
       <div ref={glideRows} className="mk5-table__body">
-        {children}
+        <MiddleColumn.Provider value={middle !== undefined}>{children}</MiddleColumn.Provider>
       </div>
     </div>
   )
@@ -98,6 +101,7 @@ export function InstalledRow({
   item: InstalledItem
 }) {
   const { t } = useTranslation('marketplace')
+  const hasMiddle = useContext(MiddleColumn)
   const stop = {
     onClick: (event: { stopPropagation: () => void }) => event.stopPropagation(),
     onKeyDown: (event: { stopPropagation: () => void }) => event.stopPropagation(),
@@ -128,7 +132,7 @@ export function InstalledRow({
             {author && <small>{author}</small>}
           </span>
         </div>
-        <div className="mk5-row__mid">{middle}</div>
+        {hasMiddle && <div className="mk5-row__mid">{middle}</div>}
         <div className="mk5-row__status">
           {status}
           {step && <span {...stop}>{step}</span>}

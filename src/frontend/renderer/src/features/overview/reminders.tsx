@@ -180,7 +180,6 @@ export function ReminderDetail({
       <StageActionDock>
         <Button variant="ghost" size="sm" aria-keyshortcuts="L" disabled={busy} onClick={onLater}>
           <span>{t('reminder.again')}</span>
-          <kbd className="k-ov-kbd">L</kbd>
         </Button>
         <Button
           variant="outline"

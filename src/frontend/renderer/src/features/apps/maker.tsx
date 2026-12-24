@@ -2,12 +2,11 @@
 // several, and Let AI make it.
 
 import { useEffect, useRef, useState } from 'react'
-import { AiMagicIcon, ComputerIcon } from '@hugeicons/core-free-icons'
+import { ComputerIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { Select } from '@renderer/features/routines/kit'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostName } from '@renderer/stores/window-host'
 import { openAppDialog, useAppDialog } from './dialogs-store'
@@ -96,7 +95,6 @@ export function Maker({ hosts, first }: { hosts: readonly (string | null)[]; fir
         />
         <div className="k-app-maker__row">
           {hosts.length > 1 && <HostChoice hosts={hosts} value={hostId} onChange={setPicked} />}
-          <span className="k-app-maker__hint">{t('make.hint')}</span>
           <Button
             variant="ghost"
             disabled={busy || hosts.length === 0}
@@ -104,12 +102,7 @@ export function Maker({ hosts, first }: { hosts: readonly (string | null)[]; fir
           >
             {t('make.empty')}
           </Button>
-          <Button
-            type="submit"
-            disabled={!ready}
-            loading={busy}
-            icon={<Glyph icon={AiMagicIcon} size={15} />}
-          >
+          <Button type="submit" disabled={!ready} loading={busy}>
             {t('make.go')}
           </Button>
         </div>

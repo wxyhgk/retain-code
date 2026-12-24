@@ -3,7 +3,6 @@
 import { useTranslation } from 'react-i18next'
 import type { GroupDef, RowDef } from './model'
 import { BotAllowHandoffSwitch, BotManageRow, BotMaxConcurrentField } from './bot-settings-rows'
-import { GroupNote } from './rows'
 
 /** Bots settings group under Settings > Agents. */
 export function useBotSettingsRows(): RowDef[] {
@@ -11,7 +10,6 @@ export function useBotSettingsRows(): RowDef[] {
   const group: GroupDef = {
     id: 'bots',
     label: t('settings:agents.bots.group'),
-    note: <GroupNote>{t('settings:agents.bots.note')}</GroupNote>,
   }
   return [
     {

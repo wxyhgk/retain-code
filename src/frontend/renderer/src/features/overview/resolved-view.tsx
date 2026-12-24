@@ -17,7 +17,7 @@ import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { useHostName } from '@renderer/stores/window-host'
 import { OverviewRow } from './overview-parts'
 import type { DoneBlockingItem } from './use-overview'
 
@@ -50,7 +50,6 @@ export function ResolvedView({
   const { t } = useTranslation('overview')
   const { t: ts } = useTranslation('sidebar')
   const now = useNow()
-  const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const botsById = useBotsStore((s) => s.byId)
 
@@ -115,7 +114,7 @@ export function ResolvedView({
                 const projectLabel = projectPath
                   ? basename(hostPath(projectPath))
                   : ts('project.noProject')
-                const remoteLabel = namesHosts || hostId !== null ? hostName(hostId) : null
+                const remoteLabel = hostId !== null ? hostName(hostId) : null
 
                 const outcomeLabel = isMsg
                   ? (entry.item.done?.label ??

@@ -796,21 +796,6 @@
   margin-top: 14px;
 }
 
-.mx-bi-help {
-  margin: 12px 0 0;
-  font-size: calc(12px * var(--ui-scale));
-  line-height: calc(17px * var(--ui-scale));
-  color: var(--thread-muted);
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.mx-bi-help > svg {
-  flex: none;
-  margin-top: 1px;
-}
-
 /* ── Context card in Built into Kettu rail ─────────────────────────── */
 .mx-ctx {
   display: flex;
@@ -1192,13 +1177,6 @@
   background: var(--attention-dot);
 }
 
-.mk5-intro {
-  margin: 16px 0 0;
-  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
-  line-height: calc(18px * var(--ui-scale));
-  color: var(--thread-muted);
-}
-
 /* One table per kind: name, the kind's middle column, state, switch */
 .mk5-table {
   margin-top: 14px;
@@ -1212,6 +1190,11 @@
     );
   align-items: center;
   column-gap: 16px;
+}
+
+/* A kind with nothing to say between its name and its state */
+.mk5-table[data-two] :where(.mk5-table__head, .mk5-row) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) calc(64px * var(--ui-scale));
 }
 
 .mk5-table__head {
@@ -1387,7 +1370,7 @@
     display: none;
   }
 
-  .mk5-row {
+  .mk5-table .mk5-row {
     grid-template-columns: minmax(0, 1fr) auto;
     row-gap: 6px;
   }

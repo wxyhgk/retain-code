@@ -8,9 +8,7 @@ import {
 } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import type { OwnSidebarPage } from '@shared/settings'
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { useHistoryDialog } from '@renderer/stores/history'
@@ -29,7 +27,6 @@ import { cn } from '@renderer/lib/utils'
 import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { toggleSidebar, useViewStore } from '@renderer/stores/view'
-import { pageIcon } from '@renderer/features/sidebar'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { SHEET_HEAD } from './sheet'
@@ -77,29 +74,14 @@ export function TopBar({
 }
 
 /**
- * The title row over a page without tools of its own there: the page's icon and name, and what the
- * page adds after them. A phone has no such row, and its page starts with its title.
+ * The title row over a page without tools of its own there: the page's name, and what the page
+ * adds after it. A phone has no such row, and its page starts with its title.
  */
-export function PageHead({
-  page,
-  icon,
-  title,
-  children,
-}: {
-  title: string
-  children?: ReactNode
-} & (
-  | { page: OwnSidebarPage; icon?: undefined }
-  /** A page that is not one of Kettu's own. */
-  | { page?: undefined; icon: IconSvgElement }
-)) {
+export function PageHead({ title, children }: { title: string; children?: ReactNode }) {
   if (usePhoneWindow()) return null
   return (
     <TopBar>
-      <span className="flex min-w-0 items-center gap-2 text-label font-medium text-primary">
-        <Icon icon={icon ?? pageIcon(page)} size={16} />
-        <h1 className="truncate">{title}</h1>
-      </span>
+      <h1 className="min-w-0 truncate text-label font-medium text-primary">{title}</h1>
       {children}
     </TopBar>
   )

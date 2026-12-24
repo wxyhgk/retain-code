@@ -1,7 +1,6 @@
 {
   "page": {
     "title": "Apps",
-    "description": "Small tools you make inside Kettu. Say what you want, and AI builds it.",
     "count": "Your apps",
     "search": "Search apps",
     "none": "No apps match “{{query}}”",
@@ -18,7 +17,6 @@
     "label": "What should it do?",
     "placeholder": "A tool that resizes a folder of photos…",
     "go": "Let AI make it",
-    "hint": "You see the message before it is sent.",
     "empty": "Start empty",
     "on": "Computer to make it on",
     "failed": "Couldn’t make the app: {{error}}",

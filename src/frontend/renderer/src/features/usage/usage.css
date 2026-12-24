@@ -235,17 +235,6 @@
   align-items: flex-end;
   padding-bottom: 2px;
 }
-.k-u-tile__go {
-  display: inline-grid;
-  margin-left: -3px;
-  transition: translate var(--duration-fast) ease;
-}
-.k-u-tile:hover .k-u-tile__go svg {
-  color: var(--text-secondary);
-}
-.k-u-tile:hover .k-u-tile__go {
-  translate: 2px 0;
-}
 .k-u-tile__sknum {
   display: block;
   width: calc(150px * var(--ui-scale));
@@ -2864,7 +2853,6 @@ button.k-u-legend__item:hover {
   .k-u__body,
   .k-u__fresh,
   .k-u-tile,
-  .k-u-tile__go,
   .k-u-spark i,
   .k-u-ring,
   .k-u-bar,
@@ -2887,7 +2875,6 @@ button.k-u-legend__item:hover {
   }
 }
 :root[data-reduce-motion='always'] .k-u-tile,
-:root[data-reduce-motion='always'] .k-u-tile__go,
 :root[data-reduce-motion='always'] .k-u-spark i,
 :root[data-reduce-motion='always'] .k-u-ring,
 :root[data-reduce-motion='always'] .k-u-bar,

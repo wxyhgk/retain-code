@@ -506,11 +506,7 @@ function SettingsLayout({
       )
     ) : (
       <section aria-labelledby={`settings-${page.id}`}>
-        {page.hero ?? (
-          <PageHeader id={`settings-${page.id}`} title={page.title}>
-            {page.description}
-          </PageHeader>
-        )}
+        {page.hero ?? <PageHeader id={`settings-${page.id}`} title={page.title} />}
         {hostPage && hostPicker}
         {waiting ? (
           <SettingsSkeleton />

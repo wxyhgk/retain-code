@@ -48,11 +48,10 @@ export default function AppsPage() {
   return (
     <div className="k-apps-shell">
       <SettingsStyles />
-      <PageHead page="apps" title={t('page.title')} />
+      <PageHead title={t('page.title')} />
       <div className="k-scroll">
         <div className="ui-as-page k-apps">
           <h1 className={PAGE_TITLE}>{t('page.title')}</h1>
-          <p className="ui-as-page-sub">{t('page.description')}</p>
           <div className="k-apps__notices">
             <WindowHostAway read={apps.length > 0} />
             {!away &&

@@ -245,7 +245,6 @@ function MessageVisualVariants({
           <Button variant="ghost" size="xs" onClick={onEnlarge}>
             <Icon icon={ArrowExpand01Icon} size={13} />
             <span>{t('home.enlargeCompare')}</span>
-            <kbd className="k-ov-kbd">F</kbd>
           </Button>
         </div>
       )}
@@ -473,7 +472,6 @@ export function HomeAgentMessageBody({
       >
         <Button variant="ghost" size="sm" aria-keyshortcuts="L" disabled={busy} onClick={onLater}>
           <span>{t('home.actions.later')}</span>
-          <kbd className="k-ov-kbd">L</kbd>
         </Button>
         {isApproval ? (
           <Button

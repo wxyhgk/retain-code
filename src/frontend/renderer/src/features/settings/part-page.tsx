@@ -12,9 +12,7 @@ export function PartPage({ page, part }: { page: SectionDef; part: SectionDef })
         <Icon icon={ArrowLeft01Icon} size={14} />
         {page.title}
       </button>
-      <PageHeader id={`settings-${part.id}`} title={part.title}>
-        {part.description}
-      </PageHeader>
+      <PageHeader id={`settings-${part.id}`} title={part.title} />
       <SectionBody section={part} />
       {part.footer}
     </section>

@@ -208,7 +208,6 @@
       },
       "delivery": {
         "title": "Recent deliveries",
-        "subtitle": "Last 24 hours · read-only timeline",
         "empty": "No pull requests, completed tasks, or artifacts in the last 24 hours",
         "emptyPr": "No pull requests or completed deliveries in the last 24 hours",
         "emptyArtifacts": "No new artifacts in the last 24 hours",
@@ -231,7 +230,6 @@
       },
       "bots": {
         "title": "Bots",
-        "enabledCount": "{{count}} active",
         "busy": "Busy",
         "idle": "Idle",
         "needsYou": "Needs you",
@@ -243,7 +241,6 @@
       },
       "routines": {
         "title": "Upcoming routines",
-        "upcomingCount": "Next {{count}}",
         "manage": "Manage",
         "runNow": "Run now",
         "startedToast": "Started \"{{name}}\"",

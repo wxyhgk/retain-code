@@ -1,10 +1,6 @@
 {
   "page": {
     "title": "市场",
-    "description": "给你的智能体用的插件、技能、MCP 服务器和工作流，来自你所用工具的开发者，以及社区。",
-    "descriptionThisMac": "给这台 Mac 上的智能体用的插件、技能、MCP 服务器和工作流，来自你所用工具的开发者，以及社区。",
-    "descriptionThisComputer": "给这台电脑上的智能体用的插件、技能、MCP 服务器和工作流，来自你所用工具的开发者，以及社区。",
-    "descriptionOn": "给 {{host}} 上的智能体用的插件、技能、MCP 服务器和工作流，来自你所用工具的开发者，以及社区。",
     "descriptionAllMac": "显示全部电脑时，这里管理的是这台 Mac。选择某一台电脑，就能管理它的插件、技能、MCP 服务器和工作流。",
     "descriptionAllComputer": "显示全部电脑时，这里管理的是这台电脑。选择某一台电脑，就能管理它的插件、技能、MCP 服务器和工作流。",
     "search": "搜索市场",
@@ -382,19 +378,10 @@
     "signIn": "登录"
   },
   "featuredWhy": {
-    "oauth": "一次登录，所有智能体共用",
-    "mcpRemote": "通过 HTTPS 连接 · 无需本地配置",
     "mcpLocal": "在这台电脑上为所有智能体运行",
-    "workflowWithApproval": "{{steps}} 个步骤 · 关键节点等你确认",
-    "workflowSteps": "{{steps}} 个步骤",
-    "workflowGeneric": "以分步工作流引导完成",
-    "pluginSandbox": "沙盒隔离 · 按声明权限运行",
-    "pluginLocal": "在这台电脑上运行",
-    "skill": "适用于你的所有智能体",
-    "theme": "包含浅色与深色配色"
+    "pluginLocal": "在这台电脑上运行"
   },
   "skillsPage": {
-    "intro": "智能体在任务需要时读取的指导说明。技能本身不执行代码，在真正用到前几乎不占上下文。",
     "publisherLabel": "发布者",
     "sortLabel": "排序",
     "scenariosLabel": "按场景筛选技能",
@@ -440,11 +427,6 @@
     },
     "searchRegistry": "没找到？搜索 MCP Registry 里的全部服务器",
     "searchRegistryAction": "搜索"
-  },
-  "kindIntro": {
-    "plugins": "为你的所有智能体增加消息频道、工具与集成能力的扩展。",
-    "mcp": "为你的智能体提供工具、数据与在线服务。Kettu 只运行一次，将密钥安全保存在钥匙串中，并共享给每个智能体。",
-    "themes": "自定义 Kettu 外观的主题与 Bot 头像包。"
   },
   "notes": {
     "agentPlugins": "无法读取 {{agent}} 的插件：{{error}}",
@@ -2893,7 +2875,6 @@
     },
     "sections": {
       "featured": "精选",
-      "featuredSub": "Kettu 团队本周推荐",
       "development": "开发",
       "design": "设计",
       "documents": "文档与数据",
@@ -2904,7 +2885,6 @@
       "seeAll": "查看全部"
     },
     "workflows": {
-      "intro": "工作流把一项任务拆成多个由不同智能体执行的步骤，并在需要你决策的地方停下来。新建会话时可在工作流菜单中选择。",
       "fromKettu": "来自 Kettu",
       "fromCommunity": "来自社区"
     },
@@ -4248,9 +4228,7 @@
     },
     "showMore": "展开其余 {{count}} 项",
     "showFewer": "收起",
-    "groupOffSaves": "已关闭 · 每次会话约省 {{tokens}} tokens",
     "groupPartial": "已开 {{on}} / {{total}}",
-    "guideNote": "每组都自带使用说明，让智能体知道何时调用；关闭整组时会同时移出说明。",
     "whoCanUse": "谁可以使用",
     "whoCanUseHelp": "为某个智能体关闭后，它的会话将拿不到这些工具。",
     "contextHeading": "上下文开销",
@@ -4784,7 +4762,6 @@
     "searchPlaceholder": "搜索",
     "openSections": "显示市场分区",
     "closeSections": "关闭市场分区",
-    "discoverSubtitle": "安装一次，这台电脑上的每个智能体都能使用。",
     "clearKindFilter": "显示全部已安装项"
   },
   "updatesPage": {
@@ -5347,15 +5324,6 @@
         "avatars": "头像包",
         "builtin": "Kettu 自带"
       },
-      "intro": {
-        "plugins": "给 Kettu 本身加的功能：Bot 渠道、通知、菜单栏上的小工具。",
-        "mcp": "智能体能调用的外部工具。",
-        "skills": "智能体按需读取的做事方法，可以只给部分智能体用。",
-        "workflows": "新建需求时能选的流程。",
-        "themes": "整个 App 的颜色、字体、背景和组件。",
-        "avatars": "给 Bot 用的头像。给 Bot 换头像在 Bot 设置里，这里只管装和卸载。",
-        "builtin": "智能体用 Kettu 本身能做的事。随 App 自带，不能卸载。"
-      },
       "needsYou": {
         "title": "要你处理",
         "collapses": "处理完这一块就收起",
@@ -5363,7 +5331,6 @@
       },
       "columns": {
         "name": "名称",
-        "does": "做什么",
         "whoCanUse": "谁能用",
         "flow": "流程",
         "status": "状态"

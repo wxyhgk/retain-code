@@ -210,9 +210,7 @@ export function ChangedSettings({
   const changed = useChanged(sections, scope)
   return (
     <>
-      <PageHeader id="settings-changed" title={t('changed.title')}>
-        {t('changed.line')}
-      </PageHeader>
+      <PageHeader id="settings-changed" title={t('changed.title')} />
       {changed.length === 0 ? (
         <EmptyCard title={t('changed.none')} />
       ) : (

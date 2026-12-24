@@ -198,7 +198,6 @@
       },
       "delivery": {
         "title": "近期交付",
-        "subtitle": "近 24 小时 · 只读脉络，无需逐条归档",
         "empty": "近 24 小时暂无新交付的 PR、任务或产物",
         "emptyPr": "近 24 小时暂无 PR 或完成交付",
         "emptyArtifacts": "近 24 小时暂无新增产物",
@@ -221,7 +220,6 @@
       },
       "bots": {
         "title": "Bot 状态",
-        "enabledCount": "{{count}} 个已启用",
         "busy": "忙碌",
         "idle": "空闲",
         "needsYou": "待处理",
@@ -232,7 +230,6 @@
       },
       "routines": {
         "title": "即将触发的定时任务",
-        "upcomingCount": "最近 {{count}} 条",
         "manage": "管理排程",
         "runNow": "立即运行",
         "startedToast": "已立即运行「{{name}}」",

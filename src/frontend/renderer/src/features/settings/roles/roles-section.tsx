@@ -254,9 +254,7 @@ export function useRolesSection(): SectionDef {
 
   const hero = (
     <div className="kro-head">
-      <PageHeader id="settings-roles" title={t('sections.roles')}>
-        {t('pages.roles', onHost)}
-      </PageHeader>
+      <PageHeader id="settings-roles" title={t('sections.roles')} />
       <div className="kro-head__actions">
         {!isWeb && hostId === null && rolesDir && (
           <SetButton

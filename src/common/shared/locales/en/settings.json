@@ -2085,7 +2085,6 @@
     "default": "Default",
     "footerBefore": "To use another program, install it in ",
     "footerAfter": ".",
-    "registrationNote": "Kettu adds an agent for each harness it finds when a computer first starts, and for each one you install in Kettu. Any other, such as a program you install later in a terminal, you add here yourself. An agent you remove is not added back on its own.",
     "onHarness": "on {{harness}}",
     "openHarness": "Open {{harness}} in Harnesses",
     "mcpServers": {
@@ -2549,7 +2548,6 @@
     },
     "bots": {
       "group": "Bots",
-      "note": "Optional guardrails apply across every Bot on this computer.",
       "keywords": "bot bots coordinator dispatch concurrent handoff",
       "unlimited": "No limit",
       "invalid": "Leave empty for no limit, or enter a whole number from {{min}} to {{max}}.",
@@ -3361,7 +3359,6 @@
       "group": "Workspaces",
       "description": "Save named groups of paired computers (such as Company or Home) for one-click switching in the sidebar.",
       "keywords": "workspaces host groups switch company home multi-host computers",
-      "note": "Workspaces group paired computers for quick switching on this computer. Deleting a workspace only removes the group and keeps all computers, projects, and sessions.",
       "newButton": "New workspace",
       "emptyTitle": "No workspaces yet",
       "emptyHint": "Group paired computers such as Company or Home to switch between them in one click.",
@@ -3430,7 +3427,6 @@
         "stopped_externally": "Stopped externally"
       }
     },
-    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -4773,7 +4769,6 @@
       "description": "Who connects to this computer, which computers it connects to, and the path each connection takes.",
       "description_web": "Who connects to {{host}}, which computers it connects to, and the path each connection takes.",
       "keywords": "topology, network, graph, path, relay, latency, connections, map",
-      "hint": "Click any one to see how it connects. A line that goes up through a relay is relayed; one that stays below is direct.",
       "expand": "Expand",
       "live": "Live",
       "title": "Network topology",
@@ -5399,7 +5394,6 @@
     },
     "upkeep": {
       "group": "Worth tidying",
-      "note": "Found by comparing titles, text and dates. Nothing changes until you edit or delete an entry.",
       "pair": "{{first}} and {{second}}",
       "conflict": "Two entries share this title but say different things",
       "duplicate": "These two entries say almost the same",
@@ -6577,15 +6571,15 @@
       "heroGroup": "Sign in or pick a backend",
       "proTitle": "End-to-end encrypted cloud sync is free for every account",
       "proDesc": "Sign in to enable Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or use your self-hosted relay or a third-party storage plugin below.",
-      "signedOutTitle": "Sign in for free Kettu Cloud E2EE sync, or use your own backend",
-      "signedOutDesc": "Config sync requires a storage backend. Sign in to use Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or configure a self-hosted relay or third-party storage plugin (Git / WebDAV / S3) below.",
+      "signedOutTitle": "Sign in to turn on cloud sync",
+      "signedOutDesc": "End-to-end encrypted. 1 GB free, 20 GB with Pro, or use your own storage backend.",
       "signInAction": "Sign in to Kettu",
       "useOwnRelay": "Use self-hosted relay",
       "upgradePro": "Manage storage",
       "browsePlugins": "Browse storage backend plugins",
       "availableGroup": "Available without signing in",
       "pluginBackendName": "Bring-your-own storage backend plugin (Git / WebDAV / S3)",
-      "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
+      "pluginBackendDesc": "Stored encrypted in your own Git repository, WebDAV or S3.",
       "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",
       "pluginBackendInstalledDesc_other": "{{count}} storage backend plugins are installed. Choose one to set up end-to-end encrypted sync.",
       "selectPluginBackend": "Select plugin backend",
@@ -6725,7 +6719,6 @@
       "inApp": "In app"
     },
     "global": {
-      "groupDescription": "Works from any app even while Kettu is in the background. Off by default.",
       "notSet": "Not set",
       "clear": "Clear",
       "clearTitle": "Disable global shortcut",
@@ -7199,7 +7192,6 @@
   },
   "changed": {
     "title": "Settings I changed",
-    "line": "What no longer holds its default. Permissions, keys and connections are not listed here.",
     "none": "Everything holds its default",
     "reset": "Restore default"
   },

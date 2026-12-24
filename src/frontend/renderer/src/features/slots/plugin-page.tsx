@@ -51,11 +51,7 @@ export default function PluginPage({
   const { t, i18n } = useTranslation('plugin-views')
   const { loaded } = usePluginSurfaces(hostId)
   const byHost = usePluginSurfacesStore((s) => s.byHost)
-  const { surface, title, icon } = pluginPlace(
-    { byHost },
-    { hostId, pluginId, viewId },
-    i18n.language,
-  )
+  const { surface, title } = pluginPlace({ byHost }, { hostId, pluginId, viewId }, i18n.language)
   const away = useHostAway(hostId)
   const request = useMemo<HostRequest>(
     () => (method, given) => hostAt(hostId, method, given),
@@ -78,7 +74,7 @@ export default function PluginPage({
   )
   return (
     <div data-kettu-region="plugin-page" className="flex h-full min-h-0 flex-col">
-      <PageHead icon={icon} title={name} />
+      <PageHead title={name} />
       {/* On a phone the window's corner buttons lie over the top of the page. */}
       <h1 className={cn(PAGE_TITLE, 'px-4 pt-13')}>{name}</h1>
       {away ? (

@@ -18,7 +18,6 @@ import {
 import {
   Alert02Icon,
   ArrowDown01Icon,
-  ArrowRight01Icon,
   Cancel01Icon,
   ChartLineData01Icon,
   Clock01Icon,
@@ -468,7 +467,7 @@ function Page() {
 
   return (
     <div data-kettu-region="usage" className="flex h-full flex-col">
-      <PageHead page="usage" title={t('page.title')}>
+      <PageHead title={t('page.title')}>
         {waitingMark}
         {headTools}
       </PageHead>
@@ -693,13 +692,7 @@ function UsageSummaryTile({
     >
       <span className="k-u-tile__txt">
         <span className="k-u-tile__head">
-          <Icon icon={ChartLineData01Icon} size={15} />
           <b>{t('tabs.usage')}</b>
-          {!selected && (
-            <span className="k-u-tile__go">
-              <Icon icon={ArrowRight01Icon} size={14} />
-            </span>
-          )}
         </span>
         <span className="k-u-tile__num k-num">{num}</span>
         <span className="k-u-tile__foot">{foot}</span>

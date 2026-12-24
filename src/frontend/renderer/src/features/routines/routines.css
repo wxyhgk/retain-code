@@ -462,9 +462,6 @@
 .k-weekdots circle[data-lit] {
   fill: var(--ink);
 }
-.k-rex__hint {
-  margin-top: 4px;
-}
 .k-rex {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(calc(260px * var(--ui-scale)), 1fr));

@@ -1,10 +1,6 @@
 {
   "page": {
     "title": "Marketplace",
-    "description": "Plugins, skills, MCP servers and workflows for your agents, from the makers of the tools you use and from the community.",
-    "descriptionThisMac": "Plugins, skills, MCP servers and workflows for the agents on this Mac, from the makers of the tools you use and from the community.",
-    "descriptionThisComputer": "Plugins, skills, MCP servers and workflows for the agents on this computer, from the makers of the tools you use and from the community.",
-    "descriptionOn": "Plugins, skills, MCP servers and workflows for the agents on {{host}}, from the makers of the tools you use and from the community.",
     "descriptionAllMac": "With all hosts shown, this page manages this Mac. Choose one host to manage its plugins, skills, MCP servers and workflows.",
     "descriptionAllComputer": "With all hosts shown, this page manages this computer. Choose one host to manage its plugins, skills, MCP servers and workflows.",
     "search": "Search the Marketplace",
@@ -388,19 +384,10 @@
     "signIn": "Sign in"
   },
   "featuredWhy": {
-    "oauth": "One sign-in, every agent",
-    "mcpRemote": "Connects over HTTPS · no local setup",
     "mcpLocal": "Runs on this computer for all your agents",
-    "workflowWithApproval": "{{steps}} steps · pauses for your approval",
-    "workflowSteps": "{{steps}} steps",
-    "workflowGeneric": "Runs as a guided workflow",
-    "pluginSandbox": "Sandboxed · runs with declared permissions",
-    "pluginLocal": "Runs on this computer",
-    "skill": "Works across all your agents",
-    "theme": "Light and dark variants included"
+    "pluginLocal": "Runs on this computer"
   },
   "skillsPage": {
-    "intro": "Instructions your agents read when a task calls for them. A Skill runs no code of its own and costs almost no context until it is used.",
     "publisherLabel": "Publisher",
     "sortLabel": "Sort",
     "scenariosLabel": "Filter Skills by scenario",
@@ -446,11 +433,6 @@
     },
     "searchRegistry": "Not here? Search every server in the MCP Registry",
     "searchRegistryAction": "Search"
-  },
-  "kindIntro": {
-    "plugins": "Extensions that add channels, tools, and integrations across all your agents.",
-    "mcp": "Tools, data and services for your agents. Kettu runs each server once, keeps its keys in the Keychain and shares it with every agent.",
-    "themes": "Themes and Bot avatar packs for customizing Kettu’s look."
   },
   "notes": {
     "agentPlugins": "Couldn’t read {{agent}}’s plugins: {{error}}",
@@ -2995,7 +2977,6 @@
     },
     "sections": {
       "featured": "Featured",
-      "featuredSub": "Picked by the Kettu team this week",
       "development": "Development",
       "design": "Design",
       "documents": "Documents and data",
@@ -3006,7 +2987,6 @@
       "seeAll": "See all"
     },
     "workflows": {
-      "intro": "A workflow splits a task into steps run by different agents, and stops where you need to decide. Pick one from the Workflow menu when you start a session.",
       "fromKettu": "From Kettu",
       "fromCommunity": "From the community"
     },
@@ -4391,9 +4371,7 @@
     },
     "showMore": "Show {{count}} more",
     "showFewer": "Show fewer",
-    "groupOffSaves": "Off · saves about {{tokens}} tokens a session",
     "groupPartial": "{{on}} of {{total}} on",
-    "guideNote": "Each group brings its own guide, so agents know when to reach for it. Turning a group off removes both.",
     "whoCanUse": "Who can use it",
     "whoCanUseHelp": "Turned off for an agent, its sessions get none of these tools.",
     "contextHeading": "Context",
@@ -4958,7 +4936,6 @@
     "searchPlaceholder": "Search",
     "openSections": "Show Marketplace sections",
     "closeSections": "Close Marketplace sections",
-    "discoverSubtitle": "Install once, and every agent on this computer can use it.",
     "clearKindFilter": "Show all installed items"
   },
   "updatesPage": {
@@ -5541,15 +5518,6 @@
         "avatars": "Avatar packs",
         "builtin": "Built into Kettu"
       },
-      "intro": {
-        "plugins": "What adds to Kettu itself: Bot channels, notifications, menu bar tools.",
-        "mcp": "Outside tools your agents can call.",
-        "skills": "Ways of working your agents read when they need them; you can give one to some agents only.",
-        "workflows": "The flows you can pick when you start a request.",
-        "themes": "The colors, fonts, background and parts of the whole app.",
-        "avatars": "Avatars for your Bots. You change a Bot's avatar in its settings; here you only install and uninstall.",
-        "builtin": "What your agents can do with Kettu itself. It comes with the app and can't be uninstalled."
-      },
       "needsYou": {
         "title": "Needs you",
         "collapses": "This goes away once everything is handled",
@@ -5558,7 +5526,6 @@
       },
       "columns": {
         "name": "Name",
-        "does": "What it does",
         "whoCanUse": "Who can use it",
         "flow": "Flow",
         "status": "Status"

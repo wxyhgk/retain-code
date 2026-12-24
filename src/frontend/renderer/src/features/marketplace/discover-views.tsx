@@ -59,7 +59,7 @@ import {
   buildSkillsPageModel,
   buildWorkflowsPageModel,
   entryDescription,
-  entryFeaturedWhy,
+  entryRunsHere,
   formatCatalogPublisher,
   formatPublisherLabel,
   inferSkillScenario,
@@ -512,33 +512,12 @@ export function DiscoverRowPreview({
   )
 }
 
-function useFeaturedWhyText(entry: DiscoverEntry): string {
+/** What to know before adding a featured entry; null when there is nothing out of the ordinary. */
+function useFeaturedWarning(entry: DiscoverEntry): string | null {
   const { t } = useTranslation('marketplace')
-  const why = entryFeaturedWhy(entry)
-  switch (why.kind) {
-    case 'oauth':
-      return t('featuredWhy.oauth')
-    case 'mcp-remote':
-      return t('featuredWhy.mcpRemote')
-    case 'mcp-local':
-      return t('featuredWhy.mcpLocal')
-    case 'workflow':
-      if (why.steps > 0 && why.waits > 0) {
-        return t('featuredWhy.workflowWithApproval', { steps: why.steps })
-      }
-      if (why.steps > 0) {
-        return t('featuredWhy.workflowSteps', { steps: why.steps })
-      }
-      return t('featuredWhy.workflowGeneric')
-    case 'plugin-sandbox':
-      return t('featuredWhy.pluginSandbox')
-    case 'plugin-local':
-      return t('featuredWhy.pluginLocal')
-    case 'skill':
-      return t('featuredWhy.skill')
-    case 'theme':
-      return t('featuredWhy.theme')
-  }
+  const runs = entryRunsHere(entry)
+  if (runs === null) return null
+  return runs === 'mcp' ? t('featuredWhy.mcpLocal') : t('featuredWhy.pluginLocal')
 }
 
 function McpDiscoverItem({
@@ -1456,7 +1435,7 @@ export function DiscoverEntryItem({
   entry,
   tab,
   variant,
-  hideKind = false,
+  hideKind = tab !== 'all',
   alsoCount,
   query,
   first,
@@ -1469,7 +1448,7 @@ export function DiscoverEntryItem({
   query?: string
   first?: boolean
 }) {
-  const whyText = useFeaturedWhyText(entry)
+  const whyText = useFeaturedWarning(entry)
   const resolvedWhy = variant === 'featured' ? whyText : null
   switch (entry.kind) {
     case 'mcp':
@@ -1584,7 +1563,7 @@ export function DiscoverRowColumns({
   entries,
   pending = 0,
   tab,
-  hideKind = false,
+  hideKind = tab !== 'all',
   presenceCounts,
   query,
 }: {
@@ -1796,7 +1775,6 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('sections.mcp')}
-        subtitle={t('kindIntro.mcp')}
         end={<SortDropdown sort={sort} onChange={setSort} />}
       />
 
@@ -1903,7 +1881,6 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.plugins')}
-        subtitle={t('kindIntro.plugins')}
         end={
           catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
             <SortDropdown sort={sort} onChange={setSort} />
@@ -1983,7 +1960,6 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.workflow')}
-        subtitle={t('redesign.workflows.intro')}
         end={
           catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
             <SortDropdown sort={sort} onChange={setSort} />
@@ -2078,7 +2054,6 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.skills')}
-        subtitle={t('skillsPage.intro')}
         end={
           <>
             <Popover open={pubOpen} onOpenChange={setPubOpen}>

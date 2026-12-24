@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Add01Icon, ArrowRight01Icon, Edit02Icon, UserSwitchIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { Trans } from '@renderer/components/trans'
 import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type ThisComputerName } from '@shared/settings'
@@ -15,7 +14,7 @@ import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openSettings, openSettingsItem } from '@renderer/stores/view'
+import { openSettingsItem } from '@renderer/stores/view'
 import { openFleetUpdatesSettings } from '@renderer/stores/host-sections'
 import { useApply } from './use-apply'
 import { AddHostDialog } from './host-add'
@@ -543,17 +542,6 @@ export function HostsNote() {
           <span className="k-danger">{t('hosts.keyFailed')}</span>
         </GroupNote>
       )}
-      <GroupNote>
-        <Trans
-          t={t}
-          i18nKey="hosts.note"
-          components={{
-            link: (
-              <button type="button" onClick={() => openSettings('remote')} className="k-link" />
-            ),
-          }}
-        />
-      </GroupNote>
       {plain && <GroupNote>{t('hosts.plainTextKey')}</GroupNote>}
     </>
   )

@@ -218,12 +218,10 @@ export function PromptField({
         {editing ? (
           <label htmlFor={textareaId} className="ui-sg-label">
             <b>{t('routine.prompt')}</b>
-            <small>{t('routine.promptDescription')}</small>
           </label>
         ) : (
           <span className="ui-sg-label">
             <b>{t('routine.prompt')}</b>
-            <small>{t('routine.promptDescription')}</small>
           </span>
         )}
         <div className="k-prompt__actions">

@@ -1370,7 +1370,7 @@ function RoutineFields({
           {...(onPromptBlur !== undefined ? { onCommit: onPromptBlur } : {})}
           {...(onPromptRevert !== undefined ? { onRevert: onPromptRevert } : {})}
         />
-        <Row title={t('routine.project')} note={t('routine.projectDescription')}>
+        <Row title={t('routine.project')}>
           <span className="k-frame">
             <ProjectMenu
               project={project}
@@ -1381,7 +1381,7 @@ function RoutineFields({
             />
           </span>
         </Row>
-        <Row title={t('routine.agent')} note={t('routine.agentDescription')}>
+        <Row title={t('routine.agent')}>
           <span className="k-frame">
             <AgentMenu
               agentId={agentId}
@@ -1393,10 +1393,7 @@ function RoutineFields({
           </span>
         </Row>
         {(hostBots.length > 0 || selectedBotValue !== null) && (
-          <Row
-            title={tBots('channels.routineAssignTitle')}
-            note={tBots('channels.routineAssignHint')}
-          >
+          <Row title={tBots('channels.routineAssignTitle')}>
             <Select
               label={tBots('channels.routineAssignTitle')}
               value={selectedBotValue ?? ''}
@@ -1409,7 +1406,7 @@ function RoutineFields({
           <DeliveryField hostId={hostId} botId={botId} value={deliverTo} onChange={onDeliverTo} />
         )}
       </div>
-      <Head title={t('routine.schedule')} note={t('routine.scheduleHint')} />
+      <Head title={t('routine.schedule')} />
       <ScheduleField
         schedule={schedule}
         saved={savedSchedule}
@@ -1445,7 +1442,7 @@ function RoutineFields({
       />
       <Head title={t('routine.limits')} />
       <div className="ui-sg-card">
-        <Row title={t('routine.timeLimit')} note={t('routine.timeLimitDescription')}>
+        <Row title={t('routine.timeLimit')}>
           <Select
             label={t('routine.timeLimit')}
             value={String(timeLimit) as `${TimeLimitMinutes}`}
@@ -1463,7 +1460,7 @@ function RoutineFields({
             onChange={kept.choose}
           />
         </Row>
-        <Row title={t('routine.quiet')} note={t('routine.quietDescription')}>
+        <Row title={t('routine.quiet')}>
           <Toggle on={quiet} label={t('routine.quiet')} onChange={onQuiet} />
         </Row>
       </div>
