@@ -8,5 +8,9 @@ export function SourceKindBadge({ kind, label }: { kind?: BotRequestSourceKind; 
   if (!kind || kind === 'main' || kind === 'mention' || kind === 'handoff') return null
   const text =
     kind === 'channel' ? label?.trim() || t('sourceShort.channel') : t(`sourceShort.${kind}`)
-  return <Badge variant="neutral">{text}</Badge>
+  return (
+    <Badge variant="neutral">
+      <span className="truncate">{text}</span>
+    </Badge>
+  )
 }

@@ -335,9 +335,11 @@ function HostMenu({
           icon={<Glyph icon={DashboardSquare01Icon} size={15} />}
           name={entry.workspace.name}
           end={
-            entry.memberNames.length > 0
-              ? entry.memberNames.join(memberSep)
-              : t('account.workspaceEmptyMembers')
+            <span className="kettu-host-menu__members">
+              {entry.memberNames.length > 0
+                ? entry.memberNames.join(memberSep)
+                : t('account.workspaceEmptyMembers')}
+            </span>
           }
           checked={entry.checked}
           disabled={entry.disabled}

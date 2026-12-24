@@ -120,6 +120,7 @@
   font-size: calc(12.5px * var(--ui-scale));
   line-height: calc(18px * var(--ui-scale));
   color: var(--shell-ink);
+  overflow: hidden;
   white-space: nowrap;
 }
 

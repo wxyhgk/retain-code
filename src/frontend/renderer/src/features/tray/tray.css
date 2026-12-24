@@ -282,9 +282,14 @@ html[data-theme='dark'] {
   font-weight: 560;
   letter-spacing: -0.01em;
   color: var(--tray-ink);
+  min-width: 0;
+  overflow-x: clip;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .tray-bar-sub {
+  /* Shortens before the title does. */
+  flex-shrink: 99;
   font-size: var(--text-caption);
   color: var(--tray-ink-3);
   white-space: nowrap;
@@ -344,6 +349,10 @@ html[data-theme='dark'] {
 /* A plugin's tile: its value, and how far something is along the bottom edge */
 .tray-plugin-value {
   flex-shrink: 0;
+  max-width: 50%;
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
@@ -1445,6 +1454,8 @@ body.is-tray-dragging * {
   margin-bottom: 4px;
 }
 .tray-tip-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 620;
 }
 .tray-tip-head > span:not([data-agent-dot]) {

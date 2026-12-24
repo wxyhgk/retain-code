@@ -145,7 +145,7 @@ function KettuSegmentedControl<T extends string>({
       }}
       {...handlers}
       className={cn(
-        'relative',
+        'relative max-w-full',
         wrap && 'flex-wrap',
         size === 'small' &&
           'data-[variant=segmented]:rounded-tile data-[variant=segmented]:shadow-none',

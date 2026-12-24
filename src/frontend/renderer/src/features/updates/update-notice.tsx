@@ -92,7 +92,7 @@ export function NoticeCard({
         {/* Beside a second line the icon keeps to the first. */}
         <span
           className={cn(
-            'pointer-events-none relative flex min-h-4 min-w-4 shrink-0 items-center justify-center',
+            'pointer-events-none relative flex min-h-4 min-w-4 items-center justify-center',
             below && 'self-start',
           )}
         >
@@ -105,7 +105,15 @@ export function NoticeCard({
               'motion-safe:transition-opacity motion-safe:duration-(--duration-fast) group-focus-within/notice:opacity-0 group-hover/notice:opacity-0',
           )}
         >
-          <span className="text-control font-medium text-pretty text-(--shell-ink)">{text}</span>
+          <span
+            className={cn(
+              'text-control font-medium text-(--shell-ink)',
+              // One line, or the card would grow as the marks take the words' room.
+              fades ? 'truncate' : 'text-pretty wrap-break-word',
+            )}
+          >
+            {text}
+          </span>
           {below}
         </span>
         {action && <span className="relative flex shrink-0 items-center">{action}</span>}

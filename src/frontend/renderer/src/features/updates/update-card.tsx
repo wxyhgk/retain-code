@@ -357,7 +357,9 @@ function CardFrame({
           (aside || action || onClose) && (
             <>
               {aside && (
-                <span className="shrink-0 text-small text-(--shell-muted) tabular">{aside}</span>
+                <span className="max-w-24 shrink-0 truncate text-small text-(--shell-muted) tabular">
+                  {aside}
+                </span>
               )}
               {action && (
                 <span className="pointer-events-auto relative flex shrink-0">{action}</span>
@@ -483,8 +485,8 @@ export function UpdateCardView({
 /** "2 harnesses updated" under the card that follows a batch. */
 function UpdatedLine({ text }: { text: string }) {
   return (
-    <div className="flex items-center gap-1 text-caption text-tertiary">
-      <Glyph icon={Tick02Icon} size={12} className="text-success" />
+    <div className="flex min-w-0 items-center gap-1 text-caption text-tertiary">
+      <Glyph icon={Tick02Icon} size={12} className="shrink-0 text-success" />
       <span className="truncate">{text}</span>
     </div>
   )
@@ -527,7 +529,11 @@ function AppCard({
               <button
                 type="button"
                 onClick={() => void skipVersionOn([null])}
-                className="ml-7.5 cursor-pointer rounded-sm border-0 bg-transparent p-0 text-small text-(--shell-muted) transition-colors duration-(--duration-fast) hover:text-(--shell-ink) focus-visible:focus-ring"
+                className={cn(
+                  'min-w-0 cursor-pointer truncate rounded-sm border-0 bg-transparent p-0 text-small text-(--shell-muted) transition-colors duration-(--duration-fast) hover:text-(--shell-ink) focus-visible:focus-ring',
+                  // Under the title when alone; at the row's end beside what was updated.
+                  updated > 0 ? 'ml-auto' : 'ml-7.5',
+                )}
               >
                 {t('version.skip')}
               </button>

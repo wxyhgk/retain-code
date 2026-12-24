@@ -337,6 +337,11 @@
   flex: none;
 }
 
+.k-rd-banner__lead > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Stage & aspect-ratio-preserving canvas container */
 .k-rd-stage {
   position: relative;
@@ -436,6 +441,7 @@
   border-radius: var(--radius-card);
   background: var(--bg-surface);
   box-shadow: var(--card-shadow);
+  overflow-wrap: anywhere;
   text-align: center;
 }
 

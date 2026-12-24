@@ -37,7 +37,7 @@ export function SignInMarkStack({
   const hidden = agents.length > STACK ? agents.length - (STACK - 1) : 0
   return (
     <span
-      className="pointer-events-auto relative flex shrink-0 items-center"
+      className="pointer-events-auto relative flex min-w-0 items-center"
       style={{ '--disc': `${STACK_DISC}px` } as CSSProperties}
     >
       {agents.map((agent, index) => {
@@ -51,7 +51,7 @@ export function SignInMarkStack({
               render={
                 <span
                   className={cn(
-                    'relative grid h-(--disc) shrink-0 place-items-center rounded-full bg-(--shell-card) motion-safe:transition-[margin-left,width,opacity,translate] motion-safe:duration-(--duration-slow) motion-safe:ease-standard',
+                    'relative flex h-(--disc) min-w-0 items-center motion-safe:transition-[margin-left,width,opacity,translate] motion-safe:duration-(--duration-slow) motion-safe:ease-standard',
                     folded
                       ? 'w-0 overflow-hidden opacity-0 group-focus-within/notice:ml-0.75 group-focus-within/notice:w-(--disc) group-focus-within/notice:overflow-visible group-focus-within/notice:opacity-100 group-hover/notice:ml-0.75 group-hover/notice:w-(--disc) group-hover/notice:overflow-visible group-hover/notice:opacity-100'
                       : cn(
@@ -60,17 +60,21 @@ export function SignInMarkStack({
                             '-ml-2 group-focus-within/notice:ml-0.75 group-hover/notice:ml-0.75',
                         ),
                     'motion-safe:group-hover/notice:hover:-translate-y-px',
+                    index === agents.length - 1 && 'shrink-0',
                   )}
                 />
               }
             >
-              <AgentMark agent={agent.id} size={STACK_MARK} dot={null} />
-              {index === 0 && (
-                <span
-                  aria-hidden
-                  className="absolute right-0 bottom-0 size-1.5 rounded-full bg-warning shadow-[0_0_0_1.5px_var(--shell-card)]"
-                />
-              )}
+              {/* Tight marks lie over each other: the row's width shrinks, never the mark. */}
+              <span className="relative grid size-(--disc) shrink-0 place-items-center rounded-full bg-(--shell-card)">
+                <AgentMark agent={agent.id} size={STACK_MARK} dot={null} />
+                {index === 0 && (
+                  <span
+                    aria-hidden
+                    className="absolute right-0 bottom-0 size-1.5 rounded-full bg-warning shadow-[0_0_0_1.5px_var(--shell-card)]"
+                  />
+                )}
+              </span>
             </TooltipTrigger>
             <TooltipContent sideOffset={14}>{agent.name}</TooltipContent>
           </Tooltip>

@@ -771,7 +771,7 @@ function RemoteScreenWatch({
               : t('computerPane.remoteHint', { host: hostName })
           }
         >
-          <span className="flex gap-1.5">
+          <span className="flex max-w-full flex-wrap justify-center gap-1.5">
             <button type="button" className="kp-btn" onClick={retryConnect}>
               {t('computerPane.retry')}
             </button>
@@ -964,9 +964,11 @@ export default function ComputerPane({ panel }: { panel: string }) {
         title={t('computerPane.failed')}
         text={t('computerPane.hiddenHint')}
       >
-        <span className="flex gap-1.5">
-          <button type="button" className="kp-btn" onClick={show}>
-            {app ? t('computerPane.show', { app }) : t('computerPane.showApp')}
+        <span className="flex max-w-full flex-wrap justify-center gap-1.5">
+          <button type="button" className="kp-btn max-w-full" onClick={show}>
+            <span className="truncate">
+              {app ? t('computerPane.show', { app }) : t('computerPane.showApp')}
+            </span>
           </button>
           <button type="button" className="kp-btn" onClick={retry}>
             {t('computerPane.retry')}

@@ -66,7 +66,7 @@ export function CutTurnEnd({
       )}
       {error && <AlertDescription className="col-start-2 text-small">{error}</AlertDescription>}
       {resumable && (
-        <AlertAction className={hasDetail ? 'top-2' : 'top-1/2 -translate-y-1/2'}>
+        <AlertAction className={hasDetail ? undefined : 'self-center'}>
           <Button size="xs" variant="outline" disabled={sending} onClick={resume}>
             {t('thread.resume')}
           </Button>

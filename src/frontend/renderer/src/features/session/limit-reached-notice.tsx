@@ -504,6 +504,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
                 variant="default"
                 size="sm"
                 disabled={retryingBackup}
+                className="max-w-full"
                 onClick={handleRetryWithBackup}
                 data-limit-retry-backup=""
               >
@@ -512,7 +513,9 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
                 ) : (
                   <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
                 )}
-                {t('limitReached.retryWithBackup', { agent: backup.name })}
+                <span className="min-w-0 truncate">
+                  {t('limitReached.retryWithBackup', { agent: backup.name })}
+                </span>
               </Button>
             )}
             {switchAvailability.available ? (

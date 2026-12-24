@@ -944,7 +944,7 @@ const BranchGraphList = memo(function BranchGraphList({
       tabIndex={-1}
       onScroll={handleScroll}
       onKeyDown={handleListKeyDown}
-      className="relative isolate [--glide-fill-bg:var(--bg-hover)] min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none"
+      className="@container relative isolate [--glide-fill-bg:var(--bg-hover)] min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none"
     >
       <div className="relative" style={{ height: totalTrackHeight }}>
         <div
@@ -1247,7 +1247,7 @@ const GraphCommitRow = memo(function GraphCommitRow({
       <span aria-hidden className="shrink-0" style={{ width: graphWidth }} />
 
       {visibleRefs.length > 0 && (
-        <span className="flex shrink-0 items-center gap-1">
+        <span className="flex max-w-1/2 min-w-0 items-center gap-1 [&>:not(:first-child)]:shrink-20 [&>[data-graph-ref]]:min-w-7.5">
           {visibleRefs.map((badge) => (
             <RefBadge key={`${badge.kind}:${badge.name}`} badge={badge} />
           ))}
@@ -1264,7 +1264,7 @@ const GraphCommitRow = memo(function GraphCommitRow({
 
       <span
         className={cn(
-          'min-w-0 flex-1 truncate text-control text-primary',
+          'min-w-12 flex-1 truncate text-control text-primary',
           selected && 'font-medium',
         )}
         title={commit.subject}
@@ -1279,11 +1279,11 @@ const GraphCommitRow = memo(function GraphCommitRow({
         }
       >
         <CommitAuthorAvatar name={commit.authorName} email={commit.authorEmail} size={18} />
-        <span className="hidden max-w-24 truncate text-caption text-tertiary sm:inline">
+        <span className="hidden max-w-24 truncate text-caption text-tertiary @sm:inline">
           {commit.authorName}
         </span>
       </span>
-      <span className="shrink-0 font-mono text-code-sm text-tertiary tabular">
+      <span className="hidden shrink-0 font-mono text-code-sm text-tertiary tabular @sm:inline">
         {commit.shortOid}
       </span>
       <CommitTime authoredAt={commit.authoredAt} language={language} />
@@ -1302,7 +1302,7 @@ const RefBadge = memo(function RefBadge({ badge }: { badge: BranchGraphRef }) {
       data-ref-current={badge.current || undefined}
       title={badge.name}
       className={cn(
-        'inline-flex h-4.5 max-w-36 shrink-0 items-center gap-1 rounded-full px-1.75 text-caption leading-none font-medium whitespace-nowrap',
+        'inline-flex h-4.5 max-w-36 min-w-0 items-center gap-1 rounded-full px-1.75 text-caption leading-none font-medium whitespace-nowrap',
         badge.current
           ? 'bg-(--primary-from) text-(--primary-foreground) ring-1 ring-inset ring-(--primary-foreground)/20'
           : badge.kind === 'tag'

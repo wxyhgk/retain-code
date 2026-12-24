@@ -240,7 +240,8 @@
   --agent-dot-ring: var(--bg-subtle);
 }
 .ks-user__note {
-  max-width: 80%;
+  /* In a narrow thread the line takes the room its answers need. */
+  max-width: max(80%, min(100%, calc(280px * var(--ui-scale))));
   overflow: hidden;
   padding-right: 2px;
   font-size: var(--text-small);

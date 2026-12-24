@@ -69,11 +69,14 @@
 /* ── Hero ─────────────────────────────────────────────────────────── */
 .k-mkt-listing .mx-hero {
   display: grid;
-  grid-template-columns: calc(64px * var(--ui-scale)) minmax(0, 1fr) auto;
+  grid-template-columns: calc(64px * var(--ui-scale)) minmax(0, 1fr) fit-content(50%);
   column-gap: 18px;
   row-gap: 12px;
   align-items: start;
   margin-top: 18px;
+}
+.k-mkt-listing .mx-hero__act {
+  justify-content: flex-end;
 }
 
 @container ui-as-main (max-width: 640px) {
@@ -82,6 +85,7 @@
   }
   .k-mkt-listing .mx-hero__act {
     grid-column: 1 / -1;
+    justify-content: flex-start;
   }
 }
 
@@ -98,6 +102,7 @@
 
 .k-mkt-listing .mx-hero__text {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .k-mkt-listing .mx-hero__text h1 {
@@ -1038,6 +1043,7 @@
   max-width: calc(500px * var(--ui-scale));
   border-radius: 16px;
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .mx-sheet-head {

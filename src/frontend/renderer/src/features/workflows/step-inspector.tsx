@@ -388,7 +388,7 @@ export function StepInspector({
     : 0
 
   return (
-    <aside className={cn(SHEET, 'flex h-full min-h-0 flex-col')}>
+    <aside className={cn(SHEET, 'flex h-full min-h-0 min-w-0 flex-1 flex-col')}>
       {/* 与左侧 TopBar 同在标题行：内嵌「步骤属性 | 流程设置」双 Tab 与关闭按钮 */}
       <TopBar cornered={overlay} className="justify-between gap-2 px-3">
         <BarGroup className="min-w-0">
@@ -586,9 +586,9 @@ export function StepInspector({
                         {step.input?.choices?.map((choice) => (
                           <span
                             key={choice}
-                            className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-[calc(11px*var(--ui-scale))] text-primary"
+                            className="inline-flex max-w-full items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-[calc(11px*var(--ui-scale))] text-primary"
                           >
-                            <span>{choice}</span>
+                            <span className="truncate">{choice}</span>
                             <button
                               type="button"
                               onClick={() => removeChoiceTag(choice)}
@@ -691,7 +691,7 @@ export function StepInspector({
                                 })
                               }
                             }}
-                            className="h-7 rounded-md border border-(--border-subtle) bg-surface px-1.5 text-small text-secondary shadow-(--thread-card-shadow) outline-none focus:border-(--focus)"
+                            className="h-7 max-w-1/2 rounded-md border border-(--border-subtle) bg-surface px-1.5 text-small text-secondary shadow-(--thread-card-shadow) outline-none focus:border-(--focus)"
                           >
                             <option value="steps">{t('editor.outcomeToSteps')}</option>
                             <option value="done">{t('editor.outcomeEndDone')}</option>
@@ -725,13 +725,15 @@ export function StepInspector({
                                         type="button"
                                         onClick={() => toggleOutcomeTarget(oi, candidate.id)}
                                         className={cn(
-                                          'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[calc(11px*var(--ui-scale))] transition-colors',
+                                          'inline-flex h-6 max-w-full items-center gap-1 rounded-md px-2 text-[calc(11px*var(--ui-scale))] transition-colors',
                                           active
                                             ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
                                             : 'bg-subtle text-secondary hover:text-primary',
                                         )}
                                       >
-                                        <span>{candidate.name || candidate.id}</span>
+                                        <span className="truncate">
+                                          {candidate.name || candidate.id}
+                                        </span>
                                       </button>
                                     )
                                   })}
@@ -753,14 +755,16 @@ export function StepInspector({
                                         type="button"
                                         onClick={() => toggleOutcomeTarget(oi, candidate.id)}
                                         className={cn(
-                                          'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[calc(11px*var(--ui-scale))] transition-colors',
+                                          'inline-flex h-6 max-w-full items-center gap-1 rounded-md px-2 text-[calc(11px*var(--ui-scale))] transition-colors',
                                           active
                                             ? 'bg-(--warning-tint) font-medium text-warning ring-[0.5px] ring-[color-mix(in_srgb,var(--warning)_24%,transparent)]'
                                             : 'bg-subtle text-secondary hover:text-primary',
                                         )}
                                       >
                                         <Glyph icon={UndoIcon} size={10} />
-                                        <span>{candidate.name || candidate.id}</span>
+                                        <span className="truncate">
+                                          {candidate.name || candidate.id}
+                                        </span>
                                       </button>
                                     )
                                   })}
@@ -900,14 +904,14 @@ export function StepInspector({
                                       })
                                     }
                                     className={cn(
-                                      'inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-small transition-colors',
+                                      'inline-flex h-6.5 max-w-full items-center gap-1 rounded-md px-2 text-small transition-colors',
                                       on
                                         ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
                                         : 'bg-subtle text-secondary hover:text-primary',
                                     )}
                                   >
                                     {on && <Glyph icon={CheckmarkCircle02Icon} size={11} />}
-                                    <span>{other.name || other.id}</span>
+                                    <span className="truncate">{other.name || other.id}</span>
                                   </button>
                                 )
                               })}
@@ -952,9 +956,9 @@ export function StepInspector({
                               {step.tools.mcp.map((name) => (
                                 <span
                                   key={name}
-                                  className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-primary"
+                                  className="inline-flex max-w-full items-center gap-1 rounded-md bg-subtle px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-primary"
                                 >
-                                  <span>{name}</span>
+                                  <span className="truncate">{name}</span>
                                   <button
                                     type="button"
                                     onClick={() => removeToolTag('mcp', name)}
@@ -1001,9 +1005,9 @@ export function StepInspector({
                               {step.tools.skills.map((name) => (
                                 <span
                                   key={name}
-                                  className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-primary"
+                                  className="inline-flex max-w-full items-center gap-1 rounded-md bg-subtle px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-primary"
                                 >
-                                  <span>{name}</span>
+                                  <span className="truncate">{name}</span>
                                   <button
                                     type="button"
                                     onClick={() => removeToolTag('skills', name)}

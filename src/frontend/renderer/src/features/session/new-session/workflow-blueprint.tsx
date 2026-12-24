@@ -802,7 +802,9 @@ export function WorkflowBlueprint({
                               size={13}
                               hostId={names.effectiveHostId}
                             />
-                            <span className="shrink-0 font-medium text-primary">{names.agent}</span>
+                            <span className="max-w-1/2 shrink-0 truncate font-medium text-primary">
+                              {names.agent}
+                            </span>
                             {names.model && (
                               <>
                                 <span className="text-tertiary">·</span>
@@ -825,9 +827,9 @@ export function WorkflowBlueprint({
                       </span>
                       <span className="flex shrink-0 items-center justify-end gap-1.5 text-small text-tertiary">
                         {remoteHost ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-(--control-on)">
-                            <Glyph icon={ComputerIcon} size={10} />
-                            <span>{remoteHost}</span>
+                          <span className="inline-flex max-w-32 items-center gap-1 rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-(--control-on)">
+                            <Glyph icon={ComputerIcon} size={10} className="shrink-0" />
+                            <span className="truncate">{remoteHost}</span>
                           </span>
                         ) : (
                           <span className="hidden sm:inline">{localHostLabel}</span>
@@ -1208,7 +1210,7 @@ function DagViewport({
           return (
             <span
               key={`lbl-${edge.id}`}
-              className={cn('kettu-wf-edge-pill', hl && 'is-highlighted')}
+              className={cn('kettu-wf-edge-pill max-w-60 truncate', hl && 'is-highlighted')}
               style={{ left: lx, top: ly }}
             >
               {text}
@@ -1354,7 +1356,9 @@ function DagViewport({
                     {spec.agentId ? (
                       <>
                         <AgentMark agent={spec.agentId} size={13} hostId={names.effectiveHostId} />
-                        <span className="shrink-0 font-medium text-primary">{names.agent}</span>
+                        <span className="max-w-1/2 shrink-0 truncate font-medium text-primary">
+                          {names.agent}
+                        </span>
                         {names.model && (
                           <>
                             <span className="text-tertiary">·</span>

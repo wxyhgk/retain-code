@@ -222,7 +222,11 @@
   white-space: nowrap;
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-ver {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;

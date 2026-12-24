@@ -3124,7 +3124,7 @@ export const css = /* css */ `
 
 /* Library components inside a screen are their clean versions – same scale and hairlines as the shell; approval
    actions stay at their natural width, at the end of the row */
-.ui-as .ui-apc__foot .ui-apc__actions { flex: 0 0 auto; margin-left: auto; }
+.ui-as .ui-apc__foot .ui-apc__actions { flex: 0 0 auto; max-width: 100%; margin-left: auto; }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html>.
    Every screen draws from these tokens, and the library parts inside switch on their own. */

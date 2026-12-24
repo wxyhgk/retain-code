@@ -196,7 +196,7 @@ import {
 } from './surface-rows'
 import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { TabMark } from './tab-mark'
-import { useTabRowFit } from './tab-row-fit'
+import { useSelectedTabInView, useTabRowFit } from './tab-row-fit'
 import { SHEET_HEAD } from './sheet'
 import { BarRoom, CaptionSpace, CornerControlsSpace } from './top-bar'
 
@@ -873,6 +873,7 @@ export function SurfaceTabs({
     )
     .join('\n')
   const { stripRef, tight } = useTabRowFit(`${signature}|${starting}`)
+  useSelectedTabInView(stripRef, items.find((item) => item.selected)?.key, items.length, tight)
   const shown = useViewStore((s) => s.sidePane[panel])
   const builtinPages = items.filter(
     (item) => item.kind === 'browser' && item.id !== EXTERNAL_BROWSER_TAB_ID,
@@ -1336,11 +1337,6 @@ function SurfaceTab({
   )
   const terminal = item.terminal
   const split = useTerminalsStore((s) => (terminal ? !!s.split[panel] : false))
-
-  // A full row scrolls; a tab selected out of sight, such as one an agent opens, comes into view.
-  useEffect(() => {
-    if (item.selected) button.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [item.selected])
 
   useEffect(() => {
     if (editing || !refocus.current) return

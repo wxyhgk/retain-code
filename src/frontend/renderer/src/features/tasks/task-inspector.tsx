@@ -395,7 +395,7 @@ function CollabCompleteBar({
         className="h-8 rounded-lg bg-subtle px-2.5 text-small text-primary outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
       />
       {error && (
-        <p role="alert" className="text-xs text-danger">
+        <p role="alert" className="text-xs break-words text-danger">
           {error}
         </p>
       )}
@@ -406,10 +406,11 @@ function CollabCompleteBar({
               key={outcome.name}
               size="sm"
               variant={idx === 0 ? 'default' : 'outline'}
+              className="max-w-full"
               disabled={busy}
               onClick={() => void complete(outcome.name)}
             >
-              {outcomeTitle(view.workflow, step.id, outcome.name)}
+              <span className="truncate">{outcomeTitle(view.workflow, step.id, outcome.name)}</span>
             </Button>
           ))
         ) : (
@@ -738,7 +739,9 @@ function StepDetailBody({
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <Glyph icon={Shield01Icon} size={12} className="shrink-0" />
-              <span className="shrink-0 font-medium">{t('circuitBreaker.badgeLabel')}</span>
+              <span className="max-w-1/2 shrink-0 truncate font-medium">
+                {t('circuitBreaker.badgeLabel')}
+              </span>
               <span className="truncate tabular-nums">{breakerParts.join(t('separator'))}</span>
             </span>
             {cb?.tripped && (
@@ -873,10 +876,12 @@ function StepDetailBody({
 
       {/* Step report note or prompt preview */}
       <div className="flex flex-col gap-1.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
-        <div className="flex items-center justify-between text-small font-medium text-tertiary">
-          <span>{round?.note ? t('inspector.stepReport') : t('inspector.stepPrompt')}</span>
+        <div className="flex items-center justify-between gap-2 text-small font-medium text-tertiary">
+          <span className="max-w-1/2 shrink-0 truncate">
+            {round?.note ? t('inspector.stepReport') : t('inspector.stepPrompt')}
+          </span>
           {round?.outcome && (
-            <span className="font-normal text-secondary">
+            <span className="min-w-0 truncate font-normal text-secondary">
               {outcomeTitle(view.workflow, step.id, round.outcome)}
             </span>
           )}

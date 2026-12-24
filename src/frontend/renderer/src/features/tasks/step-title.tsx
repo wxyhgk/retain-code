@@ -24,11 +24,11 @@ export function StepTitleDisplay({
         <span
           data-step-prefix=""
           className={cn(
-            'inline-flex h-4.5 shrink-0 items-center whitespace-nowrap rounded bg-subtle px-1.25 text-[calc(11px*var(--ui-scale))] font-medium text-secondary tabular-nums',
+            'inline-flex h-4.5 max-w-full shrink-0 items-center whitespace-nowrap rounded bg-subtle px-1.25 text-[calc(11px*var(--ui-scale))] font-medium text-secondary tabular-nums',
             badgeClassName,
           )}
         >
-          {parts.badge}
+          <span className="truncate">{parts.badge}</span>
         </span>
       )}
       {parts.suffix && (

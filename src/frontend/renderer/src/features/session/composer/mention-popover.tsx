@@ -290,7 +290,9 @@ export function ModelCandidateMentionItem({
       </AgentDotWrap>
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate">
         <span className="truncate font-medium text-primary">{candidate.modelName}</span>
-        <span className="shrink-0 truncate text-hint text-tertiary">{candidate.agentName}</span>
+        <span className="max-w-2/5 shrink-0 truncate text-hint text-tertiary">
+          {candidate.agentName}
+        </span>
         {candidate.providerName && (
           <span className="max-w-28 shrink-0 truncate rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
             {candidate.providerName}
@@ -1024,14 +1026,16 @@ export function MentionItem({
           <span
             data-mention-diff=""
             className={cn(
-              'ml-2 shrink-0 rounded-md px-1.25 py-px text-hint font-medium',
+              'ml-2 max-w-32 shrink-0 truncate rounded-md px-1.25 py-px text-hint font-medium',
               diffPillClass,
             )}
           >
             {row.rootLabel}
           </span>
         ) : (
-          <span className="shrink-0 pl-3 text-hint text-tertiary">{row.rootLabel}</span>
+          <span className="max-w-32 shrink-0 truncate pl-3 text-hint text-tertiary">
+            {row.rootLabel}
+          </span>
         ))}
       {row.folder &&
         (onOpenFolder ? (
@@ -1184,7 +1188,9 @@ export function PluginItem({
           <span className="pl-2 font-mono text-hint text-tertiary">{item.subtitle}</span>
         )}
       </span>
-      {item.end && <span className="shrink-0 pl-3 text-hint text-tertiary">{item.end}</span>}
+      {item.end && (
+        <span className="max-w-2/5 shrink-0 truncate pl-3 text-hint text-tertiary">{item.end}</span>
+      )}
     </div>
   )
 }

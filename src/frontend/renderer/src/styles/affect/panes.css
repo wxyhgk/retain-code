@@ -556,7 +556,7 @@
   text-overflow: ellipsis;
 }
 .kp-ctx__place b {
-  flex: none;
+  flex: 0 1 auto;
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
@@ -1199,9 +1199,11 @@
   flex: 1;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  /* In the middle while it fits; a longer one, such as the panel's list, scrolls from its top. */
+  justify-content: safe center;
   gap: var(--space-1);
   min-height: 0;
+  overflow: hidden auto;
   padding: 24px;
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--text-tertiary);

@@ -312,7 +312,7 @@ export function ProjectMenu({
               type="button"
               aria-label={triggerAriaLabel}
               title={triggerTitle}
-              className="ui-as-tray-link kettu-tray-link--project"
+              className="ui-as-tray-link kettu-tray-link--project min-w-[calc-size(max-content,min(size,44px))]!"
             />
           ) : (
             <Button

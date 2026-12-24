@@ -47,6 +47,7 @@
   font-style: normal;
 }
 .kc-inspect__panel {
+  overflow-wrap: anywhere;
   position: absolute;
   right: 16px;
   bottom: 16px;

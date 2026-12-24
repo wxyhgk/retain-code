@@ -620,7 +620,7 @@ export function usePromptChips({
                       }}
                     />
                     <span className="min-w-0 flex-1 truncate">{command.description}</span>
-                    <span className="shrink-0 text-tertiary">
+                    <span className="max-w-2/5 shrink-0 truncate text-tertiary">
                       {[commandSourceName(command.source, t) ?? agentName, command.inputHint]
                         .filter(Boolean)
                         .join(' · ')}

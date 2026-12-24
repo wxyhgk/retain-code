@@ -439,6 +439,7 @@
   margin-top: 28px;
   padding: 36px 24px 32px;
   text-align: center;
+  overflow-wrap: anywhere;
 }
 .k-rempty b {
   margin-top: 14px;
@@ -489,7 +490,7 @@
   outline-offset: 2px;
 }
 .k-rex__card b {
-  max-width: calc(100% - 48px);
+  max-width: calc(100% - 48px * var(--ui-scale));
   overflow: hidden;
   font-size: var(--ui-size);
   line-height: calc(20px * var(--ui-scale));
@@ -511,11 +512,14 @@
 .k-rex__badges {
   display: flex;
   flex-wrap: wrap;
+  max-width: 100%;
   gap: calc(6px * var(--spacing-scale));
   margin-top: 6px;
 }
 .k-rex__badges .ui-ss-badge {
   display: inline-flex;
+  overflow: hidden;
+  max-width: 100%;
   align-items: center;
   gap: var(--space-1);
 }
@@ -628,6 +632,7 @@
 .k-routine__name {
   field-sizing: content;
   min-width: calc(60px * var(--ui-scale));
+  text-overflow: ellipsis;
   max-width: calc(320px * var(--ui-scale));
   height: calc(28px * var(--ui-scale));
   padding: 0 6px;
@@ -680,6 +685,25 @@
   /* Stays at the bar's end when a narrow page hides the state before it. */
   margin-left: auto;
   padding-left: var(--bar-room);
+}
+/* A narrow bar keeps the name and every action: Duplicate is in the menu as well, and the way to
+   the running session is its icon. */
+@container top-bar (max-width: 680px) {
+  .k-routine__duplicate {
+    display: none;
+  }
+}
+@container top-bar (max-width: 560px) {
+  .k-routine__acts {
+    padding-left: 0;
+  }
+  .k-routine__acts > .ui-buttonc.k-routine__open {
+    width: var(--h);
+    padding: 0;
+  }
+  .k-routine__open .ui-buttonc__label {
+    display: none;
+  }
 }
 .k-routine__body {
   width: 100%;
@@ -954,6 +978,14 @@
   line-height: calc(16px * var(--ui-scale));
   color: var(--faint);
   white-space: nowrap;
+}
+/* A long value is cut before its label is squeezed to a letter a line. */
+.k-routine .ui-sg-row > .ui-sg-label {
+  flex-shrink: 9999;
+  min-width: calc(72px * var(--ui-scale));
+}
+.k-routine .ui-sg-row > .ui-sg-control {
+  flex-shrink: 1;
 }
 .k-prompt + .ui-sg-row {
   box-shadow: inset 0 0.5px 0 var(--line);

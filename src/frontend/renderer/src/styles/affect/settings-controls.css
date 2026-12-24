@@ -289,9 +289,11 @@
 :is(.kettu-settings, .kettu-sd) .k-back:hover {
   color: var(--ink);
 }
+/* An item's page: its actions go under its name before they squeeze it. */
 :is(.kettu-settings, .kettu-sd) .k-item-head {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: calc(14px * var(--spacing-scale));
 }
@@ -311,7 +313,8 @@
 :is(.kettu-settings, .kettu-sd) .k-item-head__text {
   position: relative;
   display: grid;
-  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 calc(200px * var(--ui-scale));
   gap: calc(2px * var(--spacing-scale));
   min-width: 0;
 }
@@ -329,6 +332,7 @@
 }
 :is(.kettu-settings, .kettu-sd) .k-item-head__state {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: calc(7px * var(--spacing-scale));
   min-width: 0;
@@ -340,6 +344,7 @@
   position: relative;
   display: flex;
   flex: none;
+  margin-left: auto;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
 }
@@ -907,13 +912,15 @@
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
   color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 :is(.kettu-settings, .kettu-sd) .k-text-table__cell {
   min-width: 0;
 }
 :is(.kettu-settings, .kettu-sd) .k-text-table__muted {
-  display: inline-block;
+  display: block;
   padding: 0 8px;
   font-size: var(--text-small);
   color: var(--muted);

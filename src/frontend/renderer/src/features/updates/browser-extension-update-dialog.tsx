@@ -359,7 +359,7 @@ export function BrowserExtensionUpdateDialog() {
             <>
               {/* Target selector when both Chrome and Edge offline extensions are outdated */}
               {availableTargets.length > 1 && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-sidebar) px-3 py-2 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-(--bg-sidebar) px-3 py-2 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
                   <span className="text-small text-(--text-secondary)">
                     {t('browserExtension.dialog.targetLabel')}
                   </span>

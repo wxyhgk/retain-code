@@ -263,6 +263,7 @@
 
 .pf-yl__act {
   display: inline-flex;
+  max-width: 100%;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;

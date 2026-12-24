@@ -221,7 +221,9 @@ export function SessionRef({
             ) : (
               <InsideLink value>{label}</InsideLink>
             )}
-            {remote && <span className="text-tertiary"> · {hostName}</span>}
+            {remote && (
+              <span className="wrap-anywhere whitespace-normal text-tertiary"> · {hostName}</span>
+            )}
           </span>
         </HoverCardTrigger>
         <HoverCardContent side="top" align="start" className="w-72 p-3">

@@ -124,3 +124,36 @@ export function useTabRowFit(signature: string): {
 
   return { stripRef, tight }
 }
+
+/**
+ * Keeps the selected tab whole in a row that scrolls: when another is selected, tabs come or go,
+ * and when the row or the tab changes its size, such as while the panel's divider moves. It moves
+ * the row alone, since `scrollIntoView` would also move a panel that is still sliding in.
+ */
+export function useSelectedTabInView(
+  stripRef: RefObject<HTMLDivElement | null>,
+  selected: string | undefined,
+  count: number,
+  tight: boolean,
+): void {
+  useLayoutEffect(() => {
+    const row = stripRef.current
+    const tab = row?.querySelector<HTMLElement>(':scope > [data-selected]')
+    if (!row || !tab) return
+    const pad = defaultReadHorizontalPadding(row) / 2
+    const show = () => {
+      const room = row.getBoundingClientRect()
+      const box = tab.getBoundingClientRect()
+      if (room.width === 0) return
+      const before = room.left + pad - box.left
+      const after = box.right - (room.right - pad)
+      if (before > 0) row.scrollLeft -= before
+      else if (after > 0) row.scrollLeft += Math.min(after, -before)
+    }
+    show()
+    const observer = new ResizeObserver(show)
+    observer.observe(row)
+    observer.observe(tab)
+    return () => observer.disconnect()
+  }, [stripRef, selected, count, tight])
+}

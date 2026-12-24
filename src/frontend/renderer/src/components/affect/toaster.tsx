@@ -1010,6 +1010,9 @@ export const css = /* css */ `
 /* A long label shortens instead of squeezing the text or leaving the card */
 .ui-ts__actions:not([data-multi-action]) { flex: 0 1 auto; min-width: 0; max-width: 50%; }
 .ui-ts__actions:not([data-multi-action]) .ui-ts__action { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+/* Two long labels stand under each other instead of squeezing the text */
+.ui-ts__actions[data-multi-action] { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 14px 6px; min-width: 0; max-width: 55%; }
+.ui-ts__actions[data-multi-action] .ui-ts__action { max-width: 100%; }
 .ui-ts__action-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-ts__action:hover { background: var(--ui-ts-button-hover); }
 

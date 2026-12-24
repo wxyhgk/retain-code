@@ -430,7 +430,10 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
                   <Button
                     size="md"
                     variant="secondary"
+                    className="k-routine__open"
                     iconRight={<Icon icon={ArrowUpRight01Icon} size={14} />}
+                    aria-label={t('routine.viewRunningSession')}
+                    title={t('routine.viewRunningSession')}
                     disabled={!activeRun.sessionId || openingRun}
                     onClick={openRun}
                   >
@@ -467,6 +470,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             <Button
               size="md"
               variant="secondary"
+              className="k-routine__duplicate"
               icon={<Icon icon={Copy01Icon} size={14} />}
               onClick={duplicate}
             >

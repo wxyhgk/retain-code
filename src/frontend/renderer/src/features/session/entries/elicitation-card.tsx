@@ -214,6 +214,7 @@ function FieldControl({
             value={typeof value === 'string' ? value : ''}
             onChange={(next) => onChange(next)}
             segments={field.choices.map((choice) => ({ value: choice.value, label: choice.label }))}
+            wrap
             className="self-start"
           />
         )

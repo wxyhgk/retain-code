@@ -1193,7 +1193,9 @@ export function BotSpaceSection({
           <div className="kbp-grp-v__h">
             <span>{part.title}</span>
             <em>{part.items.length}</em>
-            <span className="kbp-grp-v__hint">{part.hint}</span>
+            <span className="kbp-grp-v__hint" title={part.hint}>
+              {part.hint}
+            </span>
           </div>
           {part.items.map((entry) => renderEntryRow(entry, part.key))}
         </div>

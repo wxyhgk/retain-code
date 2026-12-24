@@ -57,6 +57,7 @@
 .kp-office__pop {
   width: calc(338px * var(--ui-scale));
   padding: 14px;
+  overflow-wrap: anywhere;
 }
 .kp-office__head {
   display: flex;

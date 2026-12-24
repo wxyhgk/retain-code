@@ -1204,7 +1204,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
               {chips.map(({ group, option }) => (
                 <span key={`${group.id}:${option.id}`} className="k-arts__chip">
                   <span className="k-arts__chip-group">{group.label}</span>
-                  {option.label}
+                  <span className="min-w-0 truncate">{option.label}</span>
                   <button
                     type="button"
                     aria-label={t('page.removeFilter', { value: option.label })}

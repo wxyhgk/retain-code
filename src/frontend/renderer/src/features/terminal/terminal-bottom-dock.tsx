@@ -99,7 +99,7 @@ import {
   panelSession,
 } from '@renderer/stores/view'
 import { TabMark } from '@renderer/features/shell/tab-mark'
-import { useTabRowFit } from '@renderer/features/shell/tab-row-fit'
+import { useSelectedTabInView, useTabRowFit } from '@renderer/features/shell/tab-row-fit'
 import { requestCloseAllTerminals } from './close-all-terminals-model'
 import { TerminalFolderPicker } from './terminal-folder-menu'
 import { openTerminalForFolder, type TerminalFolderOption } from './terminal-folders'
@@ -437,6 +437,7 @@ function TerminalBottomHeader({
     )
     .join('\n')
   const { stripRef, tight } = useTabRowFit(`${signature}|${starting}`)
+  useSelectedTabInView(stripRef, items.find((item) => item.selected)?.id, items.length, tight)
 
   const drop = useCallback((item: TerminalTabItem) => {
     if (item.terminal.stale) forgetTerminal(item.id)
@@ -679,10 +680,6 @@ function BottomTerminalTab({
     },
     [handleRef],
   )
-
-  useEffect(() => {
-    if (item.selected) button.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [item.selected])
 
   useEffect(() => {
     if (editing || !refocus.current) return

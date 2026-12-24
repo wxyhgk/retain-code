@@ -8,7 +8,7 @@
 //
 //   node tools/gui-smoke/run.mjs --app <executable> [--arg <app argument>]... [--locale en|zh-CN]
 //     [--sidebar classic|activity] [--out <folder>] [--no-sandbox] [--layout list|fail]
-//     [--crowded] [--only <walk>,<walk>]
+//     [--crowded] [--only <walk>,<walk>] [--theme light|dark]
 //
 // `--layout` also looks for what sticks out of its card or row (spill.mjs). `--crowded` does so with
 // more of everything than fits, at two widths and with each thing hovered; it builds a page of
@@ -42,6 +42,8 @@ const { values } = parseArgs({
     arg: { type: 'string', multiple: true, default: [] },
     locale: { type: 'string', default: 'en' },
     sidebar: { type: 'string', default: 'classic' },
+    // The color mode; the computer's own without it.
+    theme: { type: 'string' },
     out: { type: 'string' },
     'no-sandbox': { type: 'boolean', default: false },
     // Looks for what sticks out of its card or row on every page: only listed, or failing the run.
@@ -115,7 +117,7 @@ writeFileSync(
   JSON.stringify({
     version: 1,
     general: { language: locale },
-    appearance: { sidebarStyle: sidebar },
+    appearance: { sidebarStyle: sidebar, ...(values.theme && { theme: values.theme }) },
     onboarding: { done: false, step: 'welcome' },
     updates: { automatic: 'off' },
   }),
@@ -307,16 +309,22 @@ async function walkMarketplace() {
 async function walkSessionImport() {
   await step('session-import: open', async () => {
     // Import sessions… lives in the Projects heading's More menu.
-    const head = page
-      .locator(
-        sidebar === 'activity'
-          ? '[data-view="projects"] .kettu-ab-view__head'
-          : '.kettu-projects-label',
-      )
-      .first()
+    // With several computers listed the classic sidebar has it in each computer's own menu.
+    const projects = page.locator(
+      sidebar === 'activity'
+        ? '[data-view="projects"] .kettu-ab-view__head'
+        : '.kettu-projects-label',
+    )
+    const byHost = (await projects.count()) === 0
+    const head = (byHost ? page.locator('.kettu-host-row') : projects).first()
+    await head.scrollIntoViewIfNeeded()
     await head.hover()
-    await head.locator('[data-heading-more]').first().click()
-    const trigger = page.locator('[data-import-sessions-trigger]').first()
+    await (
+      byHost
+        ? head.locator('button[aria-haspopup]').last()
+        : head.locator('[data-heading-more]').first()
+    ).click()
+    const trigger = page.locator('[data-import-sessions-trigger]:visible').first()
     await trigger.waitFor()
     await trigger.click()
     await page.locator('[data-session-import-dialog]').first().waitFor()
@@ -407,8 +415,17 @@ async function walkCrowded() {
     if (name === file || name === 'types' || (only && !only.includes(name))) continue
     /** @type {import('./crowded/types.mjs').CrowdedWalk} */
     const walk = (await import(new URL(file, folder).href)).default
+    // Each starts on a window of its own, whatever the one before left open.
     seeded = null
-    await walk({ page, step, seed: useSeed, folder: join(root, 'project') })
+    await page.reload()
+    await page.waitForFunction(() => 'crowdStores' in window)
+    await page.locator('[data-kettu-region="sidebar"]').waitFor({ timeout: 30_000 })
+    try {
+      await walk({ page, step, seed: useSeed, folder: join(root, 'project') })
+    } catch (error) {
+      steps.push({ name: `${name}: walk`, ok: false, error: describe(error), ms: 0 })
+      console.log(`FAIL ${name}: walk\n     ${describe(error)}`)
+    }
   }
   seeded = null
 }

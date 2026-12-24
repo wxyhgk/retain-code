@@ -544,6 +544,9 @@
 }
 .ksw-approval-row__who {
   flex: none;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: var(--weight-medium);
   color: var(--attention);
   white-space: nowrap;

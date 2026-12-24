@@ -9,6 +9,7 @@
   height: 100%;
   min-height: 0;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 /* The context bar: what the view shows, Back and Refresh */
@@ -199,6 +200,17 @@ button.kpv-row__main:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Tags are cut past their share, so the title they stand beside is never squeezed out */
+.kpv-row__badges {
+  display: flex;
+  flex: none;
+  gap: inherit;
+  max-width: 60%;
+}
+.kpv-row__badges > * {
+  min-width: 0;
+  flex-shrink: 1;
+}
 .kpv-row__sub {
   overflow: hidden;
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
@@ -225,6 +237,7 @@ button.kpv-row__main:disabled {
 .kpv-row__end {
   display: flex;
   flex: none;
+  max-width: 45%;
   gap: var(--space-2);
   align-self: center;
   font-size: var(--ui-size);

@@ -150,6 +150,7 @@
 .mx-hint__text {
   flex: 1;
   min-width: calc(180px * var(--ui-scale));
+  overflow-wrap: anywhere;
 }
 
 .mx-hint__text b {
@@ -1015,6 +1016,7 @@
 
 .mk5-needs__card {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   align-items: center;
   gap: 10px;
@@ -1062,7 +1064,7 @@
 .mk5-needs__text {
   display: flex;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 calc(100px * var(--ui-scale));
   flex-direction: column;
   font-size: calc(11.5px * var(--type-scale-small) * var(--ui-scale));
   line-height: calc(16px * var(--ui-scale));
@@ -1080,6 +1082,8 @@
 .mk5-needs__act {
   display: inline-flex;
   flex: none;
+  max-width: 100%;
+  margin-left: auto;
   align-items: center;
   gap: 6px;
 }

@@ -2039,8 +2039,8 @@ function AllChatsMenu({
       >
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center gap-1.5">
-            <span>{t('chats.menuTitle', { name: bot.name })}</span>
-            <span className="ml-auto font-normal">{t('chats.sharedMemory')}</span>
+            <span className="min-w-0 truncate">{t('chats.menuTitle', { name: bot.name })}</span>
+            <span className="ml-auto shrink-0 font-normal">{t('chats.sharedMemory')}</span>
           </DropdownMenuLabel>
           <div
             data-chat-list=""
@@ -2075,32 +2075,35 @@ function AllChatsMenu({
                     <ChatMenuTitle chat={chat} />
                     <span className="truncate text-caption text-tertiary">{describe(chat)}</span>
                   </div>
-                  <span
-                    className={cn(
-                      'shrink-0 text-caption text-tertiary tabular-nums',
-                      canDismiss &&
-                        'group-hover/chat-row:hidden group-focus-within/chat-row:hidden',
-                    )}
-                    title={fullTime(states[chat.id]?.at ?? chat.updatedAt)}
-                  >
-                    {mediumAgo(states[chat.id]?.at ?? chat.updatedAt, now)}
-                  </span>
-                  {canDismiss && (
-                    <button
-                      type="button"
-                      aria-label={rowActionLabel}
-                      title={rowActionLabel}
-                      className="hidden size-6 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-(--bg-hover) hover:text-primary group-hover/chat-row:grid group-focus-within/chat-row:grid"
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        onArchive(chat)
-                      }}
+                  {/* The time and the button share a cell, so pointing at a row leaves its title be. */}
+                  <span className="grid shrink-0 items-center justify-items-end *:[grid-area:1/1]">
+                    <span
+                      className={cn(
+                        'text-caption text-tertiary tabular-nums',
+                        canDismiss &&
+                          'group-hover/chat-row:opacity-0 group-focus-within/chat-row:opacity-0',
+                      )}
+                      title={fullTime(states[chat.id]?.at ?? chat.updatedAt)}
                     >
-                      <Glyph icon={isEmpty ? Cancel01Icon : Archive03Icon} size={13} />
-                    </button>
-                  )}
+                      {mediumAgo(states[chat.id]?.at ?? chat.updatedAt, now)}
+                    </span>
+                    {canDismiss && (
+                      <button
+                        type="button"
+                        aria-label={rowActionLabel}
+                        title={rowActionLabel}
+                        className="pointer-events-none grid size-6 place-items-center rounded-md text-tertiary opacity-0 transition-colors hover:bg-(--bg-hover) hover:text-primary group-hover/chat-row:pointer-events-auto group-hover/chat-row:opacity-100 group-focus-within/chat-row:pointer-events-auto group-focus-within/chat-row:opacity-100"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          onArchive(chat)
+                        }}
+                      >
+                        <Glyph icon={isEmpty ? Cancel01Icon : Archive03Icon} size={13} />
+                      </button>
+                    )}
+                  </span>
                 </DropdownMenuItem>
               )
             })}
@@ -2146,26 +2149,28 @@ function AllChatsMenu({
                   <ChatMenuTitle chat={chat} />
                   <span className="truncate text-caption text-tertiary">{t('chats.restore')}</span>
                 </div>
-                <span
-                  className="shrink-0 text-caption text-tertiary tabular-nums group-hover/archived-row:hidden group-focus-within/archived-row:hidden"
-                  title={fullTime(chat.updatedAt)}
-                >
-                  {mediumAgo(chat.updatedAt, now)}
+                <span className="grid shrink-0 items-center justify-items-end *:[grid-area:1/1]">
+                  <span
+                    className="text-caption text-tertiary tabular-nums group-hover/archived-row:opacity-0 group-focus-within/archived-row:opacity-0"
+                    title={fullTime(chat.updatedAt)}
+                  >
+                    {mediumAgo(chat.updatedAt, now)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t('chats.deleteAction')}
+                    title={t('chats.deleteAction')}
+                    className="pointer-events-none grid size-6 place-items-center rounded-md text-tertiary opacity-0 transition-colors hover:bg-(--bg-hover) hover:text-destructive group-hover/archived-row:pointer-events-auto group-hover/archived-row:opacity-100 group-focus-within/archived-row:pointer-events-auto group-focus-within/archived-row:opacity-100"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      onRequestDelete(chat)
+                    }}
+                  >
+                    <Glyph icon={Delete02Icon} size={13} />
+                  </button>
                 </span>
-                <button
-                  type="button"
-                  aria-label={t('chats.deleteAction')}
-                  title={t('chats.deleteAction')}
-                  className="hidden size-6 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-(--bg-hover) hover:text-destructive group-hover/archived-row:grid group-focus-within/archived-row:grid"
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    onRequestDelete(chat)
-                  }}
-                >
-                  <Glyph icon={Delete02Icon} size={13} />
-                </button>
               </DropdownMenuItem>
             ))}
             {botHasMoreChats(bot, 'archived') && (

@@ -582,6 +582,10 @@
   align-items: center;
   gap: var(--space-1);
 }
+:is(.kettu-settings, .kettu-sd) .ui-sg-head h2 > .k-num {
+  flex: none;
+  white-space: nowrap;
+}
 :is(.kettu-settings, .kettu-sd) .ui-ss-head > span {
   min-width: 0;
 }
@@ -658,6 +662,24 @@
 }
 :is(.kettu-settings, .kettu-sd) .ui-sg-row > .ui-sg-label {
   flex: 1 1 auto;
+}
+/* A control keeps its size until the words beside it have a column's width left; past that its
+   parts wrap and each is cut, so none leaves the card. */
+:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-line) > :is(.ui-sg-control, .k-end) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100% - 144px * var(--ui-scale));
+}
+/* Without weight, so a part's own smaller limit holds. */
+:where(:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-line) > :is(.ui-sg-control, .k-end) > *) {
+  max-width: 100%;
+}
+@container ui-as-main (max-width: 600px) {
+  /* An item's row stays a row in a narrow page too. */
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row:not(.k-item) > :is(.ui-sg-control, .k-end) {
+    justify-content: flex-start;
+    max-width: none;
+  }
 }
 :is(.kettu-settings, .kettu-sd) .k-block {
   display: flex;
@@ -807,7 +829,7 @@
   gap: var(--space-2);
   min-width: 0;
 }
-:is(.kettu-settings, .kettu-sd) .k-row-title > .k-name {
+:is(.kettu-settings, .kettu-sd) .k-row-title > :is(.k-name, .k-code) {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -818,6 +840,7 @@
 }
 :is(.kettu-settings, .kettu-sd) .k-lines {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 :is(.kettu-settings, .kettu-sd) .k-lines > small {
@@ -939,6 +962,8 @@
   display: inline-flex;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
+  max-width: 100%;
+  overflow: hidden;
   border-radius: var(--radius-pill);
   white-space: nowrap;
 }

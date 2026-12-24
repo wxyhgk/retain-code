@@ -180,7 +180,7 @@ function SpeedPart({ speed }: { speed: OutputSpeed }) {
         )}
       </span>
       <div className="kettu-speed__section">
-        <div className="kettu-speed__section-head">
+        <div className="kettu-speed__section-head flex-wrap [&>span]:whitespace-normal!">
           <span>{shown.scope === 'turn' ? t('usage.speed.latest') : t('usage.speed.took')}</span>
           <span>
             {shown.scope === 'turn'
@@ -196,7 +196,7 @@ function SpeedPart({ speed }: { speed: OutputSpeed }) {
           <i data-part="generate" style={{ flexGrow: generating }} />
         </div>
         {wait !== null && (
-          <div className="kettu-speed__parts">
+          <div className="kettu-speed__parts flex-wrap [&>span]:whitespace-normal!">
             <span>
               <i className="kettu-speed__swatch" data-part="wait" />
               {t('usage.speed.waiting')}

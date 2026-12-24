@@ -410,7 +410,7 @@ function CreatePullRequestForm({
               aria-label={t('dialog.createPr.base')}
               variant="quiet"
               size="sm"
-              className="gap-1.5 rounded-xl px-2.5 text-control font-medium text-primary data-[size=sm]:h-6.5 data-[variant=quiet]:bg-subtle [&>svg:last-child]:hidden"
+              className="max-w-32 shrink-0 gap-1.5 rounded-xl px-2.5 text-control font-medium text-primary data-[size=sm]:h-6.5 data-[variant=quiet]:bg-subtle [&>svg:last-child]:hidden"
             >
               <Glyph icon={GitBranchIcon} className="size-3.25" />
               <SelectValue />
@@ -429,7 +429,7 @@ function CreatePullRequestForm({
           <span className="min-w-0 truncate font-mono text-command text-primary">{headBranch}</span>
           <span className="flex-1" />
           <span
-            className="inline-flex min-w-0 items-center gap-1 text-hint text-tertiary"
+            className="inline-flex max-w-32 shrink-0 items-center gap-1 text-hint text-tertiary"
             title={
               drafted && form.draftFallback
                 ? t('pane.pr.draftedFallback', {
@@ -442,7 +442,7 @@ function CreatePullRequestForm({
             {!showGuide && drafting ? (
               <>
                 <Spinner className="size-3 shrink-0" />
-                {t('pane.pr.drafting')}
+                <span className="truncate">{t('pane.pr.drafting')}</span>
               </>
             ) : (
               !showGuide &&
@@ -610,7 +610,7 @@ function CreatePullRequestForm({
               </p>
             )}
 
-            <div className="mt-3.5 flex items-center gap-2">
+            <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2">
               <span className="min-w-0 flex-1 truncate text-hint text-tertiary">
                 {guidePhase !== null ? t(`dialog.createPr.guide.running.${guidePhase}`) : ''}
               </span>
@@ -720,7 +720,7 @@ function CreatePullRequestForm({
               {t('dialog.createPr.draft')}
             </label>
             {error !== null && <CreateFailure log={error} />}
-            <div className="mt-3.5 flex items-center gap-2">
+            <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2">
               <span className="min-w-0 flex-1 truncate text-hint text-tertiary">
                 {!sameBranch && pushesFirst ? t('dialog.createPr.pushesFirst') : ''}
               </span>

@@ -289,6 +289,7 @@
 
 .kettu-imp__group-title-wrap {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 7px;
   min-width: 0;
@@ -305,22 +306,27 @@
 }
 
 .kettu-imp__auto-add-pill {
-  display: inline-flex;
   flex: none;
-  align-items: center;
+  max-width: 60%;
   height: calc(19px * var(--ui-scale));
   padding: 0 7px;
   border-radius: 5px;
   background: var(--primary-from);
   font-size: calc(11px * var(--ui-scale));
-  line-height: 1;
+  line-height: calc(19px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--primary-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .kettu-imp__group-count {
   flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: calc(11.5px * var(--ui-scale));
   line-height: calc(16px * var(--ui-scale));
   font-variant-numeric: tabular-nums;
@@ -623,7 +629,7 @@
 
 .kettu-imp__facts {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
   gap: 5px 12px;
   margin: 0;
   padding: 10px 12px;
@@ -635,7 +641,9 @@
 }
 
 .kettu-imp__facts dt {
+  overflow: hidden;
   color: var(--text-tertiary);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

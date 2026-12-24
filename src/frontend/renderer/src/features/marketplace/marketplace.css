@@ -627,9 +627,13 @@
 }
 .k-mkt-head__act {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
+  justify-content: flex-end;
+}
+.k-mkt-head > .k-mkt-head__act {
+  max-width: 60%;
 }
 .k-mkt-head__on {
   display: inline-flex;
@@ -1049,6 +1053,10 @@
   /* Room for the name, so the actions go under it instead of over it */
   .k-mkt-head__title {
     flex-basis: calc(240px * var(--ui-scale));
+  }
+  .k-mkt-head > .k-mkt-head__act {
+    max-width: 100%;
+    justify-content: flex-start;
   }
 }
 
@@ -1728,6 +1736,13 @@
 }
 .k-mkt-meta > * {
   flex: none;
+}
+/* A path gives way, so what is said after it still shows */
+.k-mkt-meta > code {
+  flex: 0 1 auto;
+  min-width: calc(80px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .k-mkt-meta > * + * {
   position: relative;
@@ -2678,6 +2693,7 @@
 }
 
 .k-mcp-terminal-dialog {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 0.875rem;
@@ -2757,6 +2773,10 @@
 
 .k-mcp-terminal-entry > code {
   flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-primary);
 }
 

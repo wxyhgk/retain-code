@@ -124,6 +124,23 @@ button.ks-row:focus-visible {
   align-items: center;
   gap: var(--space-1);
 }
+/* The buttons of a state, or of what an agent uses, go under its title once they leave it no room. */
+.ks-row--state {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: calc(28px * var(--ui-scale));
+  padding-block: calc(3px * var(--ui-scale));
+}
+.ks-row--state .ks-row__text {
+  min-width: 6em;
+}
+.ks-row--state .ks-row__end {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-left: auto;
+}
 /* Controls in a row keep a 3px inset from a tinted row's edge. */
 .ks-row :is(.ks-tray-btn, .ks-more) {
   height: calc(22px * var(--ui-scale));
@@ -477,7 +494,10 @@ button.ks-row:focus-visible {
   text-underline-offset: 3px;
 }
 .ks-task-time {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -577,12 +597,19 @@ button.ks-row:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  max-width: 100%;
   height: calc(20px * var(--ui-scale));
   padding: 0 7px 0 6px;
   border-radius: var(--radius);
   background: var(--bg-selected);
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--ui-ccc-muted);
+  white-space: nowrap;
+}
+.ks-qtag > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ks-qnext {
   display: inline-flex;
@@ -1089,4 +1116,48 @@ button.ks-row:focus-visible {
   & .ks-stash-trigger:active:not(:disabled) {
     transform: none;
   }
+}
+
+/* ---------- The composer's bottom row ---------- */
+/* The left controls keep room for each of their buttons, so the model's name gives way instead
+   of the stash button and the picker sliding over them. */
+.kettu-composer .ui-ccc__tools > .ui-ccc__group {
+  min-width: calc-size(max-content, min(size, 222px * var(--ui-scale)));
+}
+@container (max-width: 520px) {
+  .kettu-composer .ui-ccc__tools > .ui-ccc__group {
+    min-width: calc-size(max-content, min(size, 176px));
+  }
+}
+@container (max-width: 400px) {
+  .kettu-composer .ui-ccc__tools > .ui-ccc__group {
+    min-width: calc-size(max-content, min(size, 160px));
+  }
+}
+@container (max-width: 330px) {
+  .kettu-composer .ui-ccc__tools > .ui-ccc__group {
+    flex: none;
+  }
+}
+/* The narrowest foot drops the plan's window, so the branch keeps its icon whole. */
+.kettu-tray--fold[data-squeeze] .kettu-tray-quota__window {
+  display: none;
+}
+.kettu-tray--fold[data-squeeze] .kettu-branch {
+  overflow: hidden;
+}
+
+/* ---------- A task's review card ---------- */
+/* A long step's name in Approve wraps at every width, as the card does it in a narrow one. */
+.ks-need-review .ui-apc__btn {
+  max-width: 100%;
+  height: auto;
+  min-height: calc(34px * var(--ui-scale));
+  padding-block: 5px;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ks-need-review .ui-apc__actions {
+  max-width: 100%;
 }

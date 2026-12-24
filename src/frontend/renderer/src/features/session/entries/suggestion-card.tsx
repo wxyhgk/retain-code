@@ -1779,7 +1779,7 @@ function ToolRow({ tool, onReady }: { tool: SuggestedTool; onReady: (ready: bool
       <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-card text-secondary shadow-outline">
         <Glyph icon={tool.kind === 'mcp' ? PlugSocketIcon : BookOpen01Icon} size={14} />
       </span>
-      <span className="shrink-0 font-medium text-primary">{tool.title}</span>
+      <span className="max-w-full shrink-0 truncate font-medium text-primary">{tool.title}</span>
       <span className="min-w-0 truncate text-meta text-tertiary">
         {[t(`workflow.card.tool.${tool.kind}`), tool.description].filter(Boolean).join(' · ')}
       </span>

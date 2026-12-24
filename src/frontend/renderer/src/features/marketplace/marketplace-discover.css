@@ -1095,6 +1095,15 @@
   font-size: calc(12.5px * var(--ui-scale));
   line-height: calc(18px * var(--ui-scale));
 }
+
+.mx-pager-error > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mx-pager-error > button {
+  flex: none;
+}
 .mx-pager {
   display: flex;
   align-items: center;

@@ -354,6 +354,8 @@
 }
 
 .k-bi-ident__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: calc(15px * var(--ui-scale));
   line-height: calc(21px * var(--ui-scale));
@@ -412,6 +414,7 @@
 }
 
 .k-bi-section__title {
+  flex: none;
   font-weight: var(--weight-medium);
   color: var(--text-secondary);
 }
@@ -447,7 +450,9 @@
 }
 
 .k-bi-kv-row__key {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
@@ -482,7 +487,8 @@
   font-size: calc(11.5px * var(--ui-scale));
   line-height: calc(18px * var(--ui-scale));
   font-weight: var(--weight-medium);
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Group 2: Project access rows (NO leading checkboxes; compact selector on right) */

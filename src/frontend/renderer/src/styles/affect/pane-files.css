@@ -351,7 +351,7 @@
   text-overflow: ellipsis;
 }
 .kp-node__line {
-  width: 30px;
+  min-width: calc(30px * var(--ui-scale));
   flex: none;
   font-family: var(--font-mono);
   font-size: var(--text-caption);
@@ -462,6 +462,29 @@
   display: flex;
   align-items: center;
   margin-right: 2px;
+  white-space: nowrap;
+}
+/* A narrow pane has no room for a path beside a view switch, so the tools take a row of their own. */
+.kp-doc {
+  container: kp-doc / inline-size;
+}
+@container kp-doc (inline-size < 480px) {
+  .kp-ctx:has([role='radiogroup']) {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: calc(4px * var(--spacing-scale));
+  }
+  .kp-ctx:has([role='radiogroup']) > .kp-ctx__main {
+    flex-basis: 100%;
+    height: calc(24px * var(--ui-scale));
+  }
+  .kp-ctx:has([role='radiogroup']) > .kp-ctx__tools {
+    width: 100%;
+  }
+  .kp-ctx__tools > :is([role='radiogroup'], :has([role='radiogroup'])) {
+    order: -1;
+    margin-right: auto;
+  }
 }
 .kp-doc__body {
   position: relative;
@@ -479,11 +502,13 @@
   flex: none;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
+  flex-wrap: wrap;
   min-height: calc(32px * var(--ui-scale));
   padding: 4px 6px 4px 12px;
   border-bottom: var(--hairline) solid var(--border-subtle);
   font-size: var(--text-small);
   color: var(--text-tertiary);
+  overflow-wrap: anywhere;
 }
 .kp-doc__note[data-tone='notice'] {
   background: var(--bg-hover);
@@ -536,8 +561,11 @@
   left: 50%;
   z-index: 3;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: calc(6px * var(--spacing-scale));
   width: max-content;
+  max-width: calc(100% - 16px);
   translate: -50% 0;
 }
 .kp-lines {

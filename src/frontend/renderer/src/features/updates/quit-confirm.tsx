@@ -127,8 +127,10 @@ export function QuitConfirmView({
                   >
                     <FileTypeIcon path={file.path} className="size-3.5 shrink-0" />
                     <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                      <span className="shrink-0">{nameOf(file.path)}</span>
-                      <span className="truncate text-xs text-tertiary">{folderOf(file.path)}</span>
+                      <span className="truncate">{nameOf(file.path)}</span>
+                      <span className="min-w-0 flex-1 truncate text-xs text-tertiary">
+                        {folderOf(file.path)}
+                      </span>
                     </span>
                     <span className="shrink-0 text-xs text-tertiary">{t('quit.unsaved')}</span>
                   </li>

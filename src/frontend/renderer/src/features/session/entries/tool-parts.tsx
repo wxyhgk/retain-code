@@ -23,7 +23,7 @@ export function Target({ label }: { label: ReturnType<typeof toolLabel> }) {
       <span className="flex min-w-0 font-mono text-xs text-secondary">
         {/* An empty truncating span would put the row's baseline at its bottom edge. */}
         {folder && <span className="truncate">{folder}</span>}
-        <span className="shrink-0">{basename(target)}</span>
+        <span className="max-w-full shrink-0 truncate">{basename(target)}</span>
       </span>
     ) : label.kind === 'command' ? (
       <span className="min-w-0 truncate font-mono text-xs text-secondary">

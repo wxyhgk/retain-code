@@ -57,7 +57,7 @@ export function EmptyReply({
         <AlertDescription className="col-start-2 text-small">{error}</AlertDescription>
       )}
       {offered && (
-        <AlertAction className={error ? 'top-2' : 'top-1/2 -translate-y-1/2'}>
+        <AlertAction className={error ? undefined : 'self-center'}>
           <Retry sessionId={sessionId} endId={endId} onError={setError} />
         </AlertAction>
       )}

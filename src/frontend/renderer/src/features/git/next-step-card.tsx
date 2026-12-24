@@ -147,7 +147,7 @@ export function Journey({
             >
               {step.count !== null ? (
                 <span className="text-caption leading-none font-semibold tabular">
-                  {step.count}
+                  {step.count > 99 ? '99+' : step.count}
                 </span>
               ) : step.tone === 'done' && step.id === 'pushed' ? (
                 <Glyph icon={Tick02Icon} size={11} />

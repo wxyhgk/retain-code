@@ -270,7 +270,7 @@ export function Pill({
       data-tone={dataTone}
       title={title}
     >
-      {children}
+      {typeof children === 'string' ? <span className="truncate">{children}</span> : children}
     </span>
   )
   if (!themed) return drawn

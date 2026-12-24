@@ -284,7 +284,7 @@ function LayerTag({ scope }: { scope: MemoryScope }) {
   return (
     <span className="k-mem__layer">
       <Icon icon={icon} size={13} />
-      {label}
+      <span className="truncate">{label}</span>
     </span>
   )
 }

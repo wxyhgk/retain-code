@@ -24,6 +24,31 @@
   color: var(--text-disabled);
   transition: box-shadow var(--duration-sm) ease;
 }
+/* A narrow pane has no room for the address between its buttons, so it takes a row of its own. */
+[data-browser-panel] > .kp-body {
+  container: kp-browser / inline-size;
+}
+@container kp-browser (inline-size < 440px) {
+  .kp-ctx.kp-addr-row {
+    flex-wrap: wrap;
+    row-gap: calc(4px * var(--spacing-scale));
+    height: auto;
+    padding-block: calc(4px * var(--spacing-scale));
+  }
+  /* Asks for no room of its own, or a button would wrap before its name is cut. */
+  .kp-ctx.kp-addr-row > .k-ext-switcher {
+    flex: 1 1 0;
+    min-width: calc(72px * var(--ui-scale));
+    max-width: max-content;
+  }
+  .kp-ctx.kp-addr-row > .kp-addr {
+    flex: 1 0 calc(100% - 8px);
+    order: 1;
+  }
+  .kp-ctx.kp-addr-row > .kp-addr + * {
+    margin-left: auto;
+  }
+}
 /* In the context bar the address is a quiet field of the bar's height. */
 .kp-ctx .kp-addr {
   height: calc(24px * var(--ui-scale));
@@ -196,7 +221,9 @@
 }
 .kp-origin__acts {
   display: flex;
+  flex-wrap: wrap;
   flex: 1 0 100%;
+  justify-content: flex-end;
   gap: calc(6px * var(--spacing-scale));
 }
 .kp-origin__gap {
@@ -231,7 +258,7 @@
   margin-left: 0;
 }
 .kp-cert-bar {
-  flex-direction: column;
+  flex-flow: column nowrap;
   align-items: stretch;
   gap: calc(8px * var(--spacing-scale));
   margin: 0 8px 6px;
@@ -259,7 +286,8 @@
   overflow-wrap: anywhere;
 }
 .kp-cert-bar__code {
-  flex: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 1px 6px;
   border-radius: calc(var(--radius) * 0.75);
   background: var(--tone-amber-fill);
@@ -342,7 +370,7 @@
   word-break: break-all;
 }
 .kp-jsdialog {
-  flex-direction: column;
+  flex-flow: column nowrap;
   align-items: stretch;
   gap: calc(8px * var(--spacing-scale));
   margin: 0 8px 6px;
@@ -392,6 +420,7 @@
     0 0 0 2px var(--bg-hover);
 }
 .kp-jsdialog__acts {
+  flex: none;
   align-items: center;
 }
 /* The page itself is a view main draws over this frame, so the frame's ring and the glow of an

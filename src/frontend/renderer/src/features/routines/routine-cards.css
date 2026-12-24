@@ -175,7 +175,8 @@
 /* The next run on one line: time, day · schedule, and a countdown that turns into Run now. */
 .k-rk__next {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* A long schedule in the countdown's place leaves the run's state its room. */
+  grid-template-columns: minmax(0, 1fr) fit-content(60%);
   align-items: center;
   align-content: start;
   column-gap: 8px;
@@ -249,19 +250,22 @@
 .k-rk__end {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: end;
+  min-width: 0;
 }
 .k-rk__end > * {
   grid-area: 1 / 1;
   transition: opacity var(--duration-sm) ease;
 }
 .k-rk__cd {
-  display: inline-flex;
-  align-items: center;
-  height: calc(22px * var(--ui-scale));
+  overflow: hidden;
+  max-width: 100%;
   padding: 0 7px;
   border-radius: 6px;
   font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
+  text-overflow: ellipsis;
   font-weight: var(--weight-medium);
   color: var(--shell-accent);
   background: color-mix(in srgb, var(--shell-accent) 10%, transparent);

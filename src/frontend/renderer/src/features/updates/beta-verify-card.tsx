@@ -271,7 +271,7 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
                 className="mb-1.75 w-full rounded-lg border border-border-default bg-app px-2 py-1.5 text-caption text-(--shell-ink) outline-none placeholder:text-placeholder focus:border-border-strong"
               />
               {error && (
-                <p className="mb-1.5 text-[calc(11px*var(--ui-scale))] leading-snug text-danger">
+                <p className="mb-1.5 text-[calc(11px*var(--ui-scale))] leading-snug wrap-anywhere text-danger">
                   {error}
                 </p>
               )}
@@ -322,7 +322,7 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
               </div>
             </div>
             {error && (
-              <p className="mt-1.5 text-[calc(11px*var(--ui-scale))] leading-snug text-danger">
+              <p className="mt-1.5 text-[calc(11px*var(--ui-scale))] leading-snug wrap-anywhere text-danger">
                 {error}
               </p>
             )}

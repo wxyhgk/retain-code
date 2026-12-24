@@ -215,7 +215,7 @@ export const WorkflowChart = memo(function WorkflowChart({
                 <span
                   key={`lbl:${edge.id}`}
                   className={cn(
-                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-(--bg-code-block) px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap',
+                    'pointer-events-none absolute max-w-40 -translate-x-1/2 -translate-y-1/2 truncate rounded bg-(--bg-code-block) px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap',
                     edge.back ? 'text-warning' : 'text-(--thread-muted)',
                   )}
                   style={{ left: lx, top: ly }}

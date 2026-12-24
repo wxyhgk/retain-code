@@ -2505,7 +2505,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     <AgentMarkHost.Provider value={hostId}>
       <div data-composer-own className={cn('contents', className)}>
         <ModelPicker
-          className="kettu-model-picker kettu-agent-picker"
+          className="kettu-model-picker kettu-agent-picker @max-[400px]:min-w-15!"
           side={side}
           align={align}
           open={isOpen}
@@ -2578,7 +2578,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     </span>
                   </>
                 )}
-                {activeSource && <span className="kmp-prov">{activeSource}</span>}
+                {activeSource && <span className="kmp-prov max-w-28 truncate">{activeSource}</span>}
                 <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
                   <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                 </span>

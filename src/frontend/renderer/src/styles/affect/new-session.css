@@ -134,7 +134,9 @@
 }
 .kettu-guide__busy {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: calc(7px * var(--spacing-scale));
   font-size: var(--text-small);

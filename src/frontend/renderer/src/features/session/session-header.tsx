@@ -118,7 +118,7 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
-      <span aria-hidden className="mx-1.5 shrink-0 text-ui text-border-strong">
+      <span aria-hidden className="ks-crumb-slash mx-1.5 shrink-0 text-ui text-border-strong">
         /
       </span>
     </>

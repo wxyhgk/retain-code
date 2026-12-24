@@ -131,7 +131,8 @@ export function LinkConfirm({
                 {host.prefix && (
                   <span className="font-normal break-all text-secondary">{host.prefix}</span>
                 )}
-                <span className="whitespace-nowrap">{host.domain}</span>
+                {/* In one piece on a line of its own; broken only where it is longer than a line. */}
+                <span className="inline-block max-w-full break-all">{host.domain}</span>
                 {host.port && <span className="font-normal text-secondary">{host.port}</span>}
                 {firstVisit && (
                   <Badge

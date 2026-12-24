@@ -587,7 +587,7 @@ export function GenUiButtonView({
       {behavior === 'submit' && variant === 'primary' && (
         <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2.1} aria-hidden />
       )}
-      <span>{interpolateGenUiText(button.label, ctx.state)}</span>
+      <span className="min-w-0 truncate">{interpolateGenUiText(button.label, ctx.state)}</span>
     </button>
   )
 }

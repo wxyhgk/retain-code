@@ -149,21 +149,23 @@ export function AccessCard({
               <button
                 type="button"
                 className="ui-prc__btn"
+                title={trailing.label}
                 disabled={answering !== null}
                 onClick={trailing.onClick}
               >
                 {trailing.glyph ? <Icon icon={trailing.glyph} size={14} /> : trailing.mark}
-                {trailing.label}
+                <span className="min-w-0 truncate">{trailing.label}</span>
               </button>
             ) : (
               <button
                 type="button"
                 className="ui-prc__btn ks-permission__always"
+                title={words.allow.always}
                 disabled={answering !== null}
                 onClick={() => void send('always')}
               >
                 <Icon icon={TickDouble02Icon} size={14} />
-                {words.allow.always}
+                <span className="min-w-0 truncate">{words.allow.always}</span>
               </button>
             )
           }
@@ -182,7 +184,7 @@ export function AccessCard({
             allow: () => (
               <>
                 <Icon icon={Tick02Icon} size={14} />
-                {words.allow.session}
+                <span className="min-w-0 truncate">{words.allow.session}</span>
               </>
             ),
             deny: (

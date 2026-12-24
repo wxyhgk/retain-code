@@ -117,7 +117,7 @@ export function StateRow({
 
   const row = (
     <>
-      <div className="ks-row" data-tone={tone} role={live ? 'status' : 'alert'}>
+      <div className="ks-row ks-row--state" data-tone={tone} role={live ? 'status' : 'alert'}>
         <span
           className={cn('ks-row__mark', tone === 'danger' && 'ks-row__mark--danger')}
           aria-hidden

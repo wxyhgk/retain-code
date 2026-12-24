@@ -850,8 +850,10 @@
 .k-mkt-shell .mx-who__text,
 .k-mkt-shell .mx-id__by,
 .k-mkt-shell .mx-id__by > span {
+  flex-shrink: 1;
   text-overflow: clip;
   overflow: visible;
+  overflow-wrap: anywhere;
   white-space: normal;
 }
 
@@ -1847,6 +1849,7 @@
 
 .mk4-catalog__b {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .mk4-catalog__b b {

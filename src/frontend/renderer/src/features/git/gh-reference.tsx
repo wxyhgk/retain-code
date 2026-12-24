@@ -246,6 +246,9 @@ function useReferenceOnScreen(ref: GitHubReference, hostId: string | null) {
   return target
 }
 
+// Holds the name to its icon, so a long one wraps without leaving the icon behind.
+const WORD_JOINER = String.fromCodePoint(0x2060)
+
 /**
  * A reference's text inside its link: the state icon, then the agent's own words, or for a bare
  * address the short form and the title.
@@ -276,9 +279,16 @@ export function ReferenceText({
           size={14}
           className="relative -top-[1.5px] mr-1 inline-block align-middle"
         />
-        {bare ? <span className="font-medium">{shortReference(reference, repo)}</span> : null}
+        {bare && WORD_JOINER}
       </span>
-      {bare ? title && <span className="text-tertiary"> · {clip(title)}</span> : children}
+      {bare ? (
+        <>
+          <span className="font-medium">{shortReference(reference, repo)}</span>
+          {title && <span className="text-tertiary"> · {clip(title)}</span>}
+        </>
+      ) : (
+        children
+      )}
     </>
   )
 }

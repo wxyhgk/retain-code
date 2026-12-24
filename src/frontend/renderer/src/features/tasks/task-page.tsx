@@ -40,6 +40,7 @@ import {
   TASK_INSPECTOR_DEFAULT_SIZE,
   TASK_INSPECTOR_MIN_WIDTH,
   TASK_INSPECTOR_PANEL_ID,
+  TASK_MAIN_MIN_WIDTH,
   TASK_MAIN_PANEL_ID,
   taskStepDraftKey,
 } from '@shared/task-workbench'
@@ -93,6 +94,7 @@ import { errorMessage, host, hostAt, sessionHost, taskHost } from '@renderer/lib
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
+import { INSPECTOR_SQUEEZED, useTight } from '@renderer/lib/use-tight'
 import { cn } from '@renderer/lib/utils'
 import { loadReference } from '@renderer/stores/git'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
@@ -169,7 +171,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   )
   useTaskSessions(taskId, missing, !!task && !away)
 
-  const narrow = useNarrowWindow()
+  const narrowWindow = useNarrowWindow()
+  const [tight, region] = useTight(TASK_MAIN_MIN_WIDTH + INSPECTOR_SQUEEZED)
+  const narrow = narrowWindow || tight
   const end = useContext(RowEndContext)
   const [inspectorPref, setInspectorPref] = useState<boolean | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
@@ -359,7 +363,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   // overlays, and width breakpoint transitions so local UI state (cursor, scroll, flowchart
   // viewport, and composer focus) never resets.
   return (
-    <div data-kettu-region="task" className="relative flex h-full min-h-0 flex-1">
+    <div ref={region} data-kettu-region="task" className="relative flex h-full min-h-0 flex-1">
       <ResizablePanelGroup
         orientation="horizontal"
         defaultLayout={defaultLayout}
@@ -470,7 +474,7 @@ function TaskBar({
             ref={titleRef}
             variant="ghost"
             title={task.title}
-            className={cn(TITLE_NAME, 'min-w-16')}
+            className={cn(TITLE_NAME, 'min-w-9')}
             onClick={(event) => {
               measure()
               rename.start(event)

@@ -274,7 +274,7 @@ function AlertDialogFooter({ className, ...props }: React.ComponentProps<'div'>)
           className={cn(
             moved
               ? className && 'flex w-full flex-wrap items-center justify-end gap-2'
-              : 'flex min-w-0 shrink-0 flex-col-reverse gap-2 pt-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end',
+              : 'flex min-w-0 shrink-0 flex-col-reverse gap-2 pt-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end [&>button]:max-w-full [&>button]:wrap-anywhere [&>button]:whitespace-normal',
             moved && !className && 'contents',
             className,
           )}

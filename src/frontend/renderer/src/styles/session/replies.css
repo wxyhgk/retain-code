@@ -361,6 +361,9 @@
   align-items: center;
   max-width: 100%;
   min-width: 0;
+  /* Room for the hover fill of the cost, which reaches 5 px past its words. */
+  padding: 0 5px;
+  margin-left: 1px;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--thread-faint);

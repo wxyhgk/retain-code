@@ -38,6 +38,8 @@ html[data-overlay] body {
 .kco-float {
   display: inline-flex;
   overflow: hidden;
+  /* The window follows the label up to 960 px (MAX_LABEL in main), so a longer one lost its buttons. */
+  max-width: 720px;
   height: 38px;
   border-radius: var(--radius-card);
   background: var(--computer-label);
@@ -60,6 +62,7 @@ html[data-overlay] body {
 }
 .kco-float__in {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: calc(9px * var(--spacing-scale));
   padding: 0 5px 0 12px;
@@ -71,6 +74,11 @@ html[data-overlay] body {
   height: 18px;
   flex: none;
   object-fit: contain;
+}
+.kco-float__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .kco-float__text i {
   margin: 0 6px;

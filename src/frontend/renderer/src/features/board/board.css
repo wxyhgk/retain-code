@@ -1473,7 +1473,7 @@
   white-space: nowrap;
 }
 
-/* Three-segment branch pair: only head truncates, -> base is always preserved. */
+/* Three-segment branch pair: head gives way first, and base only past most of the row. */
 .kb-branch-pair {
   display: inline-flex;
   flex: 0 1 auto;
@@ -1499,7 +1499,7 @@
 
 .kb-sub-code--base {
   flex: none;
-  white-space: nowrap;
+  max-width: 60%;
 }
 
 .kb-sub-tag {
@@ -1758,6 +1758,7 @@
 }
 
 .kb-item__error {
+  overflow-wrap: anywhere;
   margin: 0;
   padding: 0 12px 8px 40px;
   font-size: var(--text-small);
@@ -1818,6 +1819,7 @@
 }
 
 .kb-detail__error {
+  overflow-wrap: anywhere;
   margin: 4px 0 0;
   font-size: var(--text-small);
   line-height: calc(16px * var(--ui-scale));

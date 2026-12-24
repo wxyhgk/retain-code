@@ -442,7 +442,7 @@
 .k-plug-unit {
   color: var(--muted);
 }
-.k-plug-path {
+.kettu-sd .ui-sg-row > .ui-sg-control > .k-plug-path {
   display: inline-flex;
   min-width: 0;
   max-width: calc(260px * var(--ui-scale));
@@ -601,6 +601,7 @@
 }
 .k-plug-diag__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
@@ -657,7 +658,7 @@
   color: var(--danger);
 }
 .k-plug-diag__hint {
-  flex: none;
+  min-width: 0;
   font-size: var(--text-caption);
   color: var(--faint);
 }

@@ -1,10 +1,11 @@
 // The Apps page: where a new app starts, then every app made in Kettu as a card.
 
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AppSummary } from '@shared/mini-apps'
 import { SearchField, SectionHead } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { Cells } from '@renderer/components/ui/cells'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Notice, SettingsStyles } from '@renderer/features/routines/kit'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
@@ -143,24 +144,39 @@ function AppCard({
   const { t } = useTranslation('apps')
   const actions = useAppActions(hostId, app)
   const { name, description } = app.manifest
+  const factsId = useId()
   const facts = [t(`kind.${app.kind}`), host, shortAgo(app.updatedAt)].filter(Boolean).join(' · ')
   return (
     <li className="k-app-card">
-      <button type="button" className="k-app-card__open" onClick={() => openApp(hostId, app.id)}>
+      <button
+        type="button"
+        className="k-app-card__open"
+        aria-describedby={factsId}
+        onClick={() => openApp(hostId, app.id)}
+      >
         <AppTile app={app} />
         <span className="k-app-card__text">
           <b>{name}</b>
           {description && <small>{description}</small>}
         </span>
-        <span className="k-app-card__facts">{facts}</span>
       </button>
-      <span className="k-app-card__marks">
-        <ErrorBadge
-          app={app}
-          onOpen={() => openAppDialog({ kind: 'errors', hostId, appId: app.id })}
-        />
-        <StateMark app={app} />
-      </span>
+      <Cells
+        className="k-app-card__foot"
+        center={
+          <span id={factsId} className="k-app-card__facts">
+            {facts}
+          </span>
+        }
+        end={
+          <>
+            <ErrorBadge
+              app={app}
+              onOpen={() => openAppDialog({ kind: 'errors', hostId, appId: app.id })}
+            />
+            <StateMark app={app} />
+          </>
+        }
+      />
       <span className="k-app-card__more">
         <AppMenuButton hostId={hostId} app={app} actions={actions} />
       </span>

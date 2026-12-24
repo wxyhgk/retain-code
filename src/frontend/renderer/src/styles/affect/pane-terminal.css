@@ -48,6 +48,7 @@
   overflow: hidden;
   background: var(--terminal-background);
   transition: opacity var(--duration-sm) ease;
+  container: kp-tbox / inline-size;
 }
 .kp-tview[data-split]:not([data-focused]) .kp-tbox {
   opacity: 0.72;
@@ -160,6 +161,14 @@
   color: var(--text-primary);
   font-size: var(--text-small);
   animation: kp-rise var(--duration-sm) var(--ease-out-quint);
+}
+/* Half of a split pane is narrower than the bar's buttons. */
+@container kp-tbox (inline-size < 280px) {
+  .kp-tsearch {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: calc(4px * var(--spacing-scale));
+  }
 }
 .kp-tsearch__icon {
   display: inline-flex;

@@ -893,8 +893,11 @@
 }
 
 .topo-head__title {
-  flex: none;
+  min-width: 0;
   margin: 0;
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: calc(16px * var(--ui-scale));
   font-weight: 650;
   color: var(--text-primary);
@@ -902,6 +905,8 @@
 
 .topo-head__sub {
   display: flex;
+  /* Gives way before the title does. */
+  flex-shrink: 99;
   min-width: 0;
   /* One line: what has no room wraps to a second one, which is cut away. The padding keeps the
      live dot's halo. */
@@ -1106,6 +1111,11 @@
   flex: none;
   margin-top: 2px;
   color: var(--c);
+}
+
+.topo-toast > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .topo-toast b {

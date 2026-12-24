@@ -410,6 +410,8 @@
 .kettu-host-menu__end {
   display: inline-flex;
   flex: none;
+  max-width: 80%;
+  overflow: hidden;
   align-items: center;
   gap: 8px;
   margin-left: auto;
@@ -417,6 +419,20 @@
   font-size: var(--text-small);
   color: var(--text-tertiary);
   white-space: nowrap;
+}
+/* A workspace names every computer in it: that list is cut before the workspace's own name. */
+.kettu-host-menu__name:has(+ .kettu-host-menu__end > .kettu-host-menu__members) {
+  flex: none;
+  max-width: 60%;
+}
+.kettu-host-menu__end:has(> .kettu-host-menu__members) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.kettu-host-menu__members {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .kettu-host-menu__route,
 .kettu-host-menu__acts,

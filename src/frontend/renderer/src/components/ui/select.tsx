@@ -63,7 +63,7 @@ function SelectTrigger({
       data-size={size}
       data-variant={variant}
       className={cn(
-        "flex w-fit items-center justify-between gap-1.5 rounded-lg bg-card py-2 pr-2.5 pl-2.75 text-control shadow-outline whitespace-nowrap data-[variant=quiet]:bg-transparent data-[variant=quiet]:shadow-none data-[variant=quiet]:hover:bg-accent data-[variant=quiet]:data-popup-open:bg-selected transition-colors outline-none select-none focus-ring disabled:cursor-not-allowed disabled:opacity-40 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-placeholder:text-placeholder data-[size=default]:h-(--button-height) data-[size=sm]:h-control-sm *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "flex w-fit max-w-full items-center justify-between gap-1.5 rounded-lg bg-card py-2 pr-2.5 pl-2.75 text-control shadow-outline whitespace-nowrap data-[variant=quiet]:bg-transparent data-[variant=quiet]:shadow-none data-[variant=quiet]:hover:bg-accent data-[variant=quiet]:data-popup-open:bg-selected transition-colors outline-none select-none focus-ring disabled:cursor-not-allowed disabled:opacity-40 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-placeholder:text-placeholder data-[size=default]:h-(--button-height) data-[size=sm]:h-control-sm *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -163,7 +163,7 @@ function SelectLabel({ className, ...props }: SelectPrimitive.GroupLabel.Props) 
     <SelectPrimitive.GroupLabel
       data-slot="select-label"
       className={cn(
-        'flex h-6.5 items-center px-2 text-small font-medium text-muted-foreground',
+        'flex min-h-6.5 items-center px-2 text-small font-medium wrap-anywhere text-muted-foreground',
         className,
       )}
       {...props}

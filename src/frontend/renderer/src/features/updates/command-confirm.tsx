@@ -48,7 +48,12 @@ function ProgramEntry({ entry, host }: { entry: ProgramCommand; host: string | n
         <span className="truncate text-ui font-medium text-(--shell-ink)">{entry.name}</span>
         {host && <span className="truncate">{host}</span>}
         {entry.versions && (
-          <span className="ml-auto shrink-0 pl-2 tabular-nums">{entry.versions}</span>
+          <span
+            title={entry.versions}
+            className="ml-auto max-w-3/5 shrink-0 truncate pl-2 tabular-nums"
+          >
+            {entry.versions}
+          </span>
         )}
       </span>
       <Command command={entry.command} />

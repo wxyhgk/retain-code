@@ -1,0 +1,38 @@
+/* What keeps the words and controls of the Bot pages inside their rows, heads and bars. */
+
+/* A name typed in place ends in an ellipsis until it is edited. */
+.kbn-ident__name,
+.kbh-name,
+.kbmd-title,
+.kbmd-summary {
+  text-overflow: ellipsis;
+}
+
+/* The work record's bar: the filters give way first, then the search, and Select keeps its word. */
+.kbr-toolbar > .kbp-search {
+  flex: 1 1 calc(180px * var(--ui-scale));
+  min-width: calc(120px * var(--ui-scale));
+}
+.kbr-toolbar > .k-select {
+  flex-shrink: 99;
+}
+.kbr-toolbar > button:not(.k-select) {
+  flex-shrink: 0;
+}
+/* A day's facts are cut before its name wraps. */
+.ui-ss-head > .k-head-actions:has(> .kbr-dayhead-end) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.kbr-dayhead-end {
+  min-width: 0;
+}
+.kbr-dayfacts {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-ss-head:has(.kbr-dayhead-end) > :first-child {
+  flex: none;
+}

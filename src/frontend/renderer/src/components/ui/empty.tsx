@@ -195,7 +195,7 @@ function EmptyTitle({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="empty-title"
-      className={cn('font-heading text-subheading font-medium', className)}
+      className={cn('font-heading text-subheading font-medium wrap-anywhere', className)}
       {...props}
     />
   )
@@ -206,7 +206,7 @@ function EmptyDescription({ className, ...props }: React.ComponentProps<'p'>) {
     <div
       data-slot="empty-description"
       className={cn(
-        'max-w-90 text-small text-secondary [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary',
+        'max-w-90 text-small wrap-anywhere text-secondary [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary',
         className,
       )}
       {...props}

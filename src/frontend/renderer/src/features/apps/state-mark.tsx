@@ -21,7 +21,7 @@ export function StateMark({ app }: { app: AppSummary }) {
   return (
     <span className="k-app-state" data-tone={TONE[state]}>
       <i aria-hidden />
-      {t(`state.${state}`)}
+      <span className="truncate">{t(`state.${state}`)}</span>
     </span>
   )
 }

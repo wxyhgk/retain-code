@@ -153,13 +153,15 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
           <AgentMark agent={entry.targetAgentId} size={14} hostId={resolvedTargetHostId} />
         </span>
         <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-tertiary">
-          <span className="shrink-0">{t('remoteDelegation.delegatedTo', { host: hostName })}</span>
+          <span className="max-w-1/2 shrink-0 truncate">
+            {t('remoteDelegation.delegatedTo', { host: hostName })}
+          </span>
           <span className="inline-flex shrink-0 items-center gap-1 text-secondary">
             <HostIcon platform={hostPlatform} className="size-3" />
           </span>
           {entry.targetProjectName && (
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {entry.targetProjectName} ·
+            <span className="flex max-w-1/4 shrink-0 gap-1 text-xs text-muted-foreground">
+              <span className="min-w-0 truncate">{entry.targetProjectName}</span>·
             </span>
           )}
           <span className="min-w-0 truncate text-primary">{title}</span>
@@ -229,20 +231,24 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
       )}
     >
       <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui text-muted-foreground">
-        <HugeiconsIcon
-          icon={isCompleted ? CheckmarkCircle02Icon : isStopped ? StopCircleIcon : AlertCircleIcon}
-          strokeWidth={1.9}
-          aria-hidden
-          className={cn(
-            'size-3.5 shrink-0',
-            isCompleted && 'text-success',
-            !isCompleted && !isStopped && 'text-danger',
-          )}
-        />
-        <AgentMark agent={entry.targetAgentId} size={13} hostId={resolvedTargetHostId} />
-        <span className="shrink-0 font-medium text-foreground">{headline}</span>
+        <span className="flex max-w-full items-center gap-2">
+          <HugeiconsIcon
+            icon={
+              isCompleted ? CheckmarkCircle02Icon : isStopped ? StopCircleIcon : AlertCircleIcon
+            }
+            strokeWidth={1.9}
+            aria-hidden
+            className={cn(
+              'size-3.5 shrink-0',
+              isCompleted && 'text-success',
+              !isCompleted && !isStopped && 'text-danger',
+            )}
+          />
+          <AgentMark agent={entry.targetAgentId} size={13} hostId={resolvedTargetHostId} />
+          <span className="min-w-0 font-medium wrap-anywhere text-foreground">{headline}</span>
+        </span>
         {entry.targetProjectName && (
-          <span className="shrink-0 text-xs text-muted-foreground">
+          <span className="max-w-full shrink-0 truncate text-xs text-muted-foreground">
             · {entry.targetProjectName}
           </span>
         )}

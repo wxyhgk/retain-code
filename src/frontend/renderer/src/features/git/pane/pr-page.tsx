@@ -27,6 +27,7 @@ import {
   type PullRequest,
 } from '@shared/git'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
+import { Cells } from '@renderer/components/ui/cells'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { copyOrTell } from '@renderer/lib/clipboard'
@@ -127,7 +128,7 @@ export function PullRequestPage({
     return (
       <div className={cn(PAGE_PAD, 'flex flex-col gap-2.5')}>
         <Note icon={GitPullRequestIcon}>{t('pane.mr.none')}</Note>
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           <a
             {...sessionLinkProps(remoteHost.webUrl, sessionId)}
             className={buttonVariants({ variant: 'outline', size: 'sm' })}
@@ -223,14 +224,17 @@ function Card({
 }) {
   return (
     <section className="rounded-xl bg-card shadow-outline">
-      <div className="flex items-center gap-2.25 px-3 py-2.5 text-control">
-        <span className={cn('grid size-5.5 place-items-center rounded-md', ICON_TONE[tone])}>
-          <Glyph icon={icon} size={13} />
-        </span>
-        <b className="font-medium">{title}</b>
-        <span className="flex-1" />
-        {pill}
-      </div>
+      <Cells
+        className="gap-x-2.25 px-3 py-2.5 text-control"
+        start={
+          <span className={cn('grid size-5.5 place-items-center rounded-md', ICON_TONE[tone])}>
+            <Glyph icon={icon} size={13} />
+          </span>
+        }
+        center={<b className="min-w-0 font-medium [overflow-wrap:anywhere]">{title}</b>}
+        end={pill}
+        keep={['start', 'end']}
+      />
       {children && <div className="px-3 pb-3">{children}</div>}
     </section>
   )
@@ -290,7 +294,7 @@ function PullRequestView({
         </div>
         <div className="mt-2 ml-6.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-tertiary">
           <span className={cn(PILL, BADGE[pr.state])}>{prStateText(pr.state)}</span>
-          {pr.author && <span>{pr.author.login}</span>}
+          {pr.author && <span className="min-w-0 truncate">{pr.author.login}</span>}
           {when && (
             <>
               <span aria-hidden>·</span>
@@ -320,7 +324,7 @@ function PullRequestView({
       {!done && <ChecksCard pr={pr} onFix={fix} />}
       {!done && <ReviewCard pr={pr} />}
       {showMergeCard && <MergeCard status={status} pr={pr} />}
-      <div className="flex gap-1.5">
+      <div className="flex flex-wrap gap-1.5">
         <a
           {...sessionLinkProps(pr.url, sessionId)}
           className={buttonVariants({ variant: 'outline', size: 'sm' })}
@@ -413,7 +417,7 @@ function ChecksCard({ pr, onFix }: { pr: PullRequest; onFix: () => void }) {
       </ul>
       {failing && pr.state === 'open' && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-danger-tint px-2.5 py-2 shadow-[inset_0_0_0_var(--hairline)_var(--danger-border)]">
-          <span className="min-w-0 flex-1 text-control [overflow-wrap:anywhere]">
+          <span className="min-w-40 flex-1 text-control [overflow-wrap:anywhere]">
             <span className="font-medium">{failing.name}</span> {t('prPart.failedWord')}
           </span>
           {failing.url && (

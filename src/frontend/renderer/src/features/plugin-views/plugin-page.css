@@ -255,6 +255,7 @@
 }
 .kpv-key > li {
   display: flex;
+  min-width: 0;
   gap: calc(6px * var(--spacing-scale));
   align-items: center;
 }
@@ -573,6 +574,7 @@ td[data-end] .kpv-cell__text {
 }
 .kpv-pages > span:first-child {
   flex: 1;
+  min-width: 0;
 }
 
 /* A picture and code */
@@ -695,7 +697,7 @@ td[data-end] .kpv-cell__text {
   overflow-wrap: anywhere;
 }
 .kpv-more__head > small {
-  flex: none;
+  max-width: 50%;
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-normal);
   color: var(--text-tertiary);

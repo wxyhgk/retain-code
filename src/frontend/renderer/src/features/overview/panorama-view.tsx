@@ -998,7 +998,9 @@ export function PanoramaView({
                         <div className="k-ov-live-row__sub">
                           <span
                             className={
-                              job.state === 'running' ? 'k-ov-shimmer' : 'k-ov-live-row__state'
+                              job.state === 'running'
+                                ? 'k-ov-shimmer truncate'
+                                : 'k-ov-live-row__state truncate'
                             }
                           >
                             <JobActivity job={job} />
@@ -1008,7 +1010,7 @@ export function PanoramaView({
                           {remoteLabel && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span>{remoteLabel}</span>
+                              <span className="truncate">{remoteLabel}</span>
                             </>
                           )}
                         </div>
@@ -1137,18 +1139,18 @@ export function PanoramaView({
                             {row.title}
                           </div>
                           <div className="k-ov-pr-row__meta">
-                            <span className="k-ov-mono">
+                            <span className="k-ov-mono truncate">
                               {row.repoLabel}
                               {row.numberLabel ? ` ${row.numberLabel}` : ''}
                             </span>
                             {row.statsLabel && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span className="k-ov-mono">{row.statsLabel}</span>
+                                <span className="k-ov-mono shrink-0">{row.statsLabel}</span>
                               </>
                             )}
                             <span aria-hidden="true">·</span>
-                            <span>{longAgo(row.at, now)}</span>
+                            <span className="shrink-0">{longAgo(row.at, now)}</span>
                           </div>
                         </div>
                         {row.ciState && (
@@ -1297,7 +1299,7 @@ export function PanoramaView({
                             </div>
                             <div className="k-ov-art-card__foot">
                               <span className="truncate">{projectLabel}</span>
-                              <span>{longAgo(art.updatedAt, now)}</span>
+                              <span className="shrink-0">{longAgo(art.updatedAt, now)}</span>
                             </div>
                           </button>
                         </ThemePart>
@@ -1483,7 +1485,7 @@ export function PanoramaView({
                               {remoteLabel && (
                                 <>
                                   <span aria-hidden="true">·</span>
-                                  <span>{remoteLabel}</span>
+                                  <span className="truncate">{remoteLabel}</span>
                                 </>
                               )}
                             </div>

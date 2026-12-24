@@ -3008,7 +3008,7 @@ function TaskDetail({
               <span className="kbp-fact-row__k">{t('tasks.detail.who')}</span>
               <span className="kbp-fact-row__v">
                 <AgentMark agent={request.agentId} size={13} hostId={targetHostId} />
-                <span>
+                <span className="min-w-0 flex-1">
                   {[agent, requestModelLabel, effectiveEffort].filter(Boolean).join(' · ')}
                 </span>
               </span>

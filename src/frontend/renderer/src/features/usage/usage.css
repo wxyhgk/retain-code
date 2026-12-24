@@ -37,24 +37,31 @@
 .k-u__wait {
   color: var(--muted);
 }
+/* One line, as the bar is: the picker's name and the time give way, the button stays. */
 .k-u__top-end {
   margin-left: auto;
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.k-u__top-end > .ui-as-anchor {
   min-width: 0;
 }
 .k-u__fresh {
   display: inline-flex;
   align-items: center;
   gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
   transition: opacity var(--duration-sm) ease;
 }
 .k-u__fresh[data-away] {
   opacity: 0.5;
 }
 .k-u-synced {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
   font-size: var(--text-small);
   color: var(--thread-faint);
   margin-right: 2px;
@@ -905,9 +912,10 @@
 }
 .k-u-foot > span {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: calc(5px * var(--spacing-scale));
-  white-space: nowrap;
+  gap: 0 calc(5px * var(--spacing-scale));
+  max-width: 100%;
 }
 .k-u-foot b {
   font-weight: var(--weight-medium);
@@ -1030,10 +1038,10 @@
   color: var(--fill-ink);
 }
 .k-u-qtier {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  height: calc(18px * var(--ui-scale));
+  overflow: hidden;
+  min-width: 0;
+  line-height: calc(18px * var(--ui-scale));
+  text-overflow: ellipsis;
   padding: 0 6px;
   border-radius: 5px;
   background: var(--bg-subtle);
@@ -1129,10 +1137,17 @@
 .k-u-qsec__meta {
   display: inline-flex;
   align-items: center;
+  overflow: hidden;
+  min-width: 0;
   gap: 4px;
   font-size: calc(11.5px * var(--ui-scale));
   color: var(--thread-muted);
   white-space: nowrap;
+}
+.k-u-qsec__meta > span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .k-u-qsec__end {
   display: inline-flex;
@@ -1251,12 +1266,13 @@
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  flex: none;
+  min-width: 0;
   min-height: calc(22px * var(--ui-scale));
 }
 .k-u-qcard__meta {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
   gap: 8px;
   font-size: calc(12px * var(--ui-scale));
   color: var(--thread-faint);
@@ -1266,6 +1282,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   max-width: calc(220px * var(--ui-scale));
   overflow: hidden;
 }
@@ -1280,6 +1297,7 @@
 }
 .k-u-qcard__age {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
 }
@@ -1361,6 +1379,8 @@
   box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 .k-u-qrow__n {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: calc(12px * var(--ui-scale));
   line-height: calc(18px * var(--ui-scale));
   color: var(--thread-muted);
@@ -2006,8 +2026,10 @@ button.k-u-fig:focus-visible {
 }
 .k-u-legend__item {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
+  min-width: 0;
+  max-width: calc(220px * var(--ui-scale));
   gap: calc(6px * var(--spacing-scale));
   height: calc(22px * var(--ui-scale));
   margin: 0 -5px;
@@ -2028,11 +2050,13 @@ button.k-u-legend__item:hover {
   outline-offset: 1px;
 }
 .k-u-legend__item > i {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 2.5px;
 }
 .k-u-legend__item > b {
+  flex: none;
   font-weight: var(--weight-medium);
   color: var(--ink);
 }
@@ -2756,7 +2780,7 @@ button.k-u-legend__item:hover {
   .k-u-tile--quota,
   .k-u-tile--quota[data-alone] {
     --ring: calc(28px * var(--ui-scale));
-    --ring-slot: calc(31px * var(--ui-scale));
+    --ring-slot: calc(35px * var(--ui-scale));
     grid-template-columns: minmax(0, 1fr) auto;
     column-gap: 4px;
   }

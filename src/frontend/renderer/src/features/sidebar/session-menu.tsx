@@ -798,8 +798,8 @@ export function SessionMenuItems({
                 {prs.map((pr) => (
                   <DropdownMenuItem key={pr.url} render={<a {...sessionLinkProps(pr.url, id)} />}>
                     <PrIcon state={pr.state} />
-                    <span className="shrink-0 text-tertiary tabular-nums">
-                      {pr.repo}#{pr.number}
+                    <span className="flex max-w-3/5 shrink-0 text-tertiary tabular-nums">
+                      <span className="truncate">{pr.repo}</span>#{pr.number}
                     </span>
                     <PrTitle url={pr.url} hostId={hostId} />
                   </DropdownMenuItem>

@@ -310,7 +310,9 @@ export function ChipPreview({
             <span className="text-tertiary">/</span>
             {chip.name}
           </span>
-          {source && <span className="shrink-0 text-caption text-tertiary">{source}</span>}
+          {source && (
+            <span className="max-w-2/5 shrink-0 truncate text-caption text-tertiary">{source}</span>
+          )}
         </div>
         {entry?.description && <div className="text-hint text-secondary">{entry.description}</div>}
         <div className="text-caption text-tertiary">

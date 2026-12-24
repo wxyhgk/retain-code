@@ -1033,6 +1033,13 @@
   overflow-y: auto;
   list-style: none;
 }
+.k-pub-files li > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.k-pub-files li > :last-child {
+  flex: none;
+}
 .k-pub-files li {
   display: flex;
   justify-content: space-between;

@@ -1138,7 +1138,7 @@ function ContextPart({
           ))}
         </div>
 
-        <div className="kettu-ctx__metrics tabular">
+        <div className="kettu-ctx__metrics flex-wrap tabular">
           {hotRow ? (
             <span
               className="kettu-ctx__hover"

@@ -496,17 +496,17 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
             onValueChange={(next) => setGitPaneTab(panel, next as GitPaneTab)}
             className="min-h-0 flex-1 gap-0"
           >
-            <PaneContext tools={<PaneTools status={status} />}>
-              <TabsList variant="line" className="h-full justify-start px-0 pt-0 pb-1.25">
-                <TabsTrigger value="changes" className="flex-none">
-                  {t('pane.tab.changes')}
+            <PaneContext className="@container" tools={<PaneTools status={status} />}>
+              <TabsList variant="line" className="h-full min-w-0 justify-start px-0 pt-0 pb-1.25">
+                <TabsTrigger value="changes" className={TAB}>
+                  <span className="truncate">{t('pane.tab.changes')}</span>
                   {tickable > 0 && <span className="text-tertiary tabular">{tickable}</span>}
                 </TabsTrigger>
-                <TabsTrigger value="commits" className="flex-none">
-                  {t('pane.tab.commits')}
+                <TabsTrigger value="commits" className={TAB}>
+                  <span className="truncate">{t('pane.tab.commits')}</span>
                 </TabsTrigger>
-                <TabsTrigger value="pr" className="flex-none">
-                  {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
+                <TabsTrigger value="pr" className={TAB}>
+                  <span className="truncate">{t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}</span>
                   {pr && (
                     <span className={cn(PILL, 'h-4 px-1.25 tabular', BADGE[pr.state])}>
                       {pullRequestNumberPrefix(pr)}
@@ -593,6 +593,9 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
     </LinkSessionContext>
   )
 }
+
+/** A tab gives its margins and then its name to the pane's tools, never its count or number. */
+const TAB = 'min-w-0 flex-initial @max-sm:px-1.5'
 
 const PAGE = 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pt-1'
 

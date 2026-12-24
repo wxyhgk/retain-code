@@ -335,10 +335,6 @@ function ReferenceRow({
   const { data } = useReferenceData(reference, hostId)
   useEffect(() => loadReference(reference, false, hostId), [reference, hostId])
   const title = referenceTitleOf(data, t)
-  const label =
-    reference.kind === 'stack'
-      ? `${reference.repo} Stack #${reference.number}`
-      : `${reference.repo}#${reference.number}`
   return (
     <a
       {...sessionLinkProps(reference.url, sessionId, { onOpen })}
@@ -346,7 +342,11 @@ function ReferenceRow({
       className="-mx-1.5 flex h-6 min-w-0 items-center gap-2 rounded-md px-1.5 text-small no-underline outline-none transition-colors duration-(--duration-fast) hover:bg-hover"
     >
       <ReferenceIcon kind={reference.kind} data={data} size={14} />
-      <span className="shrink-0 font-medium text-primary tabular-nums">{label}</span>
+      <span className="flex max-w-3/5 shrink-0 font-medium whitespace-pre text-primary tabular-nums">
+        <span className="truncate">{reference.repo}</span>
+        {reference.kind === 'stack' ? ' Stack #' : '#'}
+        {reference.number}
+      </span>
       {title && <span className="min-w-0 truncate text-tertiary">{title}</span>}
     </a>
   )

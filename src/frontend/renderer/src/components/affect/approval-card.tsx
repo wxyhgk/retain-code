@@ -900,15 +900,16 @@ const css = /* css */ `
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: calc(34px * var(--ui-scale));
-  padding: 0 12px;
+  max-width: 100%;
+  min-height: calc(34px * var(--ui-scale));
+  padding: 5px 12px;
   border: 0;
   border-radius: 10px;
   font: inherit;
   font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   transition: background-color 160ms ease, box-shadow 160ms ease, transform 160ms var(--ui-apc-ease), opacity 160ms ease;
@@ -980,6 +981,7 @@ const css = /* css */ `
 
 .ui-apc__kbd {
   display: inline-grid;
+  flex: none;
   place-items: center;
   min-width: 20px;
   height: calc(20px * var(--ui-scale));
@@ -991,6 +993,7 @@ const css = /* css */ `
   font-size: calc(11px * var(--ui-scale));
   font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
 }
 .ui-apc__btn--primary .ui-apc__kbd {
   background: var(--ui-apc-primary-kbd);

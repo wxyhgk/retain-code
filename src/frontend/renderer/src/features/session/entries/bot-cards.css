@@ -136,6 +136,11 @@ button.ks-botrow:focus-visible {
 .ks-botrow__meta > * {
   flex: none;
 }
+/* The source and the branch keep their width up to a share of the line, so the place and the
+   model beside them always show. */
+.ks-botrow__meta > :is([data-slot='badge'], .ks-botchip) {
+  max-width: min(30%, calc(180px * var(--ui-scale)));
+}
 .ks-botrow__meta > .ks-botrow__shrink {
   flex: 0 1 auto;
   min-width: 0;

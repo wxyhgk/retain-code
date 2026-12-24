@@ -205,7 +205,7 @@ function SettingsForm({
 
   const fieldError = (field: Field) =>
     error?.field === field && (
-      <p role="alert" className="mt-1.5 text-small leading-normal text-danger">
+      <p role="alert" className="mt-1.5 text-small leading-normal break-words text-danger">
         {error.message}
       </p>
     )
@@ -232,8 +232,8 @@ function SettingsForm({
               role="alert"
               className={
                 unsupported
-                  ? 'flex-1 text-small leading-normal text-secondary'
-                  : 'flex-1 text-small leading-normal text-danger'
+                  ? 'min-w-0 flex-1 text-small leading-normal text-secondary'
+                  : 'min-w-0 flex-1 text-small leading-normal break-words text-danger'
               }
             >
               {unsupported ? t('worktreeSettings.unsupported') : loadError}
@@ -405,7 +405,7 @@ function SettingsForm({
             )}
 
             {error !== null && error.field === null && (
-              <p role="alert" className="mt-3 text-small leading-normal text-danger">
+              <p role="alert" className="mt-3 text-small leading-normal break-words text-danger">
                 {error.message}
               </p>
             )}

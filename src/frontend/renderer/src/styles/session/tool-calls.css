@@ -988,6 +988,7 @@ button.ks-tool-file:hover .ks-tool-file__name {
   position: absolute;
   top: 12px;
   right: 24px;
+  max-width: calc(100% - 48px);
   z-index: 20;
   display: flex;
   flex-direction: column;
@@ -997,6 +998,7 @@ button.ks-tool-file:hover .ks-tool-file__name {
 }
 .ks-find__bar {
   display: flex;
+  max-width: 100%;
   align-items: center;
   gap: calc(2px * var(--spacing-scale));
   height: 36px;
@@ -1022,10 +1024,11 @@ button.ks-tool-file:hover .ks-tool-file__name {
 }
 .ks-find__count {
   display: inline-flex;
+  flex: none;
   min-width: 3.5rem;
   align-items: center;
   justify-content: flex-end;
-  padding-right: 4px;
+  padding: 0 4px 0 8px;
   color: var(--muted-foreground);
   font-size: var(--text-hint);
   font-variant-numeric: tabular-nums;

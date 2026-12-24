@@ -153,7 +153,8 @@
   align-items: center;
   gap: 5px;
   height: calc(26px * var(--ui-scale));
-  max-width: calc(180px * var(--ui-scale));
+  min-width: 0;
+  max-width: min(100%, 180px * var(--ui-scale));
   padding: 0 8px 0 7px;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
@@ -721,7 +722,7 @@
   flex: none;
   align-items: center;
   gap: 4px;
-  max-width: calc(220px * var(--ui-scale));
+  max-width: min(100%, 220px * var(--ui-scale));
   padding: 1px 6px;
   border-radius: 5px;
   background: var(--bg-subtle);
@@ -1539,13 +1540,11 @@
 .k-ov-dock__inner {
   display: flex;
   align-items: center;
+  /* A row too short for the note and every button puts the buttons under it. */
+  flex-wrap: wrap;
   gap: 10px;
   max-width: calc(680px * var(--ui-scale));
   margin: 0 auto;
-}
-
-.k-ov[data-narrow] .k-ov-dock__inner {
-  flex-wrap: wrap;
 }
 
 .k-ov-dock__left {
@@ -1597,9 +1596,14 @@
 
 .k-ov-dock__buttons {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
 }
 
 /* Sent Confirmation Hold & Undo */
@@ -2468,6 +2472,7 @@
   margin-top: 2px;
   font-size: calc(11.5px * var(--ui-scale));
   color: var(--text-tertiary);
+  white-space: nowrap;
 }
 
 .k-ov-pr-row__ci {

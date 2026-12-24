@@ -201,6 +201,8 @@
 .k-arts__chip {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  white-space: nowrap;
   gap: calc(5px * var(--spacing-scale));
   height: calc(26px * var(--ui-scale));
   padding: 0 4px 0 9px;
@@ -211,10 +213,12 @@
   color: var(--ink);
 }
 .k-arts__chip-group {
+  flex: none;
   color: var(--muted);
 }
 .k-arts__chip button {
   display: grid;
+  flex: none;
   place-items: center;
   width: 18px;
   height: 18px;
@@ -253,16 +257,19 @@
 .k-arts__line {
   display: flex;
   align-items: center;
-  height: 22px;
+  min-height: 22px;
+  overflow-wrap: anywhere;
   margin: 14px 0 0;
   font-size: var(--ui-size);
   color: var(--text);
   animation: k-arts-line var(--duration-fast) var(--ease-standard) both;
 }
 .k-arts__line .k-art__dot {
+  flex: none;
   margin: 0 8px 0 2px;
 }
 .k-arts__line .k-arts__link {
+  flex: none;
   margin-left: 8px;
 }
 @keyframes k-arts-line {
@@ -362,8 +369,16 @@
   font-weight: var(--weight-normal);
   color: var(--faint);
 }
+.k-arts__group-head .k-arts__group-where {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .k-arts__group-fold {
   display: grid;
+  flex: none;
   color: var(--faint);
   transition: transform var(--duration-card-in) var(--ease-out-quint);
 }

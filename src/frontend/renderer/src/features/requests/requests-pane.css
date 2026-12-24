@@ -247,6 +247,9 @@
   color: var(--text-tertiary);
 }
 .kr-cols > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   word-break: keep-all;
 }
@@ -355,6 +358,9 @@
   white-space: nowrap;
 }
 .kr-fact b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
@@ -367,6 +373,10 @@
   background: var(--danger-tint);
   font-size: var(--text-small);
   color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.kr-error svg {
+  flex: none;
 }
 
 .kr-tokens {
@@ -416,6 +426,7 @@
   color: var(--text-tertiary);
 }
 .kr-split dt i {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: var(--radius-xs);
@@ -477,6 +488,10 @@
 }
 .kr-line b {
   flex: none;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }

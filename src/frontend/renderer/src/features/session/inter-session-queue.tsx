@@ -392,7 +392,7 @@ function InterSessionTaskRow({
             {source && (
               <span className="ks-qtag">
                 <Glyph icon={LinkSquare02Icon} size={12} />
-                {t('interSessionQueue.fromSource', { source })}
+                <span>{t('interSessionQueue.fromSource', { source })}</span>
               </span>
             )}
             {time && (

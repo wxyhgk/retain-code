@@ -74,6 +74,12 @@
   flex-wrap: wrap;
   min-width: 0;
 }
+:is(.kettu-settings, .kettu-sd) .k-host-end > .k-num {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 :is(.kettu-settings, .kettu-sd) .k-host-end > .k-load-cols {
   flex-wrap: wrap;
   row-gap: var(--space-1);

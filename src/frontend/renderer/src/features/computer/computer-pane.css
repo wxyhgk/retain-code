@@ -13,11 +13,16 @@
 .kp-cph > * {
   flex: none;
 }
+.kp-cph > b,
 .kp-cph > span:not(.kp-cph__live) {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The window's title gives way before the name of its app. */
+.kp-cph > span:not(.kp-cph__live) {
+  flex-shrink: 4;
 }
 .kp-cph b {
   font-weight: var(--weight-medium);
@@ -168,6 +173,10 @@
   padding: 0 4px;
   font-size: var(--text-small);
   color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+.kp-cnote svg {
+  flex: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

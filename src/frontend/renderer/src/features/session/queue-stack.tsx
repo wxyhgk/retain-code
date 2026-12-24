@@ -502,7 +502,7 @@ export function QueueStack({
                 </span>
               )}
               {from.map((one) => (
-                <span key={one} className="kettu-queue__from">
+                <span key={one} className="kettu-queue__from max-w-2/5 min-w-0 shrink! truncate">
                   {one}
                 </span>
               ))}

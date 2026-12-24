@@ -230,7 +230,7 @@ export function CommitBox({
           {lastLine(problem)}
         </p>
       )}
-      <div className="mt-2 flex items-center gap-2">
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
         <span className="min-w-0 flex-1 truncate text-small text-tertiary">
           <span className="font-medium text-primary tabular">
             {t('dialog.commit.filesChosen', { count: total, chosen: ticked.length })}

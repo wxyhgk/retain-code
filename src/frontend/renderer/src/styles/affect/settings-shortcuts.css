@@ -209,6 +209,7 @@
 }
 .kettu-settings .k-sc-note {
   margin: 8px 0 0;
+  overflow-wrap: anywhere;
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   line-height: calc(16px * var(--ui-scale));
   color: var(--muted);

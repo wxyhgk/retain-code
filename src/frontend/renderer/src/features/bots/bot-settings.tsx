@@ -1651,7 +1651,9 @@ function OtherBotsPage({ bot }: { bot: BotView }) {
               {exceptions.map((other) => (
                 <span key={other.id} className="kbm-chip">
                   <BotAvatar avatar={other.avatar} name={other.name} botId={other.id} size={16} />
-                  {other.name}
+                  <span className="min-w-0 truncate" title={other.name}>
+                    {other.name}
+                  </span>
                   <button
                     type="button"
                     className="kbm-chip__x"

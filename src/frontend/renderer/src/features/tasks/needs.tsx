@@ -170,7 +170,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
   return (
     <ProtectedSurface surface="permission" elevated>
       <div
-        className={cn('min-w-0', room !== null && 'ks-need-pinned')}
+        className={cn('ks-need-review min-w-0', room !== null && 'ks-need-pinned')}
         style={{ maxHeight: room ?? undefined }}
       >
         <p className="mb-1.5 truncate px-1 text-hint text-(--thread-muted)">
@@ -402,29 +402,33 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
                 <Button
                   size="xs"
                   variant="ghost"
+                  className="max-w-full"
                   disabled={busyOrUploading || attachments.length >= MAX_STEP_INPUT_ATTACHMENTS}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Glyph icon={Attachment01Icon} size={13} />
-                  <span>{t('workbench.inputAttach')}</span>
+                  <span className="truncate">{t('workbench.inputAttach')}</span>
                 </Button>
               </>
             ) : (
               <span />
             )}
 
-            <div className="flex flex-wrap justify-end gap-2">
+            <div className="flex min-w-0 flex-wrap justify-end gap-2">
               {multiOutcome ? (
                 step.outcomes.map((outcome, idx) => (
                   <Button
                     key={outcome.name}
                     size="sm"
                     variant={idx === 0 ? 'default' : 'outline'}
+                    className="max-w-full"
                     disabled={busyOrUploading}
                     aria-busy={busy && chosenOutcome === outcome.name}
                     onClick={() => submit(outcome.name)}
                   >
-                    {outcomeTitle(view.workflow, step.id, outcome.name)}
+                    <span className="truncate">
+                      {outcomeTitle(view.workflow, step.id, outcome.name)}
+                    </span>
                   </Button>
                 ))
               ) : (
@@ -457,13 +461,13 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
                   setMissingInput(false)
                 }}
                 className={cn(
-                  'inline-flex h-7 items-center rounded-full px-2.5 text-small font-medium transition-colors',
+                  'inline-flex h-7 max-w-full items-center rounded-full px-2.5 text-small font-medium transition-colors',
                   active
                     ? 'bg-(--control-on-tint) text-(--control-on) ring-1 ring-(--control-on)'
                     : 'bg-subtle text-secondary hover:bg-hover hover:text-primary',
                 )}
               >
-                {item}
+                <span className="truncate">{item}</span>
               </button>
             )
           })}
@@ -1125,7 +1129,9 @@ function Card({
         >
           <Glyph icon={icon} size={16} />
         </span>
-        <span className="min-w-0 text-label font-medium text-(--thread-ink)">{title}</span>
+        <span className="min-w-0 text-label font-medium wrap-anywhere text-(--thread-ink)">
+          {title}
+        </span>
       </header>
       <div
         className={cn(
@@ -1133,7 +1139,10 @@ function Card({
           room !== null && '-mx-1 overflow-y-auto px-1',
         )}
       >
-        <div className="min-w-0 pl-8 text-small text-(--thread-text)" data-selectable="">
+        <div
+          className="min-w-0 pl-8 text-small wrap-anywhere text-(--thread-text)"
+          data-selectable=""
+        >
           {body}
         </div>
         {children}

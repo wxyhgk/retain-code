@@ -41,6 +41,8 @@
 .k-mig-pill {
   display: inline-flex;
   flex: none;
+  max-width: 100%;
+  overflow: hidden;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
   padding: 1px 8px;
@@ -239,6 +241,8 @@
 }
 
 .k-mig-receipt-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: var(--weight-medium);
   color: var(--strong);
   text-align: right;
@@ -325,6 +329,8 @@
 .k-mig-strip__actions {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;

@@ -293,7 +293,7 @@ function FileRow({ rawPath, homeDir }: { rawPath: string; homeDir: string }) {
       </span>
       <span className="fa-chip">
         <Icon icon={SquareLock02Icon} size={11} />
-        {categoryLabel}
+        <span className="min-w-0 truncate">{categoryLabel}</span>
       </span>
     </div>
   )

@@ -753,7 +753,7 @@ function DockEntryRow({
 
   return (
     <div
-      className="ks-row"
+      className="ks-row ks-row--state"
       data-entry-key={entry.key}
       data-priority={entry.priority}
       data-tone={entry.tone}

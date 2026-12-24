@@ -187,6 +187,7 @@
   letter-spacing: normal;
 }
 :is(.kettu-settings, .kettu-sd) .k-block-note {
+  overflow-wrap: anywhere;
   font-size: var(--text-small);
   line-height: calc(16px * var(--ui-scale));
   color: var(--muted);

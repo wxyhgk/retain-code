@@ -322,7 +322,7 @@ export function ChangesPage({
                 setLeftOut(projectPath, leftOutExcept(files, state === 'all' ? [] : null))
               }
             />
-            <span className="font-medium text-primary">
+            <span className="min-w-0 truncate font-medium text-primary">
               {t('timeline.files', { count: clean.length })}
             </span>
             <LineCounts insertions={insertions} deletions={deletions} />

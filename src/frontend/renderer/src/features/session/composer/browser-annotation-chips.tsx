@@ -59,7 +59,9 @@ export function BrowserAnnotationChips({ draft, onLeave }: { draft: string; onLe
                   className="size-3.25 shrink-0 text-control-on"
                 />
                 <span className="min-w-0 truncate">{label}</span>
-                <span className="shrink-0 text-caption text-tertiary">{host}</span>
+                <span className="max-w-32 shrink-0 truncate text-caption text-tertiary">
+                  {host}
+                </span>
               </HoverCardTrigger>
               <HoverCardContent side="top" align="start" sideOffset={6} className="w-80 p-3">
                 <BrowserAnnotationPreview annotation={item} />
@@ -126,7 +128,7 @@ export function SentBrowserAnnotationChips({
                 className="size-3 shrink-0 text-control-on"
               />
               <span className="min-w-0 truncate">{label}</span>
-              <span className="shrink-0 text-caption text-tertiary">{host}</span>
+              <span className="max-w-32 shrink-0 truncate text-caption text-tertiary">{host}</span>
             </HoverCardTrigger>
             <HoverCardContent side="top" align="start" sideOffset={6} className="w-80 p-3">
               <BrowserAnnotationPreview annotation={item} />

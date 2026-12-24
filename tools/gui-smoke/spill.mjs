@@ -1,12 +1,13 @@
 // @ts-check
 /* global document, getComputedStyle, innerHeight, innerWidth, NodeFilter, Node */
 // Finds what does not stay in its place on the page shown: a control or a word that sticks out of
-// the card, row or bar it is in, a control cut off by one, and controls that lie over each other.
+// the card, row or bar it is in, a control cut off by one, controls and words that lie over each
+// other, and words squeezed to a letter or two a line.
 // `stretchText` makes every text longer first, as a long name or another language does, so a
 // layout that only fits today's words is found too.
 
 /**
- * @typedef {{ kind: 'out' | 'cut' | 'over', what: string, where: string, by: number }} Spill
+ * @typedef {{ kind: 'out' | 'cut' | 'over' | 'squeezed', what: string, where: string, by: number }} Spill
  */
 
 /**
@@ -85,7 +86,7 @@ export function findSpills() {
   const wordsOf = (el) =>
     (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40)
 
-  /** @type {{ el: Element, box: Box, control: boolean }[]} */
+  /** @type {{ el: Element, box: Box, control: boolean, text?: boolean }[]} */
   const things = []
   // With a dialog or a menu open, what lies under it is not looked at.
   const modal = [...document.querySelectorAll('[role="dialog"][data-open], [data-settings-dialog]')]
@@ -104,7 +105,7 @@ export function findSpills() {
     const el = node.parentElement
     if (!el || !node.nodeValue?.trim() || el.closest('svg, script, style')) continue
     range.selectNodeContents(node)
-    things.push({ el, box: range.getBoundingClientRect(), control: false })
+    things.push({ el, box: range.getBoundingClientRect(), control: false, text: true })
   }
 
   /** @type {Map<string, Spill>} */
@@ -115,19 +116,22 @@ export function findSpills() {
     const had = found.get(key)
     if (!had || had.by < spill.by) found.set(key, { ...spill, by: Math.round(spill.by) })
   }
-  /** @type {{ el: Element, box: Box }[]} */
+  /** @type {{ el: Element, box: Box, text: boolean, over: Element | null }[]} */
   const placed = []
 
-  for (const { el, box, control } of things) {
+  for (const { el, box, control, text = false } of things) {
     if (empty(box)) continue
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
     if (el.closest('[aria-hidden="true"], [inert], .sr-only, .xterm, .cm-editor')) continue
+    // The lanes' window on time cuts what began before it, and a chart is panned.
+    if (el.closest('.ui-alc__clip, .react-flow__viewport, .topo-world')) continue
     // What is laid over the page on purpose is out of the flow, and so is what is in it.
     let floating = floats(el)
     /** @type {Box} */
     let visible = { left: box.left, top: box.top, right: box.right, bottom: box.bottom }
     let scrolled = false
     let cutBy = null
+    let lost = 0
     let framed = false
     for (let at = el === root ? null : control ? el.parentElement : el; at;) {
       const style = styleOf(at)
@@ -156,7 +160,16 @@ export function findSpills() {
         })
         // A list scrolls what it cuts into sight; text in one is cut with an ellipsis.
         if (scrolls(style.overflowX) || scrolls(style.overflowY)) scrolled = true
-        else if (!cutBy && !scrolled) cutBy = at
+        else if (!cutBy && !scrolled) {
+          cutBy = at
+          // One folded to nothing hides what it holds on purpose.
+          if (!empty(edge)) {
+            lost = Math.max(
+              visible.right - visible.left - Math.max(0, kept.right - kept.left),
+              visible.bottom - visible.top - Math.max(0, kept.bottom - kept.top),
+            )
+          }
+        }
         visible = kept
       }
       if (empty(visible)) break
@@ -164,12 +177,7 @@ export function findSpills() {
       if (floats(at)) floating = true
       at = at.parentElement
     }
-    if (empty(visible)) continue
-    const lost = Math.max(
-      box.right - box.left - (visible.right - visible.left),
-      box.bottom - box.top - (visible.bottom - visible.top),
-    )
-    if (control && cutBy && !scrolled && lost > 4) {
+    if (control && cutBy && lost > 4) {
       report({
         kind: 'cut',
         what: wordsOf(el),
@@ -177,8 +185,27 @@ export function findSpills() {
         by: lost,
       })
     }
-    if (control && !floating && !el.matches('input[type="hidden"]'))
-      placed.push({ el, box: visible })
+    if (empty(visible)) continue
+    if (text) {
+      const size = parseFloat(styleOf(el).fontSize)
+      const wide = box.right - box.left
+      const narrow = wide < size * 2.5 && box.bottom - box.top > size * 4
+      if (narrow && styleOf(el).writingMode === 'horizontal-tb') {
+        const by = box.bottom - box.top
+        report({ kind: 'squeezed', what: wordsOf(el), where: pathOf(el), by })
+      }
+    }
+    if ((control || text) && !el.matches('input[type="hidden"]')) {
+      // What floats in a card, such as its close button, still has to keep clear of its words.
+      let over = null
+      for (let at = floating ? el : null; at && !over && at !== root; at = at.parentElement) {
+        if (at !== el && floats(at) && isFrame(at)) break
+        if (at !== el && !floats(at) && isFrame(at)) over = at
+      }
+      // One that draws nothing is a card's whole surface made clickable.
+      const drawn = !floating || el.textContent?.trim() || el.querySelector('svg, img')
+      if (!floating || (over && control && drawn)) placed.push({ el, box: visible, text, over })
+    }
   }
 
   placed.sort((a, b) => a.box.top - b.box.top)
@@ -188,9 +215,18 @@ export function findSpills() {
       const b = placed[j]
       if (b.box.top >= a.box.bottom) break
       if (a.el.contains(b.el) || b.el.contains(a.el)) continue
+      if (a.over && b.over) continue
+      // A field's own button, such as the arrow that opens its list, lies in the field.
+      if ((a.over || b.over) && (a.el.matches('input') || b.el.matches('input'))) continue
+      if ((a.over && !a.over.contains(b.el)) || (b.over && !b.over.contains(a.el))) continue
       const both = meet(a.box, b.box)
       const by = Math.min(both.right - both.left, both.bottom - both.top)
-      if (by <= 3 || a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_CONTAINS) continue
+      // Lines of text stand close, so the boxes of two may touch by a few pixels.
+      if (
+        by <= (a.text || b.text ? 6 : 3) ||
+        a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_CONTAINS
+      )
+        continue
       const x = Math.min(innerWidth - 1, Math.max(0, (both.left + both.right) / 2))
       const y = Math.min(innerHeight - 1, Math.max(0, (both.top + both.bottom) / 2))
       const top = document.elementFromPoint(x, y)

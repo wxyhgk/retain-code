@@ -108,6 +108,7 @@ import { isMod, isWeb } from '@renderer/lib/platform'
 import { placeCaret, pressPoint, type CaretPoint } from '@renderer/lib/rename-caret'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { layoutStorage } from '@renderer/lib/storage'
+import { INSPECTOR_SQUEEZED, useTight } from '@renderer/lib/use-tight'
 import { cn } from '@renderer/lib/utils'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
@@ -127,6 +128,7 @@ const INSPECT_CACHE_MAX = 8
 const TIGHT_GROUP = isWeb ? undefined : '@max-[45rem]/top-bar:gap-0.5'
 const TIGHT_BUTTON = isWeb ? undefined : '@max-[45rem]/top-bar:px-1.5'
 const SAVE_WORD = isWeb ? '@max-[36rem]/top-bar:hidden' : '@max-[56rem]/top-bar:hidden'
+const MAIN_MIN_WIDTH = 440
 const inspectCache = new Map<string, ReturnType<typeof inspectWorkflowYaml>>()
 
 function inspectWorkflowYamlCached(text: string): ReturnType<typeof inspectWorkflowYaml> {
@@ -160,7 +162,9 @@ export default function WorkflowEditorPage({
   hostId: string | null
 }) {
   const { t, i18n } = useTranslation(['tasks', 'common', 'session'])
-  const narrow = useNarrowWindow()
+  const narrowWindow = useNarrowWindow()
+  const [tight, region] = useTight(MAIN_MIN_WIDTH + INSPECTOR_SQUEEZED)
+  const narrow = narrowWindow || tight
   const otherHosts = useOtherHosts()
   const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
   const projects = useProjectsStore((s) => s.projects)
@@ -922,7 +926,11 @@ export default function WorkflowEditorPage({
           >
             <Glyph icon={ArrowLeft02Icon} size={15} />
           </Button>
-          <Glyph icon={FlowIcon} size={15} className="shrink-0 text-(--control-on)" />
+          <Glyph
+            icon={FlowIcon}
+            size={15}
+            className="shrink-0 text-(--control-on) @max-[28rem]/top-bar:hidden"
+          />
           {editorReady && editingTitle ? (
             <input
               ref={titleInputRef}
@@ -950,7 +958,7 @@ export default function WorkflowEditorPage({
               title={workflowTitle}
               disabled={!editorReady || !!inspection.syntaxError}
               onClick={startTitleEdit}
-              className={cn(TITLE_NAME, 'mr-0 min-w-14')}
+              className={cn(TITLE_NAME, 'mr-0 min-w-8')}
             >
               <span className="truncate">{workflowTitle}</span>
               {dirty && <UnsavedDot />}
@@ -962,10 +970,14 @@ export default function WorkflowEditorPage({
                 type="button"
                 onClick={handleJumpFirstError}
                 title={allIssues[0]?.message}
+                aria-label={t('editor.errorCount', { count: totalErrors })}
                 className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border border-(--danger-border) bg-(--danger-tint) px-2 text-[calc(11px*var(--ui-scale))] font-medium whitespace-nowrap text-danger transition-opacity hover:opacity-85"
               >
-                <Glyph icon={Alert02Icon} size={11} />
-                <span>{t('editor.errorCount', { count: totalErrors })}</span>
+                <Glyph icon={Alert02Icon} size={11} className="@max-[30rem]/top-bar:hidden" />
+                <span className="@max-[42rem]/top-bar:hidden">
+                  {t('editor.errorCount', { count: totalErrors })}
+                </span>
+                <span className="tabular-nums @min-[42rem]/top-bar:hidden">{totalErrors}</span>
               </button>
             ) : (
               <span
@@ -1242,7 +1254,11 @@ export default function WorkflowEditorPage({
 
   if (narrow) {
     return (
-      <div data-kettu-region="workflow-editor" className="relative flex h-full min-h-0 flex-1">
+      <div
+        ref={region}
+        data-kettu-region="workflow-editor"
+        className="relative flex h-full min-h-0 flex-1"
+      >
         {leftSheet}
         {editorReady && narrowInspectorOpen && (
           <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
@@ -1251,35 +1267,39 @@ export default function WorkflowEditorPage({
     )
   }
 
-  if (!editorReady || !inspectorOpen) return leftSheet
-
   return (
-    <ResizablePanelGroup
-      data-kettu-region="workflow-editor"
-      orientation="horizontal"
-      defaultLayout={defaultLayout}
-      onLayoutChanged={onLayoutChanged}
-      className="h-full min-h-0 flex-1"
-    >
-      <ResizablePanel
-        id="workflow-editor-main"
-        minSize={440}
-        style={SHEET_PANEL}
-        className="flex min-w-0 flex-col"
-      >
-        <RowEndContext value={false}>{leftSheet}</RowEndContext>
-      </ResizablePanel>
-      <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
-      <ResizablePanel
-        id="workflow-editor-props"
-        defaultSize="372px"
-        minSize={312}
-        maxSize="46%"
-        style={SHEET_PANEL}
-        className="flex min-w-0 flex-col"
-      >
-        {rightSheet}
-      </ResizablePanel>
-    </ResizablePanelGroup>
+    <div ref={region} className="flex h-full min-h-0 min-w-0 flex-1">
+      {!editorReady || !inspectorOpen ? (
+        leftSheet
+      ) : (
+        <ResizablePanelGroup
+          data-kettu-region="workflow-editor"
+          orientation="horizontal"
+          defaultLayout={defaultLayout}
+          onLayoutChanged={onLayoutChanged}
+          className="h-full min-h-0 flex-1"
+        >
+          <ResizablePanel
+            id="workflow-editor-main"
+            minSize={MAIN_MIN_WIDTH}
+            style={SHEET_PANEL}
+            className="flex min-w-0 flex-col"
+          >
+            <RowEndContext value={false}>{leftSheet}</RowEndContext>
+          </ResizablePanel>
+          <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
+          <ResizablePanel
+            id="workflow-editor-props"
+            defaultSize="372px"
+            minSize={312}
+            maxSize="46%"
+            style={SHEET_PANEL}
+            className="flex min-w-0 flex-col"
+          >
+            {rightSheet}
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      )}
+    </div>
   )
 }

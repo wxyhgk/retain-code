@@ -164,6 +164,10 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
+  max-width: 100%;
+  padding: 0 12px;
+  overflow-wrap: anywhere;
+  text-align: center;
   color: var(--text-tertiary);
   font-size: var(--text-caption);
 }
@@ -362,6 +366,16 @@
   flex: none;
   background: var(--bg-subtle);
   color: var(--text-secondary);
+}
+
+/* It may name a computer and an agent, and then gives way before the row's own name does. */
+.k-rd-hub__row-title .k-rd-hub__pill {
+  display: block;
+  flex: 0 9 auto;
+  min-width: 0;
+  overflow: hidden;
+  line-height: calc(20px * var(--ui-scale));
+  text-overflow: ellipsis;
 }
 
 .k-rd-hub__pill--success {

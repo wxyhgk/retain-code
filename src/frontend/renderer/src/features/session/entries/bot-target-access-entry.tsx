@@ -299,7 +299,7 @@ function BotTargetAccessCard({
                 onClick={() => void submit('allow_once')}
               >
                 <Icon icon={Tick02Icon} size={14} />
-                {t('bots:targetAccess.allowOnce')}
+                <span className="min-w-0 truncate">{t('bots:targetAccess.allowOnce')}</span>
               </button>
             ) : (
               <>
@@ -310,9 +310,11 @@ function BotTargetAccessCard({
                   onClick={() => void submit('allow_permanent')}
                 >
                   <Icon icon={TickDouble02Icon} size={14} />
-                  {canPromoteProject
-                    ? t('bots:targetAccess.allowFolderPermanent')
-                    : t('bots:targetAccess.allowPermanent')}
+                  <span className="min-w-0 truncate">
+                    {canPromoteProject
+                      ? t('bots:targetAccess.allowFolderPermanent')
+                      : t('bots:targetAccess.allowPermanent')}
+                  </span>
                 </button>
                 {canPromoteProject && (
                   <button
@@ -322,7 +324,9 @@ function BotTargetAccessCard({
                     onClick={() => void submit('allow_permanent', { registerProject: true })}
                   >
                     <Icon icon={FolderAddIcon} size={14} />
-                    {t('bots:targetAccess.addAsProjectAndAllow')}
+                    <span className="min-w-0 truncate">
+                      {t('bots:targetAccess.addAsProjectAndAllow')}
+                    </span>
                   </button>
                 )}
               </>

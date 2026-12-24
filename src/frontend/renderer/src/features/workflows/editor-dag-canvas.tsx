@@ -840,7 +840,7 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
           <span
             style={{ transform: `translate(${lx}px, ${ly}px) translate(-50%, -50%)` }}
             className={cn(
-              'pointer-events-none absolute rounded-full px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium whitespace-nowrap shadow-(--thread-card-shadow)',
+              'pointer-events-none absolute max-w-60 truncate rounded-full px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium whitespace-nowrap shadow-(--thread-card-shadow)',
               back ? 'bg-(--warning-tint) text-warning' : 'bg-surface text-secondary',
             )}
           >

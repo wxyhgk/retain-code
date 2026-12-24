@@ -47,7 +47,7 @@ export function SubSessionStart({ sessionId }: { sessionId: string }) {
             parent: (
               <button
                 type="button"
-                className="rounded-sm font-medium text-primary decoration-border-strong underline-offset-3 outline-none hover:underline focus-ring"
+                className="rounded-sm text-left font-medium text-primary decoration-border-strong underline-offset-3 outline-none hover:underline focus-ring"
                 onClick={() => openSession(parent.id, parent.projectPath)}
               />
             ),
@@ -59,7 +59,7 @@ export function SubSessionStart({ sessionId }: { sessionId: string }) {
           aria-label={`${tc('controls.permissionMode')}: ${modeLabel}`}
           title={tc('controls.permissionMode')}
           className={cn(
-            'inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-caption font-medium',
+            'inline-flex max-w-2/5 shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-caption font-medium',
             look === 'full' ? 'bg-danger/10 text-danger' : 'text-secondary',
           )}
         >
@@ -69,7 +69,7 @@ export function SubSessionStart({ sessionId }: { sessionId: string }) {
             aria-hidden
             className="size-3 shrink-0"
           />
-          <span>{modeLabel}</span>
+          <span className="min-w-0 truncate">{modeLabel}</span>
         </span>
       )}
     </div>

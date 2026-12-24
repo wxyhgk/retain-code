@@ -26,6 +26,7 @@
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
   min-width: 0;
+  max-width: 100%;
   height: calc(24px * var(--ui-scale));
   padding: 0 10px 0 8px;
   border-radius: 999px;
@@ -34,6 +35,9 @@
   font-weight: var(--weight-medium);
   color: var(--text);
   white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__layer > svg {
+  flex: none;
 }
 :is(.kettu-settings, .kettu-sd) .k-mem__actions {
   display: flex;

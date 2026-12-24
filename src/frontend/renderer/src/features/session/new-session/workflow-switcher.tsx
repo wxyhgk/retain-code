@@ -168,7 +168,7 @@ export function WorkflowSwitcher({
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5 text-small text-tertiary tabular-nums">
                         {stepCount > 0 && (
-                          <span className="group-hover/wfrow:hidden">
+                          <span>
                             {t('newSession.workflow.stepCountShort', { count: stepCount })}
                           </span>
                         )}
@@ -186,7 +186,7 @@ export function WorkflowSwitcher({
                         setOpen(false)
                         openWorkflowEditor(entry.id, hostId)
                       }}
-                      className="mr-1.5 hidden h-6 shrink-0 items-center gap-1 rounded-md bg-subtle px-2 text-small font-medium text-secondary hover:bg-surface hover:text-primary group-hover/wfrow:inline-flex"
+                      className="mr-1.5 hidden h-6 shrink-0 items-center gap-1 rounded-md bg-subtle px-2 text-small font-medium text-secondary opacity-0 group-hover/wfrow:opacity-100 hover:bg-surface [@media(hover:hover)]:inline-flex hover:text-primary focus-visible:opacity-100"
                     >
                       <Glyph icon={PencilEdit02Icon} size={11} />
                       <span>{t('newSession.workflow.editSchema')}</span>

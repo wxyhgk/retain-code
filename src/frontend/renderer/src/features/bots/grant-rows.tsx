@@ -689,10 +689,12 @@ function PickItem({
       {mark}
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
         <span className="truncate">{name}</span>
-        {hint && <span className="min-w-0 shrink-3 truncate text-muted-foreground">{hint}</span>}
+        {hint && <span className="min-w-0 shrink-9999 truncate text-muted-foreground">{hint}</span>}
       </span>
       {added && (
-        <span className="ml-auto pl-4 text-xs text-muted-foreground">{t('grants.added')}</span>
+        <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
+          {t('grants.added')}
+        </span>
       )}
     </ComboboxItem>
   )

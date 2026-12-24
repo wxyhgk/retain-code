@@ -65,9 +65,7 @@ export function WorkflowApprovedNotice({
         <AlertDescription className="col-start-2 text-small text-danger">{error}</AlertDescription>
       )}
       {!gone && (
-        <AlertAction
-          className={cn('flex gap-1.5', hasDetail ? 'top-2' : 'top-1/2 -translate-y-1/2')}
-        >
+        <AlertAction className={hasDetail ? undefined : 'self-center'}>
           {workflow.saved && (
             <Button size="xs" variant="ghost" disabled={busy} onClick={undo}>
               {t('thread.undoWorkflow')}

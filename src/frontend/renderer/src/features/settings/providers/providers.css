@@ -70,6 +70,15 @@
   justify-content: flex-end;
 }
 
+/* A cell of the list cuts what it holds, so no column runs into the next. */
+.kmp-tr > :is(.kmp-tr__models, .kmp-r) {
+  min-width: 0;
+}
+.kmp-tr > :is(.kmp-tr__models, .kmp-r) :is(.kmp-st, .kmp-faint, .kmp-num, .kmp-bal__age, button) {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* Status indicator: 6px dot + label */
 .kmp-st {
   display: inline-flex;

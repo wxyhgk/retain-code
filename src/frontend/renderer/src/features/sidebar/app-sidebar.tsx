@@ -1226,8 +1226,8 @@ const SingleHostProjects = memo(function SingleHostProjects({
       className="ui-as-side__label kettu-projects-label"
       data-menu={viewOpen || labelMenuOpen || undefined}
     >
-      <span className="inline-flex min-w-0 items-baseline">
-        <span>{t('nav.projects')}</span>
+      <span className="inline-flex max-w-1/2 shrink-0 items-baseline">
+        <span className="truncate">{t('nav.projects')}</span>
         {own.length > 0 && <span className="kettu-projects-label__count">{own.length}</span>}
       </span>
       <FilterChip />
@@ -1489,7 +1489,10 @@ export const HostSection = memo(function HostSection({
         <MenuGlyph icon={FolderAddIcon} />
         {t('nav.openProject')}
       </DropdownMenuItem>
-      <DropdownMenuItem onClick={() => openSessionImportDialog({ scope: 'all', hostId })}>
+      <DropdownMenuItem
+        data-import-sessions-trigger=""
+        onClick={() => openSessionImportDialog({ scope: 'all', hostId })}
+      >
         <MenuGlyph icon={InboxDownloadIcon} />
         {t('rowMenu.importSessions')}
       </DropdownMenuItem>

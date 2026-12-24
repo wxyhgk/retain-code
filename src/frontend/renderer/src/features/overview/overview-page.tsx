@@ -158,6 +158,7 @@ import {
   type ReviewFilterKind,
 } from './use-overview'
 import './overview.css'
+import './overview-bounds.css'
 
 const glideQueue = pageGlide('.k-ov-q-row', '[data-selected], [data-checked]')
 
@@ -2206,7 +2207,7 @@ export default function OverviewPage() {
           </span>
           <h1 className="k-ov-topbar__title">{t('title')}</h1>
           {namesHosts && !isWeb && hostMenuItems.length > 0 && (
-            <div>
+            <div className="k-ov-topbar__host">
               <Dropdown
                 align="start"
                 items={hostMenuItems}
@@ -2910,17 +2911,19 @@ function SourceBar({
       <div className="k-ov-source-bar__meta">
         <span className="k-ov-source-bar__agent">
           {mark}
-          <span>{agentLabel}</span>
+          <span className="truncate" title={agentLabel}>
+            {agentLabel}
+          </span>
         </span>
         {sessionTitle && (
-          <>
+          <span className="k-ov-source-bar__fact">
             <span className="k-ov-source-bar__sep" aria-hidden="true">
               ·
             </span>
             <span className="truncate" dir="auto" title={sessionTitle}>
               {sessionTitle}
             </span>
-          </>
+          </span>
         )}
         {branch && (
           <span className="k-ov-branch-chip k-ov-mono" title={branch}>
@@ -2929,17 +2932,21 @@ function SourceBar({
           </span>
         )}
         {hostLabel && (
-          <>
+          <span className="k-ov-source-bar__fact">
             <span className="k-ov-source-bar__sep" aria-hidden="true">
               ·
             </span>
-            <span>{hostLabel}</span>
-          </>
+            <span className="truncate" title={hostLabel}>
+              {hostLabel}
+            </span>
+          </span>
         )}
-        <span className="k-ov-source-bar__sep" aria-hidden="true">
-          ·
+        <span className="k-ov-source-bar__fact">
+          <span className="k-ov-source-bar__sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="k-ov-num truncate">{timeText}</span>
         </span>
-        <span className="k-ov-num">{timeText}</span>
       </div>
       <div className="k-ov-source-bar__actions">
         <Button variant="ghost" size="xs" aria-keyshortcuts="E" onClick={onOpen}>

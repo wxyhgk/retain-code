@@ -94,7 +94,7 @@ function FoldedMenu({ options, ...rest }: OptionControls) {
             type="button"
             aria-label={t('controls.options')}
             title={t('controls.options')}
-            className="ui-ccc__approval kettu-option kettu-option--rest"
+            className="ui-ccc__approval kettu-option kettu-option--rest shrink-0!"
           />
         }
       >

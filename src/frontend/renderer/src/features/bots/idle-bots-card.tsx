@@ -6,6 +6,7 @@ import { ArrowRight01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BotView } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
+import { Cells } from '@renderer/components/ui/cells'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Dialog,
@@ -36,7 +37,7 @@ function IdleAvatarStack({ bots, onOpen }: { bots: readonly BotView[]; onOpen: (
   const hidden = bots.length > STACK ? bots.length - (STACK - 1) : 0
   return (
     <span
-      className="relative flex shrink-0 items-center"
+      className="relative flex min-w-0 items-center"
       style={{ '--disc': `${AVATAR_SIZE + 4}px` } as CSSProperties}
     >
       {bots.map((bot, index) => {
@@ -50,7 +51,7 @@ function IdleAvatarStack({ bots, onOpen }: { bots: readonly BotView[]; onOpen: (
               render={
                 <span
                   className={cn(
-                    'relative grid h-(--disc) shrink-0 place-items-center rounded-full bg-(--shell-card) motion-safe:transition-[margin-left,width,opacity,translate] motion-safe:duration-(--duration-slow) motion-safe:ease-standard',
+                    'relative flex h-(--disc) min-w-0 items-center motion-safe:transition-[margin-left,width,opacity,translate] motion-safe:duration-(--duration-slow) motion-safe:ease-standard',
                     folded
                       ? 'w-0 overflow-hidden opacity-0 group-hover/card:ml-0.75 group-focus-within/card:ml-0.75 group-hover/card:w-(--disc) group-focus-within/card:w-(--disc) group-hover/card:overflow-visible group-focus-within/card:overflow-visible group-hover/card:opacity-100 group-focus-within/card:opacity-100'
                       : cn(
@@ -59,11 +60,15 @@ function IdleAvatarStack({ bots, onOpen }: { bots: readonly BotView[]; onOpen: (
                             '-ml-2.25 group-hover/card:ml-0.75 group-focus-within/card:ml-0.75',
                         ),
                     'motion-safe:group-hover/card:hover:-translate-y-px',
+                    index === bots.length - 1 && 'shrink-0',
                   )}
                 />
               }
             >
-              <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={AVATAR_SIZE} />
+              {/* Tight avatars lie over each other: the row's width shrinks, never the avatar. */}
+              <span className="grid size-(--disc) shrink-0 place-items-center rounded-full bg-(--shell-card)">
+                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={AVATAR_SIZE} />
+              </span>
             </TooltipTrigger>
             <TooltipContent sideOffset={16}>{bot.name}</TooltipContent>
           </Tooltip>
@@ -120,21 +125,24 @@ export function IdleBotsCard({ bots }: { bots: readonly BotView[] }) {
           onClick={() => setOpen(true)}
           className="absolute inset-0 rounded-xl outline-none"
         />
-        <div className="pointer-events-none relative flex min-h-11 items-center gap-2.5 py-2 pr-2 pl-2.5">
-          <span className="pointer-events-auto relative flex shrink-0">
-            <IdleAvatarStack bots={bots} onOpen={() => setOpen(true)} />
-          </span>
-          <span
-            className={cn(
-              'flex min-w-0 flex-1 flex-col',
-              bots.length > STACK &&
-                'motion-safe:transition-opacity motion-safe:duration-(--duration-fast) group-focus-within/card:opacity-0 group-hover/card:opacity-0',
-            )}
-          >
-            <span className="truncate text-control font-medium text-(--shell-ink)">{title}</span>
-            <span className="truncate text-small text-(--shell-muted)">{note}</span>
-          </span>
-          <span className="pointer-events-auto relative flex shrink-0">
+        <Cells
+          className="pointer-events-none relative min-h-11 gap-x-2.5 py-2 pr-2 pl-2.5"
+          keep={['end']}
+          cell={{ start: 'pointer-events-auto relative', end: 'pointer-events-auto relative' }}
+          start={<IdleAvatarStack bots={bots} onOpen={() => setOpen(true)} />}
+          center={
+            <span
+              className={cn(
+                'flex min-w-0 flex-1 flex-col',
+                bots.length > STACK &&
+                  'motion-safe:transition-opacity motion-safe:duration-(--duration-fast) group-focus-within/card:opacity-0 group-hover/card:opacity-0',
+              )}
+            >
+              <span className="truncate text-control font-medium text-(--shell-ink)">{title}</span>
+              <span className="truncate text-small text-(--shell-muted)">{note}</span>
+            </span>
+          }
+          end={
             <Button
               size="icon-xs"
               variant="ghost"
@@ -144,8 +152,8 @@ export function IdleBotsCard({ bots }: { bots: readonly BotView[] }) {
             >
               <Glyph icon={ArrowRight01Icon} size={14} />
             </Button>
-          </span>
-        </div>
+          }
+        />
         <div className="relative px-2.5 pb-2.25">
           <Button size="sm" onClick={() => setOpen(true)} className="w-full rounded-lg">
             {t('idle.review')}

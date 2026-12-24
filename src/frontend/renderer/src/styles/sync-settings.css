@@ -237,6 +237,15 @@
   margin-top: 4px;
 }
 
+/* A plugin's id, a command or a device's name can be one long word. */
+.ks-gate-card,
+.ks-handoff-top,
+.ks-peer-row,
+.ks-snap-row,
+.ks-diff-col__head {
+  overflow-wrap: anywhere;
+}
+
 .ks-gate-card {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);

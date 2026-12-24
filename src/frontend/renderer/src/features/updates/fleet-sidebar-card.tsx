@@ -548,11 +548,11 @@ function FleetReviewPopover({
   return (
     <div className="flex flex-col">
       <div className="flex items-center px-3 py-2.5 shadow-[inset_0_calc(var(--hairline)*-1)_0_var(--border-subtle)]">
-        <PopoverTitle className="flex flex-1 items-center gap-2 text-control leading-4 font-semibold">
+        <PopoverTitle className="flex min-w-0 flex-1 items-center gap-2 text-control leading-4 font-semibold">
           {view.state === 'updating' && <TurnDots phase="working" />}
-          {view.title}
+          <span className="truncate">{view.title}</span>
         </PopoverTitle>
-        <div className="flex items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2.5 pl-2.5">
           {highestTargetVersion && kettuProgram && (
             <button
               type="button"
@@ -682,9 +682,14 @@ function FleetReviewPopover({
                 <UpdateMark agentId={program.agentId} size={18} />
               )}
               <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                <span className="truncate font-medium text-primary">{program.name}</span>
+                <span className="max-w-32 shrink-0 truncate font-medium text-primary">
+                  {program.name}
+                </span>
                 {(program.versionsText ?? program.version) && (
-                  <span className="shrink-0 font-mono text-caption text-tertiary tabular">
+                  <span
+                    title={program.versionsText ?? program.version ?? undefined}
+                    className="min-w-0 truncate font-mono text-caption text-tertiary tabular"
+                  >
                     {program.versionsText ?? program.version}
                   </span>
                 )}
@@ -718,7 +723,10 @@ function FleetReviewPopover({
                 </div>
               ) : (
                 <>
-                  <span className="max-w-36 shrink-0 truncate text-small text-tertiary">
+                  <span
+                    title={program.hosts.join(t('fleet.hostSeparator'))}
+                    className="max-w-22 shrink-0 truncate text-small text-tertiary"
+                  >
                     {program.hosts.join(t('fleet.hostSeparator'))}
                   </span>
                   {program.id === 'kettu' && skippable.length > 0 && (

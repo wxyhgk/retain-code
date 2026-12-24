@@ -272,9 +272,9 @@ function RoundState({
   const { t } = useTranslation('tasks')
   if (backward && round.state === 'done') {
     return (
-      <Badge variant="warning">
+      <Badge variant="warning" className="max-w-2/5">
         <Glyph icon={ArrowTurnBackwardIcon} size={12} />
-        {outcome}
+        <span className="truncate">{outcome}</span>
       </Badge>
     )
   }
@@ -289,9 +289,9 @@ function RoundState({
   switch (round.state) {
     case 'done':
       return (
-        <Badge variant="success">
+        <Badge variant="success" className="max-w-2/5">
           <Glyph icon={Tick02Icon} size={12} />
-          {outcome ?? t('state.done')}
+          <span className="truncate">{outcome ?? t('state.done')}</span>
         </Badge>
       )
     case 'stopped':
@@ -369,12 +369,14 @@ function Upcoming({ view }: { view: TaskView }) {
       {next.map((step, i) => {
         const remoteHost = stepHostLabel(view, step.id)
         return (
-          <span key={step.id} className="inline-flex items-center gap-1.5">
+          <span key={step.id} className="inline-flex max-w-full items-center gap-1.5">
             {i > 0 && <span aria-hidden>→</span>}
-            <span className="text-(--thread-muted)">{stepTitle(view.workflow, step.id)}</span>
+            <span className="min-w-0 truncate text-(--thread-muted)">
+              {stepTitle(view.workflow, step.id)}
+            </span>
             {remoteHost && (
-              <Badge variant="neutral" className="font-normal">
-                {remoteHost}
+              <Badge variant="neutral" className="max-w-32 font-normal">
+                <span className="truncate">{remoteHost}</span>
               </Badge>
             )}
             {(step.by === 'you' || step.youReview) && (

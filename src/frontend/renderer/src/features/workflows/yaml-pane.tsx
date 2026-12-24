@@ -272,7 +272,11 @@ export function YamlPane({
                   onClick={() => jumpToIssue(issue.at)}
                   className="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]"
                 >
-                  {issue.at && <code className="shrink-0 font-mono opacity-80">{issue.at}</code>}
+                  {issue.at && (
+                    <code className="max-w-2/5 shrink-0 truncate font-mono opacity-80">
+                      {issue.at}
+                    </code>
+                  )}
                   <span className="min-w-0 truncate">{issue.message}</span>
                 </button>
               </li>

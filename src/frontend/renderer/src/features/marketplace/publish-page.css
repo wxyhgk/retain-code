@@ -229,7 +229,7 @@ button.pp-pop__r {
 /* ── Source tags and dashed blocks ────────────────────────────────────────── */
 .pp-src {
   display: inline-flex;
-  flex: none;
+  max-width: 100%;
   align-items: center;
   gap: 4px;
   padding: 1px 6px;
@@ -237,10 +237,14 @@ button.pp-pop__r {
   font-size: calc(11.5px * var(--ui-scale));
   line-height: calc(17px * var(--ui-scale));
   font-weight: 500;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   vertical-align: middle;
   color: var(--text-secondary);
   background: var(--bg-subtle);
+}
+
+.pp-src > svg {
+  flex: none;
 }
 
 .pp-src[data-k='machine'] {
@@ -372,6 +376,7 @@ button.pp-pop__r {
 
 /* ── The hero, edited in place ────────────────────────────────────────────── */
 .pp-hero h1 {
+  flex-wrap: wrap;
   overflow-wrap: anywhere;
 }
 
@@ -485,7 +490,7 @@ button.pp-pop__r {
   display: grid;
   grid-template-columns:
     18px minmax(calc(110px * var(--ui-scale)), calc(160px * var(--ui-scale)))
-    1fr auto;
+    minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
@@ -502,6 +507,7 @@ button.pp-pop__r {
 }
 
 .pp-use__r > small {
+  overflow-wrap: anywhere;
   font-size: calc(12px * var(--ui-scale));
   color: var(--thread-muted);
 }

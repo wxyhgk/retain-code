@@ -70,7 +70,13 @@ const Row = memo(function Row({
         const cell = cellOf(row, column)
         const value = cell && <Value value={cell.value} style={column} />
         const text =
-          cell?.tone === undefined ? value : <Badge variant={TONES[cell.tone]}>{value}</Badge>
+          cell?.tone === undefined ? (
+            value
+          ) : (
+            <Badge variant={TONES[cell.tone]}>
+              <span className="truncate">{value}</span>
+            </Badge>
+          )
         return (
           <td
             key={column.key}

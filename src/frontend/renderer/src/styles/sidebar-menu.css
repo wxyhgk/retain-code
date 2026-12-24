@@ -84,8 +84,11 @@
   text-overflow: ellipsis;
 }
 .kettu-menu-what__where {
+  max-width: 60%;
   margin-left: auto;
   flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kettu-menu-thumb {
@@ -142,8 +145,13 @@
 .kettu-ab-view__head > .kettu-filter-chip {
   margin-right: auto;
 }
+/* The heading keeps its name: the chip gives way first. */
 .kettu-ab-view__head:has(> .kettu-filter-chip) > .kettu-ab-view__toggle {
-  flex: 0 1 auto;
+  flex: none;
+  max-width: 50%;
+}
+.kettu-filter-chip + .kettu-projects-state {
+  margin-left: 6px;
 }
 
 /* R1 on the classic Projects label: name (and chip) at rest; More and Open project… on hover. */

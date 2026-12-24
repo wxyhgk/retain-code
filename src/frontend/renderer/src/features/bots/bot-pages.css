@@ -1,4 +1,5 @@
 /* New Bot and a Bot's settings, on Settings' cards and rows. */
+@import './bot-bounds.css';
 
 /* ---------- New Bot ---------- */
 
@@ -280,10 +281,11 @@
     var(--card-shadow),
     inset 0 0 0 var(--border-width) var(--border-strong);
 }
-.kbn-role__foot > span:first-child {
+.kbn-role__foot > button,
+.kbn-role__foot > span:first-child:has(+ span) {
   flex: none;
 }
-.kbn-role__foot > span:last-child {
+.kbn-role__foot > span + span {
   text-align: right;
 }
 .kbn-role__foot {
@@ -377,9 +379,10 @@
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
   width: 100%;
-  height: calc(44px * var(--ui-scale));
-  padding: 0 16px;
+  min-height: calc(44px * var(--ui-scale));
+  padding: 8px 16px;
   font-size: var(--ui-size);
+  text-align: left;
   color: var(--text-secondary);
   transition: color var(--duration-sm) ease;
 }
@@ -663,7 +666,12 @@
   padding: 8px;
   box-shadow: inset 0 var(--hairline) 0 var(--line-strong);
 }
+.kbg-pop__foot > :not(.kbg-pop__level, .kbg-pop__gap) {
+  flex-shrink: 0;
+}
 .kbg-pop__level {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--text-small);
   color: var(--text-tertiary);
   white-space: nowrap;
@@ -791,6 +799,10 @@
 .kbs .kbs-toc__nav .ui-as-side__item:hover:not([aria-current='page']) {
   background: none;
 }
+/* The dot takes the room before both, so it stands beside the count and not halfway to it. */
+.kbs-toc__nav .kettu-settings__dot + .ui-as-side__count {
+  margin-left: 0;
+}
 .kbs-content {
   min-width: 0;
   display: flex;
@@ -870,6 +882,8 @@
 }
 .kbm-pair {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--space-3);
 }
@@ -880,10 +894,14 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
 }
 .kbm-chip {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: min(100%, 280px * var(--ui-scale));
   gap: calc(6px * var(--spacing-scale));
   height: calc(26px * var(--ui-scale));
   padding: 0 4px 0 5px;
@@ -895,6 +913,7 @@
 }
 .kbm-chip__x {
   display: grid;
+  flex: none;
   place-items: center;
   width: 18px;
   height: 18px;
@@ -1194,7 +1213,7 @@
   display: flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  height: calc(28px * var(--ui-scale));
+  min-height: calc(28px * var(--ui-scale));
   padding: 0 8px;
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
@@ -3710,6 +3729,10 @@ button.kbs-crumb:hover {
   opacity: clamp(0, calc((var(--kbp-y, 0) - var(--kbp-th, 1000) - 2) / 4), 1);
   pointer-events: none;
 }
+/* Three equal parts of the narrow column, each with a mark, a word and a count. */
+.kbp-seg .ui-segc.ui-segc[data-size='lg'] {
+  --ui-segc-px: 6px;
+}
 .kbp-seg .ui-segc__count,
 .kbp-seg .ui-segc__opt[data-active] .ui-segc__count {
   margin-left: 2px;
@@ -3743,6 +3766,9 @@ button.kbs-crumb:hover {
   font-weight: var(--weight-semibold);
   color: var(--fill-ink);
   text-align: left;
+}
+.kbp-grp-v__h > :is(span:first-child, em) {
+  flex: none;
 }
 .kbp-grp-v__h em {
   font-style: normal;
@@ -3781,7 +3807,10 @@ button.kbs-crumb:hover {
   color: var(--fill-ink);
 }
 .kbp-grp-v__hint {
+  overflow: hidden;
+  min-width: 0;
   margin-left: auto;
+  text-overflow: ellipsis;
   font-size: var(--text-small);
   font-weight: var(--weight-normal);
   color: var(--text-tertiary);
@@ -3937,15 +3966,17 @@ button.kbs-crumb:hover {
   white-space: nowrap;
   transition: color calc(110ms * var(--motion-scale)) ease;
 }
+/* It keeps its room while hidden, so pointing at a row moves neither its time nor its title. */
 .kbp-trow__jump {
-  display: none;
+  display: inline-flex;
   flex: none;
   align-items: center;
   color: var(--text-secondary);
+  opacity: 0;
 }
 .kbp-trow:hover .kbp-trow__jump,
 .kbp-trow:focus-within .kbp-trow__jump {
-  display: inline-flex;
+  opacity: 1;
 }
 .kbp-trow__slot {
   position: relative;
@@ -4285,7 +4316,9 @@ button.kbs-crumb:hover {
 }
 .kbp-foot-v__link {
   display: inline-flex;
-  flex: none;
+  /* A long name in it is cut before the words beside it. */
+  flex: 0 99 auto;
+  min-width: 0;
   align-items: center;
   gap: var(--space-1);
   height: calc(24px * var(--ui-scale));
@@ -4298,6 +4331,10 @@ button.kbs-crumb:hover {
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
+}
+.kbp-foot-v__link > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .kbp-foot-v__link:hover,
 .kbp-foot-v__link[data-open] {

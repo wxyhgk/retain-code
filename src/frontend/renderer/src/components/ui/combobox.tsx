@@ -293,7 +293,7 @@ function ComboboxLabel({ className, ...props }: ComboboxPrimitive.GroupLabel.Pro
     <ComboboxPrimitive.GroupLabel
       data-slot="combobox-label"
       className={cn(
-        'flex h-6.5 items-center px-2 text-small font-medium text-muted-foreground',
+        'flex min-h-6.5 items-center px-2 text-small font-medium wrap-anywhere text-muted-foreground',
         className,
       )}
       {...props}

@@ -543,7 +543,7 @@ export function PermissionEntry({
                 type="button"
                 className="ui-prc__btn ks-permission__other"
                 disabled={busy}
-                title={option.description}
+                title={option.description || plainName(option.name)}
                 onClick={() => void respond(option)}
               >
                 {answering === option.id && (
@@ -554,11 +554,13 @@ export function PermissionEntry({
                     className="size-3.5"
                   />
                 )}
-                {option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
-                  ? t('permission.card.allowBotMcp')
-                  : option.id === KETTU_ALLOW_SESSION_OPTION_ID
-                    ? t('permission.card.allowSession')
-                    : plainName(option.name)}
+                <span className="min-w-0 truncate">
+                  {option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
+                    ? t('permission.card.allowBotMcp')
+                    : option.id === KETTU_ALLOW_SESSION_OPTION_ID
+                      ? t('permission.card.allowSession')
+                      : plainName(option.name)}
+                </span>
               </button>
             ))}
             trailingActions={rest.map((s) => (
@@ -580,7 +582,7 @@ export function PermissionEntry({
                 ) : (
                   <Icon icon={TickDouble02Icon} size={14} />
                 )}
-                {allowWords(s)}
+                <span className="min-w-0 truncate">{allowWords(s)}</span>
               </button>
             ))}
             labels={labels}

@@ -6,7 +6,6 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
-import { cn } from '@renderer/lib/utils'
 
 /** A session or a start that failed on such an account: Kettu's message and the way out. */
 export function AccountMovedAlert({
@@ -27,17 +26,11 @@ export function AccountMovedAlert({
 }) {
   const { t } = useTranslation(['session', 'common'])
   return (
-    <Alert
-      variant="warning"
-      className={cn(
-        onRetry ? 'has-data-[slot=alert-action]:pr-56' : 'has-data-[slot=alert-action]:pr-40',
-        className,
-      )}
-    >
+    <Alert variant="warning" className={className}>
       <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
       <AlertTitle>{t('view.accountMoved', { agent })}</AlertTitle>
       <AlertDescription data-selectable="">{message}</AlertDescription>
-      <AlertAction className="flex gap-1.5">
+      <AlertAction>
         {onRetry && (
           <Button size="xs" variant="outline" onClick={onRetry}>
             {t('common:actions.retry')}

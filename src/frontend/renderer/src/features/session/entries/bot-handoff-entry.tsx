@@ -61,10 +61,10 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
         <button
           type="button"
           onClick={() => openBot(entry.botId)}
-          className="kbh-gr focus-ring shrink-0 rounded-sm outline-none hover:underline"
+          className="kbh-gr focus-ring max-w-1/2 shrink-0 rounded-sm outline-none hover:underline"
         >
           <BotAvatar avatar={avatar} name={entry.botName} botId={entry.botId} size={14} />
-          <b>{entry.botName}</b>
+          <b className="min-w-0 truncate">{entry.botName}</b>
         </button>
         <span className="min-w-0 truncate" title={entry.prompt}>
           · {entry.prompt}

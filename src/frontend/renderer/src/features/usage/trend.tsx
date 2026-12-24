@@ -323,7 +323,9 @@ function TrendDrawing({
             const item = (
               <>
                 <i style={{ background: color(id) }} />
-                {usageAgentName(id, series)}
+                <span className="min-w-0 truncate" title={usageAgentName(id, series)}>
+                  {usageAgentName(id, series)}
+                </span>
                 <b className="k-num">{format(totals[id] ?? 0)}</b>
               </>
             )

@@ -22,7 +22,7 @@ export function Badges({ badges }: { badges?: PluginViewBadge[] }) {
     <>
       {badges.map((badge, i) => (
         <Badge key={i} variant={TONES[badge.tone ?? 'neutral']}>
-          {badge.text}
+          <span className="truncate">{badge.text}</span>
         </Badge>
       ))}
     </>
@@ -43,13 +43,14 @@ export function ActionButton({
   return (
     <Button
       size="sm"
+      className="max-w-full"
       variant={action.destructive ? 'destructive-outline' : action.primary ? 'default' : 'outline'}
       title={action.description}
       disabled={action.disabled || handle.busy !== null}
       onClick={() => handle.run(action, extra)}
     >
       {running ? <Spinner className="size-3.5" /> : <ViewGlyphInline icon={action.icon} />}
-      {action.label}
+      <span className="truncate">{action.label}</span>
     </Button>
   )
 }

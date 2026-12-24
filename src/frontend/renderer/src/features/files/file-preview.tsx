@@ -992,7 +992,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
   if (file.error && file.content) {
     return (
       <Bar tone="error">
-        <span className="min-w-0 flex-1">
+        <span className="min-w-40 flex-1">
           {file.missing ? t('preview.missing') : t('preview.readFailed', { message: file.error })}
         </span>
         <NextStep projectPath={projectPath} file={file} small />
@@ -1021,7 +1021,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
     return (
       <>
         <Bar tone="notice">
-          <span className="min-w-0 flex-1">{notice}</span>
+          <span className="min-w-40 flex-1">{notice}</span>
           {file.clashes !== null && (
             <button
               type="button"
@@ -1078,7 +1078,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
         </Bar>
         {extraSaveError && (
           <Bar tone="error">
-            <span className="min-w-0 flex-1">
+            <span className="min-w-40 flex-1">
               {t('preview.saveFailed', { message: extraSaveError })}
             </span>
           </Bar>
@@ -1089,7 +1089,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
   if (file.saveError) {
     return (
       <Bar tone="error">
-        <span className="min-w-0 flex-1">
+        <span className="min-w-40 flex-1">
           {t('preview.saveFailed', { message: file.saveError })}
         </span>
       </Bar>
@@ -1099,7 +1099,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
     const agent = agentName(file.agent.agentId, hostOfPath(projectPath))
     return (
       <Bar tone="muted">
-        <span className="min-w-0 flex-1">{t('preview.agentFile', { agent })}</span>
+        <span className="min-w-40 flex-1">{t('preview.agentFile', { agent })}</span>
       </Bar>
     )
   }
@@ -1107,7 +1107,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
     const used = file.content.encoding?.used
     return (
       <Bar tone="muted">
-        <span className="min-w-0 flex-1">
+        <span className="min-w-40 flex-1">
           {used && used !== 'utf-8'
             ? t('preview.readOnlyEncoding', { encoding: TEXT_ENCODING_NAMES[used] })
             : t('preview.readOnly')}
@@ -1181,7 +1181,7 @@ export function LargeHtmlBanner({ size, onDismiss }: { size: number; onDismiss: 
   return (
     <div role="status" data-large-html-banner="" className="kp-doc__note" data-tone="warning">
       <PaneIcon icon={Alert02Icon} size={14} />
-      <span className="min-w-0 flex-1">{t('preview.largeHtmlNotice', { size: bytes(size) })}</span>
+      <span className="min-w-40 flex-1">{t('preview.largeHtmlNotice', { size: bytes(size) })}</span>
       <button
         type="button"
         data-large-html-dismiss=""

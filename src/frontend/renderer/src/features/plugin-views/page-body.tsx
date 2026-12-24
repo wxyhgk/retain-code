@@ -158,7 +158,9 @@ function Stats({ block }: { block: PluginStatsBlock }) {
           {(stat.change || stat.note) && (
             <dd>
               {stat.change && (
-                <Badge variant={TONES[stat.change.tone ?? 'neutral']}>{stat.change.text}</Badge>
+                <Badge variant={TONES[stat.change.tone ?? 'neutral']}>
+                  <span className="truncate">{stat.change.text}</span>
+                </Badge>
               )}
               {stat.note && <small>{stat.note}</small>}
             </dd>
@@ -241,7 +243,9 @@ function Fields({ block }: { block: PluginFieldsBlock }) {
             <dd data-mono={item.mono || undefined}>
               {item.tone ? (
                 <Badge variant={TONES[item.tone]}>
-                  <Value value={item.value} style={item} />
+                  <span className="truncate">
+                    <Value value={item.value} style={item} />
+                  </span>
                 </Badge>
               ) : (
                 <Value value={item.value} style={item} />

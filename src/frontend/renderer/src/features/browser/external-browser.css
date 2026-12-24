@@ -281,6 +281,7 @@
 }
 
 .k-ext-card {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: calc(10px * var(--spacing-scale));

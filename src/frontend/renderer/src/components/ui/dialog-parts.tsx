@@ -37,7 +37,7 @@ export function DialogLedger({
   return (
     <dl
       className={cn(
-        'm-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3.5 gap-y-2 rounded-[10px] bg-(--dialog-well) px-3.5 py-3',
+        'm-0 grid grid-cols-[fit-content(45%)_minmax(0,1fr)] gap-x-3.5 gap-y-2 rounded-[10px] bg-(--dialog-well) px-3.5 py-3',
         className,
       )}
     >
@@ -45,7 +45,7 @@ export function DialogLedger({
         <React.Fragment key={row.label}>
           <dt
             className={cn(
-              'm-0 text-hint leading-5 font-medium whitespace-nowrap',
+              'm-0 text-hint leading-5 font-medium wrap-anywhere',
               row.tone === 'gone' ? 'text-(--button-danger-fg)' : 'text-(--shell-muted)',
             )}
           >
@@ -114,7 +114,9 @@ export function DialogListItem({
         {children}
       </span>
       {meta != null && (
-        <span className="ml-auto shrink-0 text-hint leading-5 text-(--shell-muted)">{meta}</span>
+        <span className="ml-auto max-w-1/2 shrink-0 truncate text-hint leading-5 text-(--shell-muted)">
+          {meta}
+        </span>
       )}
     </>
   )
@@ -174,7 +176,9 @@ export function DialogOption({
         className="mt-0.5"
       />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-ui leading-5 font-medium text-(--shell-ink)">{label}</span>
+        <span className="text-ui leading-5 font-medium wrap-anywhere text-(--shell-ink)">
+          {label}
+        </span>
         {hint != null && (
           <span className="text-hint leading-4.5 wrap-anywhere text-(--shell-muted) [&_code]:rounded-[5px] [&_code]:bg-(--dialog-well) [&_code]:px-1.25 [&_code]:py-0.25 [&_code]:font-mono [&_code]:text-hint [&_code]:text-(--shell-ink)">
             {hint}
@@ -215,7 +219,7 @@ export function DialogNote({
     <div
       role={role ?? (tone === 'danger' ? 'alert' : undefined)}
       className={cn(
-        'flex items-start gap-2 rounded-[10px] px-3 py-2.25 text-hint leading-4.5',
+        'flex items-start gap-2 rounded-[10px] px-3 py-2.25 text-hint leading-4.5 wrap-anywhere',
         NOTE_TONE[tone],
         className,
       )}

@@ -1,0 +1,79 @@
+/* What keeps the words of Overview's bars and cards inside them. */
+
+.k-ov-topbar__title {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+/*
+ * The computer's name gives way first, then the page's, so neither reaches the tabs. Its
+ * share is so large that the page's name loses no part of a pixel, which would cut it short.
+ */
+.k-ov-topbar__host {
+  display: flex;
+  flex: 0 9999 auto;
+  min-width: calc(44px * var(--ui-scale));
+}
+
+.k-ov-topbar__host > .ui-as-anchor {
+  min-width: 0;
+}
+
+.k-ov-host-btn > svg {
+  flex: none;
+}
+
+.k-ov-source-bar__agent,
+.k-ov-source-bar__fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* An answer's words may be one long path. */
+.k-ov-opt__body {
+  overflow-wrap: anywhere;
+}
+
+.k-ov-opt__title,
+.k-ov-opt__line > span {
+  min-width: 0;
+}
+
+.k-ov-opt__head > .k-ov-pill {
+  flex: none;
+}
+
+.k-ov-pill {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.k-ov-drawer__art-pills .k-ov-filter-pill {
+  display: block;
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * The context lies over the review, as in a narrow window, until the list, a readable review and
+ * the context fit side by side: 288 + 420 + 380 px.
+ */
+.k-ov-body {
+  position: relative;
+  container: overview-body / inline-size;
+}
+
+@container overview-body (max-width: 1088px) {
+  .k-ov-drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 20;
+  }
+}

@@ -117,7 +117,7 @@ export function StepSentBack({ summary }: { summary: SessionSummary }) {
       >
         <div className="flex min-w-0 items-center gap-2">
           <Glyph icon={ArrowTurnBackwardIcon} size={14} className="shrink-0 text-warning" />
-          <span className="shrink-0 font-medium">{by}</span>
+          <span className="max-w-3/5 shrink-0 truncate font-medium">{by}</span>
           <span className="min-w-0 truncate text-hint text-(--shell-muted)">
             {[agent, left > 0 ? t('sentBack.left', { count: left }) : t('sentBack.last')]
               .filter(Boolean)

@@ -32,7 +32,7 @@ export function ThemeRecoveryBanner() {
         data-theme-recovery-banner=""
         className="flex flex-wrap items-center justify-between gap-2 border-b border-border-default bg-warning-tint px-4 py-2 text-small text-primary"
       >
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 wrap-anywhere">
           <span className="font-medium">{t('themeRecovery.title')}</span>{' '}
           <span className="text-secondary">{message}</span>
         </div>

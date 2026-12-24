@@ -173,9 +173,9 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
               ? t('pending.newSubSessionOf', { title: sessionTitle(parent) })
               : t('newSession.title')}
           </span>
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="inline-flex max-w-2/5 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
             <AgentMark agent={pending.agentId} size={12} hostId={hostId} />
-            {name}
+            <span className="min-w-0 truncate">{name}</span>
           </span>
         </BarGroup>
         <BarRoom />

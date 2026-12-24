@@ -113,7 +113,11 @@ const ListRow = memo(function ListRow({
       <span className="kpv-row__text">
         <span className="kpv-row__title">
           <span title={row.title}>{row.title}</span>
-          <Badges badges={row.badges} />
+          {row.badges && row.badges.length > 0 && (
+            <span className="kpv-row__badges">
+              <Badges badges={row.badges} />
+            </span>
+          )}
         </span>
         {row.subtitle && (
           <span

@@ -269,10 +269,10 @@ function CardFace({ card, fullWidth }: { card: PlanCard; fullWidth: boolean }) {
         )}
         <span className="min-w-0 truncate text-small font-medium text-primary">{card.name}</span>
         {(headerResets || card.tier) && (
-          <span className="ml-auto flex shrink-0 items-center gap-1.25">
+          <span className="ml-auto flex max-w-1/2 shrink-0 items-center gap-1.25">
             {headerResets && <ResetBadge resets={headerResets} inline />}
             {card.tier && (
-              <span className="shrink-0 text-badge leading-3.75 font-medium text-tertiary">
+              <span className="truncate text-badge leading-3.75 font-medium text-tertiary">
                 {card.tier}
               </span>
             )}

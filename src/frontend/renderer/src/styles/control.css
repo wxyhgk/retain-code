@@ -278,6 +278,7 @@
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
   min-width: 0;
+  overflow-wrap: anywhere;
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   line-height: calc(16px * var(--ui-scale));
   letter-spacing: var(--text-ui--letter-spacing);

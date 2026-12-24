@@ -78,7 +78,7 @@ function ContextMenuContent({
       data-menu-look={look === 'kettu' ? 'kettu' : undefined}
       data-overlay-layer=""
       className={cn(
-        'relative z-50 max-h-(--available-height) min-w-40 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-1.25 text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+        'relative z-50 max-h-(--available-height) max-w-(--available-width) min-w-40 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-1.25 text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
         className,
       )}
       {...props}
@@ -144,7 +144,7 @@ function ContextMenuLabel({
       data-slot="context-menu-label"
       data-inset={inset}
       className={cn(
-        'flex h-6.5 items-center px-2 text-small font-medium text-muted-foreground data-inset:pl-8.25',
+        'flex min-h-6.5 items-center px-2 text-small font-medium wrap-anywhere text-muted-foreground data-inset:pl-8.25',
         className,
       )}
       {...props}
@@ -412,7 +412,10 @@ function ContextMenuShortcut({ className, ...props }: React.ComponentProps<'span
   return (
     <span
       data-slot="context-menu-shortcut"
-      className={cn('ml-auto pl-4 text-small text-tertiary tabular', className)}
+      className={cn(
+        'ml-auto shrink-0 pl-4 text-small whitespace-nowrap text-tertiary tabular',
+        className,
+      )}
       {...props}
     />
   )

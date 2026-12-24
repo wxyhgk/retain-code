@@ -872,8 +872,10 @@ export const GitEventEntry = memo(function GitEventEntry({ sessionId, entryId }:
             aria-hidden
             className="size-3.5 shrink-0"
           />
-          <span>{t('gitEvent.openedPr')}</span>
-          <ConfirmedLink url={entry.url} />
+          <span className="shrink-0">{t('gitEvent.openedPr')}</span>
+          <span className="min-w-0 wrap-anywhere">
+            <ConfirmedLink url={entry.url} />
+          </span>
         </div>
       )
   }

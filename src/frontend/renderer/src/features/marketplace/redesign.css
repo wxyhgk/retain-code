@@ -391,7 +391,9 @@
   color: var(--text);
 }
 .mx-card__act {
+  display: flex;
   flex: 0 0 auto;
+  max-width: 50%;
 }
 .mx-ok {
   display: inline-grid;
@@ -405,6 +407,8 @@
 }
 .mx-done {
   display: inline-flex;
+  min-width: 0;
+  overflow: hidden;
   align-items: center;
   gap: var(--space-1);
   height: calc(28px * var(--ui-scale));
@@ -414,6 +418,7 @@
   white-space: nowrap;
 }
 .mx-done svg {
+  flex: none;
   width: 14px;
   height: 14px;
   color: var(--success);
@@ -584,6 +589,7 @@
   gap: calc(6px * var(--spacing-scale));
   font-size: var(--ui-size);
   line-height: calc(20px * var(--ui-scale));
+  overflow-wrap: anywhere;
 }
 .mx-row__text small {
   overflow: hidden;
@@ -592,6 +598,10 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--muted);
+}
+/* A link at its end stays in reach */
+.mx-row__text small:has(> .mx-inline-link) {
+  white-space: normal;
 }
 .mx-warn {
   display: inline-flex;
@@ -681,6 +691,18 @@
   line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
+}
+/* A version can be a long word: the pill wraps in a column of text rather than passing its side. */
+.mx-row__text b:has(> .mx-pill) {
+  flex-wrap: wrap;
+}
+:is(.mx-row__text, .mx-hero__text) .mx-pill {
+  flex: none;
+  max-width: 100%;
+  height: auto;
+  min-height: calc(20px * var(--ui-scale));
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .mx-pill i {
   width: 6px;
@@ -1520,6 +1542,7 @@
   cursor: pointer;
 }
 .mx-import-row__text {
+  overflow-wrap: anywhere;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -3388,6 +3411,7 @@
   width: 100%;
 }
 .mx-theme-set-row__text {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3410,9 +3434,14 @@
 }
 .mx-theme-set-row__ctrl {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  flex: none;
+  max-width: 60%;
+}
+.mx-theme-set-row__ctrl > * {
+  max-width: 100%;
 }
 .mx-theme-set-row .ui-ss-select {
   min-width: calc(164px * var(--ui-scale));
@@ -3428,6 +3457,7 @@
 }
 .mx-theme-choice-pill {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: 7px;
   height: calc(30px * var(--ui-scale));
@@ -3439,6 +3469,11 @@
   font-size: calc(12.5px * var(--ui-scale));
   font-weight: var(--weight-normal);
   cursor: pointer;
+}
+.mx-theme-choice-pill > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mx-theme-choice-pill:hover:not(:disabled) {
   background: var(--bg-hover);
@@ -3471,7 +3506,6 @@
 .mx-theme-ic-note {
   font-size: calc(11.5px * var(--ui-scale));
   color: var(--faint);
-  white-space: nowrap;
 }
 .mx-theme-ic-custom {
   display: flex;
