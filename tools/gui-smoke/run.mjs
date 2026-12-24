@@ -1,5 +1,5 @@
 // @ts-check
-/* global window */
+/* global document, innerHeight, innerWidth, window */
 // Opens a built Kettu in a throwaway profile and clicks through the first run, every page of the
 // sidebar, the composer's menus and every Settings section. Any crash fails the run: the
 // error boundary showing, the renderer or the app exiting, an uncaught exception in the page, or
@@ -7,7 +7,12 @@
 // A release is only made from builds that pass it.
 //
 //   node tools/gui-smoke/run.mjs --app <executable> [--arg <app argument>]... [--locale en|zh-CN]
-//     [--sidebar classic|activity] [--out <folder>] [--no-sandbox]
+//     [--sidebar classic|activity] [--out <folder>] [--no-sandbox] [--layout list|fail]
+//     [--crowded] [--only <walk>,<walk>]
+//
+// `--layout` also looks for what sticks out of its card or row (spill.mjs). `--crowded` does so with
+// more of everything than fits, at two widths and with each thing hovered; it builds a page of
+// its own for that, so `out/` only has to hold the other processes.
 //
 // The app gets its own temporary HOME and data folder, a mock keychain and a free debugging port,
 // so it never touches the data of the user or of another Kettu on the machine. On Windows it keeps
@@ -18,14 +23,17 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
 import { checkBeat } from './beat.mjs'
+import { servePage } from './page-server.mjs'
+import { findSpills, restoreText, stretchText } from './spill.mjs'
 import { checkTitleBars } from './title-bar.mjs'
 
 const { values } = parseArgs({
@@ -36,6 +44,11 @@ const { values } = parseArgs({
     sidebar: { type: 'string', default: 'classic' },
     out: { type: 'string' },
     'no-sandbox': { type: 'boolean', default: false },
+    // Looks for what sticks out of its card or row on every page: only listed, or failing the run.
+    layout: { type: 'string', default: 'off' },
+    crowded: { type: 'boolean', default: false },
+    // The walks to make, by name; all of them without it.
+    only: { type: 'string' },
     'settle-ms': { type: 'string', default: '1200' },
     'timeout-ms': { type: 'string', default: '300000' },
   },
@@ -50,10 +63,14 @@ const sidebar = values.sidebar === 'activity' ? 'activity' : 'classic'
 const out = resolve(values.out ?? join('gui-smoke-results', `${locale}-${sidebar}`))
 const onWindows = process.platform === 'win32'
 const settleMs = Number(values['settle-ms'])
-const deadline = Date.now() + Number(values['timeout-ms'])
+const deadline = Date.now() + Number(values['timeout-ms']) * (values.crowded ? 6 : 1)
+const layout = values.layout === 'off' && values.crowded ? 'list' : values.layout
+const only = values.only?.split(',')
 
 // Where each layout of the sidebar keeps what the walk clicks.
 const READY = '[data-onboarding-step], [data-kettu-region="sidebar"]'
+const NARROW = 760
+const MAIN_PAGE = /(?:\/renderer|^kettu-app:\/\/app)\/index\.html/
 const SETTINGS_BUTTON = '[data-ab-item="settings"], [data-kettu-slot="user-action"]'
 const CLASSIC_PAGES =
   '.ui-as-side__nav > .ui-as-side__group:first-child [data-kettu-slot="sidebar-item"]'
@@ -72,8 +89,15 @@ const FATAL_CONSOLE = [
 const steps = []
 /** @type {string[]} */
 let pending = []
+/**
+ * What an area's walk fills the stores with, on top of the crowd's own.
+ * @type {{ name: string, args: unknown[] } | null}
+ */
+let seeded = null
 /** @type {string[]} */
 const consoleErrors = []
+/** @type {({ step: string, when: 'now' | 'hover' | 'narrow' | 'long' } & import('./spill.mjs').Spill)[]} */
+const spills = []
 
 mkdirSync(out, { recursive: true })
 const root = mkdtempSync(join(tmpdir(), 'kettu-gui-smoke-'))
@@ -97,6 +121,7 @@ writeFileSync(
   }),
 )
 
+const pageServer = values.crowded ? await servePage(basename(out)) : null
 const appLog = createWriteStream(join(out, 'app.log'))
 const child = spawn(
   values.app,
@@ -108,7 +133,11 @@ const child = spawn(
     ...(values['no-sandbox'] ? ['--no-sandbox'] : []),
   ],
   {
-    env: onWindows ? process.env : { ...process.env, HOME: home, USERPROFILE: home },
+    env: {
+      ...process.env,
+      ...(onWindows ? {} : { HOME: home, USERPROFILE: home }),
+      ...(pageServer ? { ELECTRON_RENDERER_URL: pageServer.url } : {}),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     // Its own process group, so the helpers and hosts it starts go with it at the end.
     detached: !onWindows,
@@ -177,13 +206,19 @@ try {
   await page.locator('[data-onboarding-step="welcome"]').waitFor({ timeout: 60_000 })
   await check('first screen')
   await walkOnboarding()
-  await walkPages()
-  await walkMarketplace()
-  await walkSessionImport()
-  await walkComposerMenus()
-  await walkSettings()
-  await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
-  await walkTitleBars()
+  const walks = {
+    pages: walkPages,
+    marketplace: walkMarketplace,
+    'session-import': walkSessionImport,
+    composer: walkComposerMenus,
+    settings: walkSettings,
+    // Frames are counted in the built app; one served from its sources is slower.
+    ...(values.crowded ? {} : { frames: walkFrames, 'title-bars': walkTitleBars }),
+  }
+  for (const [name, walk] of Object.entries(walks)) {
+    if (!only || only.includes(name)) await walk()
+  }
+  if (values.crowded) await walkCrowded()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
   await shoot('walk-error').catch(() => {})
@@ -364,6 +399,30 @@ async function walkSettings() {
   })
 }
 
+/** The areas' own walks, one file each in `crowded/`. */
+async function walkCrowded() {
+  const folder = new URL('./crowded/', import.meta.url)
+  for (const file of readdirSync(folder).sort()) {
+    const name = file.replace(/\.mjs$/, '')
+    if (name === file || name === 'types' || (only && !only.includes(name))) continue
+    /** @type {import('./crowded/types.mjs').CrowdedWalk} */
+    const walk = (await import(new URL(file, folder).href)).default
+    seeded = null
+    await walk({ page, step, seed: useSeed, folder: join(root, 'project') })
+  }
+  seeded = null
+}
+
+/** @param {string} name @param {unknown[]} args */
+async function useSeed(name, ...args) {
+  seeded = { name, args }
+  await crowd()
+}
+
+async function walkFrames() {
+  await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
+}
+
 /** Every title bar keeps room to drag the window by, and no control in it drags the window. */
 async function walkTitleBars() {
   await step('title bar: drag regions', async () => {
@@ -476,10 +535,14 @@ async function step(name, action) {
   const started = Date.now()
   /** @type {string | undefined} */
   let error
+  /** @type {string | undefined} */
+  let screenshot
   try {
     await action()
     await sleep(settleMs)
     await check(name)
+    screenshot = await shoot(name).catch(() => undefined)
+    await checkLayout(name)
   } catch (caught) {
     // A click or wait that times out is usually the symptom; a crash found now is the cause.
     error = await check(name).then(
@@ -487,7 +550,7 @@ async function step(name, action) {
       (crash) => describe(crash),
     )
   }
-  const screenshot = await shoot(name).catch(() => undefined)
+  screenshot ??= await shoot(name).catch(() => undefined)
   steps.push({ name, ok: !error, error, screenshot, ms: Date.now() - started })
   console.log(`${error ? 'FAIL' : 'ok  '} ${name}${error ? `\n     ${error}` : ''}`)
   if (error && !appExit) {
@@ -523,6 +586,89 @@ async function check(where) {
   if (text === 0) throw new Error(`the window is blank at ${where}`)
 }
 
+/**
+ * Finds what does not stay in its place, with the page's words and with longer ones; in a crowded
+ * window also at a narrow width, and with each thing on it hovered.
+ * @param {string} name
+ */
+async function checkLayout(name) {
+  if (layout === 'off') return
+  const before = spills.length
+  if (values.crowded) await crowd()
+  await lookFor(name, 'now')
+  if (values.crowded) {
+    await hoverAll(name)
+    const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+    await page.setViewportSize({ width: NARROW, height: size.height })
+    await sleep(400)
+    await lookFor(name, 'narrow')
+    await page.setViewportSize(size)
+    await sleep(400)
+  }
+  await page.evaluate(stretchText)
+  await sleep(150)
+  await lookFor(name, 'long')
+  await page.evaluate(restoreText)
+  const first = spills[before]
+  if (layout === 'fail' && first) {
+    throw new Error(`layout: ${first.kind} by ${first.by}px: "${first.what}" ${first.where}`)
+  }
+}
+
+/** @param {string} name @param {(typeof spills)[number]['when']} when */
+async function lookFor(name, when) {
+  let added = 0
+  for (const spill of await page.evaluate(findSpills)) {
+    if (spills.some((it) => it.kind === spill.kind && it.where === spill.where)) continue
+    spills.push({ step: name, when, ...spill })
+    added += 1
+  }
+  if (added > 0) await shoot(`${name} ${when}`).catch(() => {})
+}
+
+/**
+ * Points at one of each kind of thing that answers the pointer, since hovering may widen it.
+ * @param {string} name
+ */
+async function hoverAll(name) {
+  const points = await page.evaluate(() => {
+    const kinds = new Map()
+    for (const el of document.querySelectorAll('[class*="group/"], .group, [data-glide], button')) {
+      const box = el.getBoundingClientRect()
+      if (box.width < 8 || box.height < 8 || !el.checkVisibility({ opacityProperty: true }))
+        continue
+      const x = box.left + box.width / 2
+      const y = box.top + box.height / 2
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue
+      if (!el.contains(document.elementFromPoint(x, y))) continue
+      const kind = `${el.tagName} ${el.className}`
+      if (!kinds.has(kind)) kinds.set(kind, { x, y })
+    }
+    return [...kinds.values()].slice(0, 60)
+  })
+  for (const { x, y } of points) {
+    await page.mouse.move(x, y)
+    await sleep(320)
+    await lookFor(name, 'hover')
+  }
+  await page.mouse.move(1, 1)
+}
+
+/** Fills the stores anew: the app's hosts report their own, nearly empty state now and then. */
+async function crowd() {
+  await page.evaluate(async (extra) => {
+    const { crowdStores, seeds } = /** @type {any} */ (window)
+    crowdStores()
+    if (!extra) return
+    for (const load of Object.values(seeds)) {
+      const seed = (await load())[extra.name]
+      if (seed) return seed(...extra.args)
+    }
+    throw new Error(`no seed is called ${extra.name}`)
+  }, seeded)
+  await sleep(500)
+}
+
 /** @param {string} name */
 async function shoot(name) {
   const file = join(out, `${String(steps.length + 1).padStart(2, '0')}-${slug(name)}.png`)
@@ -535,7 +681,10 @@ async function findMainWindow() {
   while (Date.now() < until) {
     for (const context of browser.contexts()) {
       for (const candidate of context.pages()) {
-        if (/(?:\/renderer|^kettu-app:\/\/app)\/index\.html/.test(candidate.url())) return candidate
+        const url = candidate.url()
+        if (pageServer ? url.split(/[?#]/)[0] === pageServer.url : MAIN_PAGE.test(url)) {
+          return candidate
+        }
       }
     }
     if (appExit) break
@@ -551,6 +700,7 @@ async function finish() {
     sidebar,
     passed: failed.length === 0 && steps.length > 0,
     steps,
+    spills,
     consoleErrors: consoleErrors.slice(0, 50),
     appExit,
   }
@@ -559,6 +709,7 @@ async function finish() {
     `\n${report.passed ? 'PASSED' : 'FAILED'}: ${steps.length - failed.length}/${steps.length} steps (${locale}, ${sidebar} sidebar), report in ${out}`,
   )
   await browser.close().catch(() => {})
+  await pageServer?.close()
   stop()
   process.exit(report.passed ? 0 : 1)
 }

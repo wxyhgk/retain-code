@@ -10,6 +10,7 @@
 @import '@fontsource-variable/manrope/wght.css';
 @import './tokens.css';
 @import './affect.css';
+@import './cells.css';
 @import './activity-bar.css';
 @import './sidebar-menu.css';
 @import './session.css';

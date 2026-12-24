@@ -16,6 +16,7 @@ import { skippableVersion } from '@shared/updates'
 import { useTranslation } from 'react-i18next'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
+import { Cells } from '@renderer/components/ui/cells'
 import {
   Popover,
   PopoverContent,
@@ -209,7 +210,7 @@ function UpdateStack({ entries, onOpen }: { entries: StackEntry[]; onOpen?: () =
   const hidden = entries.length > STACK ? entries.length - (STACK - 1) : 0
   return (
     <span
-      className="relative flex shrink-0 items-center"
+      className="relative flex min-w-0 items-center"
       style={{ '--disc': `${MARK + 4}px` } as CSSProperties}
     >
       {entries.map((entry, index) => {
@@ -223,7 +224,7 @@ function UpdateStack({ entries, onOpen }: { entries: StackEntry[]; onOpen?: () =
               render={
                 <span
                   className={cn(
-                    'relative grid h-(--disc) shrink-0 place-items-center rounded-full bg-(--shell-card) motion-safe:transition-[margin-left,width,opacity,translate] motion-safe:duration-(--duration-slow) motion-safe:ease-standard',
+                    'relative flex h-(--disc) min-w-0 items-center motion-safe:transition-[margin-left,width,opacity,translate] motion-safe:duration-(--duration-slow) motion-safe:ease-standard',
                     folded
                       ? 'w-0 overflow-hidden opacity-0 group-hover/card:ml-0.75 group-focus-within/card:ml-0.75 group-hover/card:w-(--disc) group-focus-within/card:w-(--disc) group-hover/card:overflow-visible group-focus-within/card:overflow-visible group-hover/card:opacity-100 group-focus-within/card:opacity-100'
                       : cn(
@@ -232,16 +233,22 @@ function UpdateStack({ entries, onOpen }: { entries: StackEntry[]; onOpen?: () =
                             '-ml-2.25 group-hover/card:ml-0.75 group-focus-within/card:ml-0.75',
                         ),
                     'motion-safe:group-hover/card:hover:-translate-y-px',
+                    index === entries.length - 1 && 'shrink-0',
                   )}
                 />
               }
             >
-              {entry.kind === 'browser-extension' ? (
-                <BrowserExtensionMark size={MARK} round />
-              ) : (
-                <UpdateMark agentId={entry.agentId} size={MARK} />
-              )}
-              {entry.updated && <MarkBadge state="updated" className="-right-0.25 -bottom-0.25" />}
+              {/* Tight marks lie over each other: the row's width shrinks, never the mark. */}
+              <span className="relative grid size-(--disc) shrink-0 place-items-center rounded-full bg-(--shell-card)">
+                {entry.kind === 'browser-extension' ? (
+                  <BrowserExtensionMark size={MARK} round />
+                ) : (
+                  <UpdateMark agentId={entry.agentId} size={MARK} />
+                )}
+                {entry.updated && (
+                  <MarkBadge state="updated" className="-right-0.25 -bottom-0.25" />
+                )}
+              </span>
             </TooltipTrigger>
             {/* Clear of the card's top edge, as the marks sit 12 px into it. */}
             <TooltipContent sideOffset={16} className="gap-1">
@@ -327,41 +334,58 @@ function CardFrame({
     >
       {fill}
       {hit}
-      <div className="pointer-events-none relative flex min-h-11 items-center gap-2.5 py-2 pr-2 pl-2.5">
-        <span className="pointer-events-auto relative flex shrink-0">{icon}</span>
-        <span
-          className={cn(
-            'flex min-w-0 flex-1 flex-col',
+      <Cells
+        className="pointer-events-none relative min-h-11 gap-x-2.5 py-2 pr-2 pl-2.5"
+        keep={['end']}
+        cell={{
+          start: 'pointer-events-auto',
+          center: cn(
+            'flex-col items-stretch!',
             fades &&
               'motion-safe:transition-opacity motion-safe:duration-(--duration-fast) group-focus-within/card:opacity-0 group-hover/card:opacity-0',
-          )}
-        >
-          <span className="truncate text-control font-medium text-(--shell-ink)">{title}</span>
-          <span className="truncate text-small text-(--shell-muted)">{note}</span>
-        </span>
-        {aside && <span className="shrink-0 text-small text-(--shell-muted) tabular">{aside}</span>}
-        {action && <span className="pointer-events-auto relative flex shrink-0">{action}</span>}
-        {onClose && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={closeLabel ?? t('close')}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onClose()
-                  }}
-                  className="pointer-events-auto relative z-10 -mr-0.5 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-(--shell-faint) transition-colors duration-(--duration-fast) hover:bg-(--shell-hover) hover:text-(--shell-ink) focus-visible:focus-ring"
-                />
-              }
-            >
-              <Glyph icon={Cancel01Icon} size={13} />
-            </TooltipTrigger>
-            <TooltipContent>{closeLabel ?? t('close')}</TooltipContent>
-          </Tooltip>
-        )}
-      </div>
+          ),
+          end: 'gap-2.5',
+        }}
+        start={icon}
+        center={
+          <>
+            <span className="truncate text-control font-medium text-(--shell-ink)">{title}</span>
+            <span className="truncate text-small text-(--shell-muted)">{note}</span>
+          </>
+        }
+        end={
+          (aside || action || onClose) && (
+            <>
+              {aside && (
+                <span className="shrink-0 text-small text-(--shell-muted) tabular">{aside}</span>
+              )}
+              {action && (
+                <span className="pointer-events-auto relative flex shrink-0">{action}</span>
+              )}
+              {onClose && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={closeLabel ?? t('close')}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onClose()
+                        }}
+                        className="pointer-events-auto relative z-10 -mr-0.5 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-(--shell-faint) transition-colors duration-(--duration-fast) hover:bg-(--shell-hover) hover:text-(--shell-ink) focus-visible:focus-ring"
+                      />
+                    }
+                  >
+                    <Glyph icon={Cancel01Icon} size={13} />
+                  </TooltipTrigger>
+                  <TooltipContent>{closeLabel ?? t('close')}</TooltipContent>
+                </Tooltip>
+              )}
+            </>
+          )
+        }
+      />
       {below && <div className="relative px-2.5 pb-2.25">{below}</div>}
     </div>
   )

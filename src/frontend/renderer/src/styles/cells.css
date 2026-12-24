@@ -1,0 +1,61 @@
+/* The nine cells of a bounded part, such as a card, a row or a bar: three columns by three rows, as
+   nine-patch images are cut. The sides take what they need of the width there is and the middle
+   takes the rest, so no cell can push another out of the part, however much it holds. */
+
+.cells {
+  display: grid;
+  grid-template:
+    'top-start top top-end' auto
+    'start center end' minmax(0, 1fr)
+    'bottom-start bottom bottom-end' auto
+    / auto minmax(0, 1fr) auto;
+  align-items: center;
+  min-width: 0;
+}
+/* A cell cuts what does not fit it, and leaves room for focus rings and the badges of a mark. */
+.cells > [data-cell] {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+.cells > [data-cell='top-start'] {
+  grid-area: top-start;
+}
+.cells > [data-cell='top'] {
+  grid-area: top;
+}
+.cells > [data-cell='top-end'] {
+  grid-area: top-end;
+}
+.cells > [data-cell='start'] {
+  grid-area: start;
+}
+.cells > [data-cell='center'] {
+  grid-area: center;
+}
+.cells > [data-cell='end'] {
+  grid-area: end;
+}
+.cells > [data-cell='bottom-start'] {
+  grid-area: bottom-start;
+}
+.cells > [data-cell='bottom'] {
+  grid-area: bottom;
+}
+.cells > [data-cell='bottom-end'] {
+  grid-area: bottom-end;
+}
+/* A row without a side cell gives the middle its width, and the gap beside it. */
+.cells > [data-cell][data-from-start] {
+  grid-column-start: 1;
+}
+.cells > [data-cell][data-to-end] {
+  grid-column-end: -1;
+}
+/* Controls keep their size: when a row is tight, its words give way first. The side columns are
+   `auto`, so they follow this minimum. */
+.cells > [data-cell][data-keep] {
+  min-width: max-content;
+}
