@@ -62,6 +62,11 @@ export class Harness {
   cliMethod: ProgramMethod | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
+  /**
+   * True when the user's CLI lives inside an enclosing desktop app or store package (such as
+   * Windows `WindowsApps` or a macOS `.app/Contents/` bundle) that owns its updates.
+   */
+  cliExternallyManaged = false
   /** A binary agent's version, from its own `--version`, until it starts and reports its own. */
   binaryVersion: string | null = null
   /** The program `binaryVersion` was read from, so an answer for another one is dropped. */

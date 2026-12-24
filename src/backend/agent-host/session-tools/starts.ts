@@ -23,7 +23,7 @@ import {
   unrankedCeiling,
   unrankedModeAllowed,
 } from '../turns/started-mode'
-import { matchServiceTier, type StartPick } from '../turns/started-options'
+import type { StartPick } from '../turns/started-options'
 import {
   afterArg,
   agent,
@@ -57,11 +57,13 @@ import {
   worktreeText,
 } from './results'
 import { summaryToToolSession, toolAgentStatus } from './rules'
+import { remotePickedValues } from '../turns/started-options'
 
 export class SessionStarts {
   constructor(
     private readonly deps: Pick<
       SessionToolsDeps,
+      | 'agentLabel'
       | 'agents'
       | 'botDispatch'
       | 'botFolderWork'
@@ -373,6 +375,14 @@ export class SessionStarts {
       }
       left.push(...(wished?.left ?? []))
 
+      const localFailureKey = this.parts.botMainStarts.startFailureKey(ownerId, null, target)
+      const localAgentName =
+        this.deps.agents().find((status) => status.id === target)?.name ??
+        this.deps.agentLabel?.(target) ??
+        target
+      this.parts.botMainStarts.assertStartNotCoolingDown(localFailureKey, {
+        agentName: localAgentName,
+      })
       try {
         started = await this.deps.start(ownerId, {
           prompt,
@@ -388,7 +398,9 @@ export class SessionStarts {
           report: reported,
         })
         this.parts.slots.noteStarted(started, task)
+        this.parts.botMainStarts.noteStartSuccess(localFailureKey)
       } catch (error) {
+        this.parts.botMainStarts.noteStartFailure(localFailureKey, error)
         if (
           error instanceof HostError &&
           (error.code === 'invalid_params' || error.code === 'git_error')
@@ -517,27 +529,9 @@ export class SessionStarts {
     }
 
     const targetHarness = harnessOf(chosenAgent.id)
-    const options: Record<string, string | boolean> = {}
-    if (params.pick.model) options.model = params.pick.model
-    if (params.pick.effort) options.thought_level = params.pick.effort
-    if (params.pick.serviceTier) {
-      if (chosenAgent.serviceTiers && chosenAgent.serviceTiers.length > 0) {
-        const matched = matchServiceTier(chosenAgent.serviceTiers, params.pick.serviceTier)
-        if (!matched) {
-          const labels = chosenAgent.serviceTiers.map((t) =>
-            t.name !== t.id ? `${t.id} (${t.name})` : t.id,
-          )
-          throw invalid(
-            `${chosenAgent.name} on "${remoteHost.name}" has no service_tier ${params.pick.serviceTier}. Its service_tiers: ${labels.join(', ')}.`,
-          )
-        }
-        const optId = chosenAgent.serviceTierOptionId ?? 'service_tier'
-        options[optId] =
-          chosenAgent.serviceTierOptionType === 'boolean' ? matched.id !== 'standard' : matched.id
-      } else {
-        options.service_tier = params.pick.serviceTier
-      }
-    }
+    const picked = remotePickedValues(chosenAgent, params.pick, remoteHost.name)
+    if ('error' in picked) throw invalid(picked.error)
+    const options: Record<string, string | boolean> = { ...picked.options }
 
     // Permission mode: honor explicit mode within caller ceiling and target capabilities;
     // when omitted, inherit the caller's effective permission tier (including Full access).
@@ -618,6 +612,16 @@ export class SessionStarts {
       }
     }
 
+    const remoteFailureKey = this.parts.botMainStarts.startFailureKey(
+      ownerId,
+      remoteHost.hostId!,
+      chosenAgent.id,
+    )
+    this.parts.botMainStarts.assertStartNotCoolingDown(remoteFailureKey, {
+      agentName: chosenAgent.name,
+      host: remoteHost,
+    })
+
     let created: SessionSummary
     try {
       const started = await dispatcher.startRemoteFromTool({
@@ -636,9 +640,11 @@ export class SessionStarts {
         ...(params.repositories ? { repositories: params.repositories } : {}),
         report: params.report,
       })
+      this.parts.botMainStarts.noteStartSuccess(remoteFailureKey)
       created = started.summary
       params.onStarted?.(created.id)
     } catch (error) {
+      this.parts.botMainStarts.noteStartFailure(remoteFailureKey, error)
       mapHostError(error, { host: remoteHost })
     }
 

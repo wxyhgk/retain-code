@@ -42,6 +42,7 @@ import { idNumber, workDir } from './records'
 import { busyError, removedWhileStarting, unknownSession } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { ForkSubagentUnsupportedError } from '../connection'
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -330,6 +331,14 @@ export class SessionFork {
           forkAttach.providerLaunch?.bridgeLease?.release()
           this.deps.mcp?.detached(forkId)
           if (own) void this.parts.worktrees.discardWorktree(sourceRecordSnapshot.projectPath, own)
+          if (
+            isAgy &&
+            error instanceof ForkSubagentUnsupportedError &&
+            this.parts.switching.isLiveCurrent(sessionId, source) &&
+            source.record.acpSessionId === sourceRecordSnapshot.acpSessionId
+          ) {
+            this.parts.rewind.markNoForkRewind(source)
+          }
           if (isAgy && cut?.point && isAgyForkInvalidPointError(error)) {
             // agy 1.5.28+ rejects unknown or out-of-range messageIds with JSON-RPC -32602;
             // fall back to carried-context fork so historical messages remain forkable.
@@ -386,6 +395,7 @@ export class SessionFork {
         delete record.remoteStartedBy
         delete record.queue
         delete record.rewound
+        delete record.noForkRewind
         delete record.carried
         delete record.pinnedAt
         delete record.pinScope
@@ -669,6 +679,8 @@ export class SessionFork {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -780,6 +792,8 @@ export class SessionFork {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',

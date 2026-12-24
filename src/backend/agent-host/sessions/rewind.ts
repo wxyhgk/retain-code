@@ -5,7 +5,7 @@
 
 import type { SessionBranchesResult } from '@shared/agent-host'
 import {
-  canEditAt,
+  isEditablePrompt,
   hasAgentOutput,
   promptLine,
   promptOccurrence,
@@ -37,7 +37,7 @@ import type { RewoundRecord, SessionRecord } from '../storage'
 import type { PositionedEntry } from '../threads/model'
 import type { StoredOrigin } from '../threads/origins'
 import { applyTurnUndo, previewTurnUndo } from '../turns/turn-undo'
-import { rewindForkAnchor } from './carry'
+import { rewindForkAnchor, rewindSessionStart } from './carry'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { workDir } from './records'
@@ -45,6 +45,8 @@ import { attachmentIds } from './thread-entries'
 import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { RewindUnsupportedError } from '../connection'
+import { harnessOf } from '@shared/thread'
 
 export class SessionRewind {
   /** Sessions currently executing rewind or put-back, distinct from deferred `live.rewinding`. */
@@ -374,11 +376,24 @@ export class SessionRewind {
         throw new HostError('restricted', t('rewind.unsupported', { agent }))
       }
       if (live.record.noRewind) throw new HostError('restricted', t('rewind.olderThread'))
+      const isAgy = harnessOf(live.record.agentId) === 'antigravity'
       const editable = (): boolean => {
         const at = live!.thread.order.indexOf(entryId)
-        return at >= 0 && canEditAt(live!.thread, at)
+        return at >= 0 && isEditablePrompt(live!.thread, at)
       }
       if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
+      const guardAgySubagentFork = async (): Promise<void> => {
+        if (!isAgy) return
+        const idx = live!.thread.order.indexOf(entryId)
+        if (idx < 0) return
+        const anchor = rewindForkAnchor(live!.thread, live!.record, idx)
+        if (anchor.isFirst) return
+        const sessionStart = rewindSessionStart(live!.thread, live!.record, idx)
+        if (!(await this.isAgyForkRewindBlocked(live!, sessionStart))) return
+        this.markNoForkRewind(live!)
+        throw new HostError('restricted', t('rewind.agySubagentUnsupported', { agent }))
+      }
+      await guardAgySubagentFork()
       this.parts.limits.endRelayChain(sessionId)
       await this.stopForRewind(live)
       if (
@@ -390,6 +405,7 @@ export class SessionRewind {
       const { status } = live.thread.session
       if (status === 'starting' || status === 'auth_required') throw busyError(status)
       if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
+      await guardAgySubagentFork()
       const entry = live.thread.byId[entryId] as Extract<ThreadEntry, { kind: 'user' }>
       const at = live.thread.order.indexOf(entryId)
       const anchor = rewindForkAnchor(live.thread, live.record, at)
@@ -892,6 +908,24 @@ export class SessionRewind {
             !hasAgentOutput(asideEntries)
           ) {
             cut = { sessionId: from }
+          } else if (error instanceof RewindUnsupportedError) {
+            if (
+              error.reason === 'subagent' &&
+              this.parts.switching.isLiveCurrent(live.id, live) &&
+              live.record === record &&
+              record.acpSessionId === from
+            ) {
+              this.markNoForkRewind(live)
+            }
+            if (live.record === record && record.rewound === rewound) {
+              await this.restoreFailedRewind(live, record, rewound)
+            }
+            const mapped = agentError(error)
+            throw new HostError(
+              mapped.code,
+              t('rewind.failedMissing', { reason: mapped.message }),
+              mapped.data,
+            )
           } else if (error instanceof RewindPointMissingError) {
             // 底层历史确已缺失目标回退点：清除坏回退挂起态并恢复原对话，给出可操作兜底提示。
             if (live.record === record && record.rewound === rewound) {
@@ -936,6 +970,7 @@ export class SessionRewind {
         delete record.systemPromptSentTo
         delete record.memorySentTo
         delete record.suggestRoute
+        delete record.noForkRewind
         this.parts.promptPrefixes.clearPromptPrefix(record)
       } else {
         if (record.systemPromptSentTo === from) record.systemPromptSentTo = cut.sessionId
@@ -960,6 +995,9 @@ export class SessionRewind {
       if (patches.length > 0) this.core.emit(live, patches)
       this.core.update(live, {
         acpSessionId: cut.sessionId || null,
+        ...(cut.sessionId === '' && live.thread.session.noForkRewind
+          ? { noForkRewind: false }
+          : {}),
         ...(live.thread.session.status === 'ready' ? { status: 'closed' } : {}),
       })
     }
@@ -1182,29 +1220,72 @@ export class SessionRewind {
     }
   }
 
+  markNoForkRewind(live: Live): void {
+    if (live.record.noForkRewind) return
+    live.record.noForkRewind = true
+    this.core.persist(live)
+    this.core.update(live, { noForkRewind: true })
+  }
+
+  private async isAgyForkRewindBlocked(live: Live, sessionStart: number): Promise<boolean> {
+    const id = live.record.acpSessionId
+    if (id === '') return false
+    if (live.record.noForkRewind) return true
+    for (let i = sessionStart; i < live.thread.order.length; i++) {
+      if (live.thread.byId[live.thread.order[i]!]?.kind === 'subagent') return true
+    }
+    if (live.setAside?.some(({ entry }) => entry.kind === 'subagent')) return true
+    const connection = live.connection ?? this.deps.agents.runtime(live.record.agentId)?.connection
+    if (connection?.canForkRewind) {
+      const can = await this.parts.worktrees
+        .cwdOf(live)
+        .then((cwd) => connection.canForkRewind!(id, cwd))
+        .catch(() => true)
+      if (!can) return true
+    }
+    return false
+  }
+
   /** An agent that cannot cut every session it has says which, as for an older Codex thread. */
   checkRewind(live: Live, connection: AgentConnection): void {
     const { record } = live
     const id = record.acpSessionId
-    if (!connection.canRewind || record.noRewind || id === '' || record.origin === 'subagent') {
-      return
+    if (id === '' || record.origin === 'subagent') return
+    if (connection.canRewind && !record.noRewind) {
+      void this.parts.worktrees
+        .cwdOf(live)
+        .then((cwd) => connection.canRewind!(id, cwd))
+        .then(
+          (can) => {
+            if (can || record.acpSessionId !== id || this.core.live.get(live.id) !== live) return
+            record.noRewind = true
+            this.core.persist(live)
+            this.core.update(live, { noRewind: true })
+          },
+          (error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not ask whether session ${live.id} can be cut: ${(error as Error).message}`,
+            )
+          },
+        )
     }
-    void this.parts.worktrees
-      .cwdOf(live)
-      .then((cwd) => connection.canRewind!(id, cwd))
-      .then(
-        (can) => {
-          if (can || record.acpSessionId !== id || this.core.live.get(live.id) !== live) return
-          record.noRewind = true
-          this.core.persist(live)
-          this.core.update(live, { noRewind: true })
-        },
-        (error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not ask whether session ${live.id} can be cut: ${(error as Error).message}`,
-          )
-        },
-      )
+    if (connection.canForkRewind && !record.noForkRewind) {
+      void this.parts.worktrees
+        .cwdOf(live)
+        .then((cwd) => connection.canForkRewind!(id, cwd))
+        .then(
+          (can) => {
+            if (can || record.acpSessionId !== id || this.core.live.get(live.id) !== live) return
+            this.markNoForkRewind(live)
+          },
+          (error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not ask whether session ${live.id} can fork-rewind: ${(error as Error).message}`,
+            )
+          },
+        )
+    }
   }
 }

@@ -33,7 +33,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { pathKey, samePath } from '../../../common/node/paths'
 import { agyModelOptionOf, hasEmptyAgyModelTable, isAgyModelOptionId } from '../acp/agy-model'
-import { isValueOf, resolveStartOption } from '../agent-config/agent-options'
+import { isValueOf } from '../agent-config/agent-options'
 import type { AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
 import type { CommandNeeds } from '../commands/format'
@@ -64,6 +64,11 @@ import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import type { AgentConnection } from '../connection'
 import { hasActiveWorktree } from './records'
+import {
+  wantedStartOptions,
+  preValidateStartValues,
+  mergeStartValues,
+} from '../agent-config/agent-options'
 
 /** A routine run was cancelled, timed out, or discarded before its first prompt was sent. */
 function routineStartCancelled(): Error {
@@ -501,21 +506,25 @@ export class SessionCreate {
       // sessions carry only their explicit options so stale remembered model_config values (such
       // as a removed Codex speed tier) never leak in and block auto-start.
       if (params.scope || params.bot) {
+        const knownOptions = this.parts.startOptions.knownOptionsOf(params.agentId)
         const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
         const remembered = record.provider
           ? this.parts.providers.withoutRememberedModels(params.agentId, rawRemembered)
           : rawRemembered
-        const base = {
-          ...remembered,
-          ...options,
-        }
+        const base = mergeStartValues(knownOptions, remembered, options)
         if (params.bot) {
           const explicitModel =
             typeof options.model === 'string' && options.model ? options.model : null
+          const rawExplicitEffort =
+            options.thought_level ??
+            options.effort ??
+            options.reasoning_effort ??
+            knownOptions
+              .filter((option) => option.category === 'thought_level')
+              .map((option) => options[option.id])
+              .find((value) => typeof value === 'string' && value.length > 0)
           const explicitEffort =
-            typeof options.thought_level === 'string' && options.thought_level
-              ? options.thought_level
-              : null
+            typeof rawExplicitEffort === 'string' && rawExplicitEffort ? rawExplicitEffort : null
           const built = this.parts.startOptions.buildBotStartOptions(params.agentId, base, {
             model: explicitModel,
             effort: explicitEffort,
@@ -533,10 +542,11 @@ export class SessionCreate {
           if (modeOptId) live.startValues[modeOptId] = rawRequestedMode
         }
       } else if (params.startedBy !== undefined || params.remoteStartedBy !== undefined) {
-        live.startValues = {
-          ...this.parts.startOptions.startModeOf(params.agentId),
-          ...options,
-        }
+        live.startValues = mergeStartValues(
+          this.parts.startOptions.knownOptionsOf(params.agentId),
+          this.parts.startOptions.startModeOf(params.agentId),
+          options,
+        )
         const harness = harnessOf(params.agentId)
         if (live.startedMode && !isRanked(harness)) {
           const ceiling =
@@ -556,6 +566,7 @@ export class SessionCreate {
           }
         }
       } else {
+        const knownOptions = this.parts.startOptions.knownOptionsOf(params.agentId)
         const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
         // 使用第三方模型服务商时跳过记忆中的官方模型，避免启动后被历史官方模型覆写。
         const remembered = record.provider
@@ -575,14 +586,17 @@ export class SessionCreate {
         const preparedOptions = record.provider
           ? this.parts.providers.withoutRememberedModels(params.agentId, rawPreparedOptions)
           : rawPreparedOptions
-        live.startValues = {
-          ...remembered,
-          ...startMode,
-          ...inherited,
-          ...preparedOptions,
-          ...options,
-        }
+        live.startValues = mergeStartValues(
+          knownOptions,
+          remembered,
+          startMode,
+          inherited,
+          preparedOptions,
+          options,
+        )
         const modeIds = this.parts.startOptions.modeOptionIdsOf(params.agentId)
+        const hasAnyModeKey = (layer: Readonly<Record<string, string | boolean>>): boolean =>
+          Object.keys(layer).some((k) => modeIds.has(k) || k === 'mode')
         const rememberedModes = new Set<string>()
         const inheritedModes = new Set<string>()
         const skipRemember = new Set<string>()
@@ -591,29 +605,33 @@ export class SessionCreate {
             skipRemember.add(modelId)
           }
         }
+        const startHasMode = hasAnyModeKey(startMode)
+        const inheritedHasMode = hasAnyModeKey(inherited)
+        const preparedHasMode = hasAnyModeKey(preparedOptions)
+        const optionsHasMode = hasAnyModeKey(options)
         for (const id of Object.keys(remembered)) {
           if (
             modeIds.has(id) &&
-            !(id in startMode) &&
-            !(id in inherited) &&
-            !(id in preparedOptions) &&
-            !(id in options)
+            !startHasMode &&
+            !inheritedHasMode &&
+            !preparedHasMode &&
+            !optionsHasMode
           ) {
             rememberedModes.add(id)
             skipRemember.add(id)
           }
         }
         for (const id of Object.keys(startMode)) {
-          if (!(id in inherited) && !(id in preparedOptions) && !(id in options)) {
+          if (!inheritedHasMode && !preparedHasMode && !optionsHasMode) {
             skipRemember.add(id)
           }
         }
         for (const id of Object.keys(inherited)) {
-          if (!(id in preparedOptions) && !(id in options)) {
+          if (!preparedHasMode && !optionsHasMode) {
             inheritedModes.add(id)
             skipRemember.add(id)
           } else if (
-            !(id in options) ||
+            !optionsHasMode ||
             (params.preparedId !== undefined && options[id] === inherited[id])
           ) {
             skipRemember.add(id)
@@ -774,9 +792,10 @@ export class SessionCreate {
     this.deps.task?.current?.sessionCreated(live.id, params.task)
     if (worktree && params.prepare) this.parts.worktrees.prepareWorktree(projectPath, worktree)
     try {
-      live.startValues = {
-        ...this.parts.startOptions.scopedStartValues(params.agentId, resolvedProvider.options),
-      }
+      live.startValues = mergeStartValues(
+        this.parts.startOptions.knownOptionsOf(params.agentId),
+        this.parts.startOptions.scopedStartValues(params.agentId, resolvedProvider.options),
+      )
       if (record.provider) {
         live.skipRememberKeys = this.parts.providers.modelOptionIdsOf(params.agentId)
       }
@@ -1006,7 +1025,10 @@ export class SessionCreate {
     // to go from its first moment.
     this.deps.routine?.current?.sessionCreated(live.id, params.routine)
     try {
-      live.startValues = resolvedProvider.options
+      live.startValues = mergeStartValues(
+        this.parts.startOptions.knownOptionsOf(params.agentId),
+        resolvedProvider.options,
+      )
       if (record.provider) {
         live.skipRememberKeys = this.parts.providers.modelOptionIdsOf(params.agentId)
       }
@@ -1045,6 +1067,32 @@ export class SessionCreate {
   private async openNew(live: Live): Promise<void> {
     const gone = (): boolean => live.closing || this.core.live.get(live.id) !== live
     const aborted = (): boolean => live.startSignal?.aborted === true
+    if (this.isNonInteractiveStart(live.record) && live.first !== null && !live.record.provider) {
+      const cachedOptions = this.deps.options?.get(live.record.agentId) ?? null
+      if (cachedOptions && !this.isDegradedAgyConfig(live.record.agentId, cachedOptions.config)) {
+        const stale =
+          (await this.deps.agents
+            .hasStaleConfigOptions?.(live.record.agentId, live.record.projectPath)
+            .catch(() => true)) === true
+        if (gone()) throw removedWhileStarting()
+        if (aborted()) throw routineStartCancelled()
+        if (!stale) {
+          const invalidStart = preValidateStartValues(
+            live.record.agentId,
+            this.deps.agents.name(live.record.agentId),
+            live.startValues,
+            cachedOptions,
+          )
+          if (invalidStart !== null) {
+            this.deps.diagnostics.log(
+              'warn',
+              `Pre-start rejected non-interactive ${live.record.origin} session ${live.id} before launching ${live.record.agentId}: ${invalidStart}`,
+            )
+            throw invalidParams(invalidStart)
+          }
+        }
+      }
+    }
     let runtime: AgentRuntime
     try {
       await this.deps.agentProviders?.ensureAddedAgentConfig?.(live.record.agentId)
@@ -1297,6 +1345,7 @@ export class SessionCreate {
     })
     live.agyPoisonedProcess = poisonedAgyNew
     this.core.save(live)
+    live.startValues = mergeStartValues(setup.config, live.startValues)
     const config = await this.parts.startOptions.applyStartOptions(
       live,
       runtime.connection,
@@ -1394,19 +1443,9 @@ export class SessionCreate {
     const providerModelIds = live.record.provider
       ? this.parts.providers.modelOptionIdsOf(agentId, [...finalConfig, ...own, ...cached])
       : null
-    const wanted = Object.entries(live.startValues).flatMap(([id, value]): ConfigOption[] => {
-      if (providerModelIds?.has(id) && value === live.record.provider?.model) return []
-      const resolved = resolveStartOption(finalConfig, id, value)
-      if (resolved) return [{ ...resolved.option, value: resolved.value }]
-      const fallback =
-        own.find(
-          (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-        ) ??
-        cached.find(
-          (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-        )
-      return fallback ? [{ ...fallback, value }] : []
-    })
+    const wanted = wantedStartOptions(live.startValues, finalConfig, [own, cached], (id, value) =>
+      Boolean(providerModelIds?.has(id) && value === live.record.provider?.model),
+    )
     const missing = lostValues(wanted, finalConfig)
     const notice = lostValuesNotice(missing, {
       subject: 'start',

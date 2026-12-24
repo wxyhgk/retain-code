@@ -96,8 +96,13 @@ export class AgentTasks {
    * as by a program picked in Settings, or the update it was for is no longer offered.
    */
   taskSettled(h: Harness): boolean {
-    if (h.task?.kind === 'update')
-      return this.parts.versions.updateOf(h) === null && !this.parts.versions.cliUpdateVersion(h)
+    if (h.task?.kind === 'update') {
+      return (
+        h.detection?.state === 'available' &&
+        this.parts.versions.updateOf(h) === null &&
+        !this.parts.versions.cliUpdateVersion(h)
+      )
+    }
     const adapter = h.detection?.state === 'available' ? h.detection.adapter : null
     return h.detection?.state === 'available' && (!adapter || !!adapter.current)
   }

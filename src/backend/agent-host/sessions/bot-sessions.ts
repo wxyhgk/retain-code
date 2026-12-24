@@ -56,6 +56,7 @@ import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import type { FromSession } from '@shared/thread'
 import { hasActiveWorktree } from './records'
+import { mergeStartValues } from '../agent-config/agent-options'
 
 export class BotSessions {
   constructor(
@@ -399,10 +400,11 @@ export class BotSessions {
         : rawRemembered
       const built = this.parts.startOptions.buildBotStartOptions(
         params.agentId,
-        {
-          ...remembered,
-          ...extraOptions,
-        },
+        mergeStartValues(
+          this.parts.startOptions.knownOptionsOf(params.agentId),
+          remembered,
+          extraOptions,
+        ),
         { model: resolvedWorkModel, effort: params.effort ?? null },
       )
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories

@@ -62,6 +62,7 @@ import type { Live, StartedModeHold } from './live'
 import { isSyntheticOnlyConfig, modeOptionId } from './option-values'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { mergeStartValues } from '../agent-config/agent-options'
 
 export class SessionStartOptions {
   constructor(
@@ -740,6 +741,13 @@ export class SessionStartOptions {
     return mode === undefined || optionId === null ? {} : { [optionId]: mode }
   }
 
+  /** Cached config and per-model level options known for `agentId`. */
+  knownOptionsOf(agentId: AgentId): ConfigOption[] {
+    const cached = this.deps.options?.get(agentId)
+    if (!cached) return []
+    return [...cached.config, ...Object.values(cached.levels)]
+  }
+
   /** Known permission mode option ids for `agentId`, including cached and synthetic mode ids. */
   modeOptionIdsOf(agentId: AgentId, config?: readonly ConfigOption[]): Set<string> {
     const ids = new Set<string>([SYNTHETIC_MODE_ID])
@@ -813,14 +821,14 @@ export class SessionStartOptions {
     explicitCategories: Set<ConfigOption['category']>
     explicitKeys: Set<string>
   } {
-    const values: Record<string, string | boolean> = { ...base }
-    const explicitCategories = new Set<ConfigOption['category']>()
-    const explicitKeys = new Set<string>()
     const cached = this.deps.options?.get(agentId)
     const knownOptions: ConfigOption[] = [
       ...(cached?.config ?? []),
       ...Object.values(cached?.levels ?? {}),
     ]
+    const values: Record<string, string | boolean> = mergeStartValues(knownOptions, base)
+    const explicitCategories = new Set<ConfigOption['category']>()
+    const explicitKeys = new Set<string>()
 
     if (overrides.model) {
       explicitCategories.add('model')

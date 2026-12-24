@@ -13,6 +13,7 @@ import { DELETE_AGAIN_MS, promptsHidden, type Removal } from '../hidden-sessions
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import type { CollectOptions } from '../../connection'
 
 export interface HiddenCollector {
   onUpdate: (update: SessionUpdate) => void
@@ -61,19 +62,31 @@ export class AcpHidden {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
     const messages: { id: string | null; text: string }[] = []
     this.parts.updates.dropEarly(sessionId)
     const collector: HiddenCollector = {
       onUpdate: (update) => {
+        if (
+          update.sessionUpdate === 'agent_message_chunk' ||
+          update.sessionUpdate === 'agent_thought_chunk' ||
+          update.sessionUpdate === 'plan'
+        ) {
+          options?.onActivity?.()
+        }
         if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') return
         const id = update.messageId ?? null
         const last = messages.at(-1)

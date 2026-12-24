@@ -38,6 +38,8 @@ import type { HandlersOf, HostParts } from './parts'
 export class HostWorkflows {
   /** The user's workflow library. */
   private _workflowLibrary!: WorkflowLibrary
+  /** The plans being written, by the id their client gave. */
+  private readonly activeWorkflowPlans = new Map<string, AbortController>()
   /** The tasks that run through workflows. */
   private _tasks!: TaskEngine
   /** Automated PR CI / Review monitor and repair orchestrator. */
@@ -67,6 +69,31 @@ export class HostWorkflows {
       | 'settings'
     >,
   ) {}
+
+  /** Keeps a plan being written so its client can cancel it; one of the same id gives way. */
+  planStarted(planId: string, controller: AbortController): void {
+    this.activeWorkflowPlans.get(planId)?.abort()
+    this.activeWorkflowPlans.set(planId, controller)
+  }
+
+  planEnded(planId: string, controller: AbortController): void {
+    if (this.activeWorkflowPlans.get(planId) === controller) this.activeWorkflowPlans.delete(planId)
+  }
+
+  /** Stops every plan being written, as the host shuts down. */
+  stopPlans(): void {
+    for (const controller of this.activeWorkflowPlans.values()) controller.abort()
+    this.activeWorkflowPlans.clear()
+  }
+
+  /** Cancels an in-flight `workflows.plan` request by its client `planId`. */
+  private cancelWorkflowPlan(planId: string): { cancelled: boolean } {
+    const controller = this.activeWorkflowPlans.get(planId)
+    if (!controller) return { cancelled: false }
+    this.activeWorkflowPlans.delete(planId)
+    controller.abort()
+    return { cancelled: true }
+  }
 
   get workflowLibrary(): WorkflowLibrary {
     return this._workflowLibrary
@@ -492,6 +519,7 @@ export class HostWorkflows {
       'workflows.add': (source) => this._workflowLibrary.add(source),
       'workflows.save': (params) => this._workflowLibrary.saveUserWorkflow(params),
       'workflows.plan': (params) => this.parts.lightTasks.planWorkflow(params),
+      'workflows.cancelPlan': ({ planId }) => this.cancelWorkflowPlan(planId),
       'workflows.update': ({ workflowId }) => this._workflowLibrary.update(workflowId),
       'workflows.approve': ({ workflowId, hash }) =>
         this._workflowLibrary.approve(workflowId, hash),

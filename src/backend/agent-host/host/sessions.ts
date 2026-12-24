@@ -79,6 +79,7 @@ import { fromDevice, memoryCall, type McpHanded } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { offeredEffortOptionId } from '../turns/started-options'
 
 /** A window, and a device that said so, read stored images by hash; other devices get bytes. */
 function imagesFor(device: PortDevice | null): ImageMode {
@@ -1346,6 +1347,7 @@ export class HostSessions {
         const agents = listed.map(({ status, state }) => {
           const cached = this.parts.agents.agentOptions.get(status.id)
           const offer = offered(cached)
+          const effortOptionId = offeredEffortOptionId(cached)
           const unranked = unrankedModesOf(cached)
           const tierMeta = offeredServiceTierMeta(cached)
           return {
@@ -1364,6 +1366,7 @@ export class HostSessions {
             ...(unranked ? { modes: unranked.modes } : {}),
             models: offer.models,
             efforts: offer.efforts,
+            ...(effortOptionId ? { effortOptionId } : {}),
             ...(tierMeta
               ? {
                   serviceTiers: tierMeta.tiers,

@@ -21,6 +21,7 @@ import { formatRpcErrorMessage } from '../rpc-error'
 import type { AcpDeps } from './deps'
 import type { AcpParts } from './parts'
 import { agyInlineMediaBudgetErrorText } from '../agy-media-budget'
+import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 
 /** The words for what the session router reports with a `data.reason`; the agent's own otherwise. */
 function routerText(error: RequestError): string {
@@ -153,6 +154,25 @@ export class AcpCore {
     } catch (error) {
       throw await this.toAsyncError(error, startedAt)
     }
+  }
+
+  withCursorWorkspaceTrust<T>(
+    cwd: string,
+    options: SessionOptions,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    return runWithCursorWorkspaceTrust(
+      {
+        isCursor: this.cursor,
+        cwd,
+        hidden: options.hidden,
+        env: this.deps.hooks.env,
+        home: this.deps.hooks.home,
+        platform: this.deps.hooks.platform,
+        log: (level, message) => this.deps.hooks.log(level, message),
+      },
+      run,
+    )
   }
 
   async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {

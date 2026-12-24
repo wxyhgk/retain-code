@@ -686,6 +686,7 @@ export class SessionConnection {
               live.connectionAgentId = null
               live.failure = null
               live.record.acpSessionId = ''
+              delete live.record.noForkRewind
               this.parts.promptPrefixes.clearPromptPrefix(live.record)
               if (
                 live.partial ||
@@ -698,6 +699,7 @@ export class SessionConnection {
               this.core.update(live, {
                 acpSessionId: '',
                 provider: live.record.provider ? { ...live.record.provider } : null,
+                ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
                 status: 'closed',
                 error: null,
               })

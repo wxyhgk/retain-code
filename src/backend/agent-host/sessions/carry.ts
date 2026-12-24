@@ -198,18 +198,11 @@ export function forkSlice(
   return { entries, point: { messageId, text: entry.markdown, occurrence } }
 }
 
-/**
- * Resolves the native fork-based rewind anchor before the user prompt at index `at`:
- * - When `at` is the first user turn in the current underlying agent session (including after
- *   an agent switch or carried-context takeover), returns `{ isFirst: true, previousForkPoint: null }`.
- * - Otherwise locates the latest completed agent reply in the immediately preceding turn within
- *   the current underlying session and builds its `ForkPoint` via `forkSlice`.
- */
-export function rewindForkAnchor(
+export function rewindSessionStart(
   thread: Pick<ThreadState, 'order' | 'byId'>,
   record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
   at: number,
-): { isFirst: boolean; previousForkPoint: ForkPoint | null } {
+): number {
   let sessionStart = lastSwitchAt(thread) + 1
   for (let i = at - 1; i >= sessionStart; i--) {
     if (isForkCarriedNotice(thread.byId[thread.order[i]!])) {
@@ -226,6 +219,22 @@ export function rewindForkAnchor(
       }
     }
   }
+  return sessionStart
+}
+
+/**
+ * Resolves the native fork-based rewind anchor before the user prompt at index `at`:
+ * - When `at` is the first user turn in the current underlying agent session (including after
+ *   an agent switch or carried-context takeover), returns `{ isFirst: true, previousForkPoint: null }`.
+ * - Otherwise locates the latest completed agent reply in the immediately preceding turn within
+ *   the current underlying session and builds its `ForkPoint` via `forkSlice`.
+ */
+export function rewindForkAnchor(
+  thread: Pick<ThreadState, 'order' | 'byId'>,
+  record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
+  at: number,
+): { isFirst: boolean; previousForkPoint: ForkPoint | null } {
+  const sessionStart = rewindSessionStart(thread, record, at)
   let prevUserAt = -1
   for (let i = at - 1; i >= sessionStart; i--) {
     const item = thread.byId[thread.order[i]!]

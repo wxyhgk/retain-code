@@ -16,7 +16,6 @@ import { type Env, getEnv, isExecutableFile } from '../../../common/node/find-co
 import { readCliVersion } from '../agent-config/agent-details'
 import {
   type GlobalInstall,
-  globalInstallOf,
   installMethodOf,
   type InstallPlan,
   installPlans,
@@ -31,6 +30,7 @@ import type { Harness } from './harness'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
 import type { CliProbeOptions } from '../install/installed-cli'
+import { isAppManagedBinaryPath, packageGlobalInstallOf } from '../install/binary-install'
 
 /** Whether two effective per-agent proxy decisions produce the same runtime proxy env. */
 function sameEffectiveAgentProxy(a: EffectiveAgentProxy, b: EffectiveAgentProxy): boolean {
@@ -165,9 +165,14 @@ export class AgentDetection {
     let effective: Detection
     let installedCli: string | null = null
     let plans: InstallPlan[]
-    let route: { method: ProgramMethod | null; global: GlobalInstall | null } = {
+    let route: {
+      method: ProgramMethod | null
+      global: GlobalInstall | null
+      externallyManaged: boolean
+    } = {
       method: null,
       global: null,
+      externallyManaged: false,
     }
     if (uninstalled) {
       // Never probe or execute binaries for an uninstalled harness, even if a stale binaryPath
@@ -232,6 +237,7 @@ export class AgentDetection {
     h.installPlans = plans
     h.cliMethod = route.method
     h.cliGlobal = route.global
+    h.cliExternallyManaged = route.externallyManaged
     // A binary agent's own version is asked in the background, so detection never waits for it.
     // A routed program's launch command is the runtime the router runs on, not the program.
     const program =
@@ -298,8 +304,12 @@ export class AgentDetection {
     h: Harness,
     detection: Detection,
     env: Env,
-  ): Promise<{ method: ProgramMethod | null; global: GlobalInstall | null }> {
-    const none = { method: null, global: null }
+  ): Promise<{
+    method: ProgramMethod | null
+    global: GlobalInstall | null
+    externallyManaged: boolean
+  }> {
+    const none = { method: null, global: null, externallyManaged: false }
     if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
@@ -318,8 +328,12 @@ export class AgentDetection {
         ...(xdgDataHome ? { xdgDataHome } : {}),
       })
       if (!method) return null
-      const global = installs.npm ? globalInstallOf(file, installs.npm, platform) : null
-      return { method, global: global?.manager === method ? global : null }
+      const global = packageGlobalInstallOf(installs, file, platform)
+      return {
+        method,
+        global: global?.manager === method ? global : null,
+        externallyManaged: false,
+      }
     }
     // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
     // package-manager method instead of falling into a script fallback folder.
@@ -331,10 +345,21 @@ export class AgentDetection {
     const real = await realpath(found).catch(() => found)
     const direct = routeOf(real)
     if (direct) return direct
-    if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
-      return { method: 'npm', global: null }
+    const managedRoot =
+      detection.state === 'available'
+        ? detection.spec?.env?.CODEX_MANAGED_PACKAGE_ROOT?.trim() || null
+        : null
+    if (managedRoot) {
+      const p = platform === 'win32' ? path.win32 : path.posix
+      const fromRoot = routeOf(p.join(managedRoot, 'package.json'))
+      if (fromRoot) return fromRoot
     }
-    return none
+    if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
+      return { method: 'npm', global: null, externallyManaged: false }
+    }
+    const externallyManaged =
+      isAppManagedBinaryPath(found, platform) || isAppManagedBinaryPath(real, platform)
+    return { method: null, global: null, externallyManaged }
   }
 
   /**

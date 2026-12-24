@@ -308,6 +308,7 @@ export class SessionWorktrees {
     record.worktree = fresh
     record.branch = fresh.branch
     record.acpSessionId = ''
+    delete record.noForkRewind
     live.scope = newTurnScope()
     this.parts.promptPrefixes.clearPromptPrefix(record)
     delete record.systemPromptSentTo
@@ -338,7 +339,10 @@ export class SessionWorktrees {
       record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
     }
 
-    this.core.update(live, { acpSessionId: null })
+    this.core.update(live, {
+      acpSessionId: null,
+      ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
+    })
     this.core.save(live)
     this.core.touch(live.id)
     this.deps.diagnostics.log(

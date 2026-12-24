@@ -40,6 +40,7 @@ import {
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import { isAgyModelOptionId } from '../acp/agy-model'
+import { wantedStartOptions } from '../agent-config/agent-options'
 
 /** 预建会话缓存键：智能体、目录、父会话以及生效的服务商、模型与官方隔离标志。 */
 function preparedKey(params: PrepareParams): string {
@@ -1079,18 +1080,7 @@ export class PreparedSessions {
         this.parts.release.refreshRelease(live)
       } else if (Object.keys(changedOptions).length > 0 && !live.connection?.isClosed) {
         const finalConfig = live.thread.session.config
-        const wanted = Object.entries(changedOptions).flatMap(([id, value]): ConfigOption[] => {
-          const resolved = resolveStartOption(finalConfig, id, value)
-          if (resolved) return [{ ...resolved.option, value: resolved.value }]
-          const fallback =
-            ownConfig.find(
-              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-            ) ??
-            cachedConfig.find(
-              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-            )
-          return fallback ? [{ ...fallback, value }] : []
-        })
+        const wanted = wantedStartOptions(changedOptions, finalConfig, [ownConfig, cachedConfig])
         const notice = lostValuesNotice(lostValues(wanted, finalConfig), {
           subject: 'start',
           held: true,

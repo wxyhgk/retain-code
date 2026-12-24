@@ -10,6 +10,7 @@
 // The work is done by the parts in `connection/`, one for each topic; this is what the rest of the
 // host sees of them.
 
+import type { CollectOptions } from '../connection'
 import type { PlanLimit } from '@shared/agent-host'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import type { ConfigOption } from '@shared/thread'
@@ -77,6 +78,8 @@ export class AcpConnection implements AgentConnection {
     taskId: string,
     options?: { maxBytes?: number; beforeOffset?: number },
   ) => Promise<import('@shared/agent-host').TaskLogResult>
+  /** Mounted only on Antigravity connections: checks whether native fork rewind is available. */
+  readonly canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
   /** Mounted only on Antigravity connections: rewinds via native per-turn `session/fork`. */
   readonly rewindSession?: (
     sessionId: string,
@@ -93,6 +96,7 @@ export class AcpConnection implements AgentConnection {
     if (core.agy) {
       this.offersFullAccess = () => parts.access.offersFullAccess()
       this.readLiveLimits = (existingLimits) => parts.usage.readAgyLiveLimits(existingLimits)
+      this.canForkRewind = (sessionId) => parts.sessions.canAgyForkRewind(sessionId)
       this.rewindSession = (sessionId, cwd, point) =>
         parts.sessions.rewindAgySession(sessionId, cwd, point)
       this.readContext = (sessionId) => parts.context.readAgyContext(sessionId)
@@ -202,15 +206,20 @@ export class AcpConnection implements AgentConnection {
     return this.parts.turns.prompt(sessionId, prompt)
   }
 
-  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return this.parts.hidden.collect(sessionId, prompt)
+  collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return this.parts.hidden.collect(sessionId, prompt, options)
   }
 
   collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
-    return this.parts.hidden.collectWithUsage(sessionId, prompt)
+    return this.parts.hidden.collectWithUsage(sessionId, prompt, options)
   }
 
   steer(sessionId: string, prompt: readonly PromptBlock[]): Promise<'injected' | 'promptRequired'> {

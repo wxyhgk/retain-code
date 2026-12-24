@@ -1,6 +1,7 @@
 // The `initialize` handshake: what the agent can do. Its answer starts the helpers that follow agy's
 // sub-agents and the agents' background work.
 
+import { CODEBUDDY_NO_PERSIST_FLAG, offersSessionFlag } from '../hidden-sessions'
 import {
   type AuthMethod,
   type InitializeResponse,
@@ -265,12 +266,15 @@ export class AcpInitialize {
       supportsAdditionalDirectories: result.capabilities.additionalDirectories === true,
     })
     this.parts.access.learnFullAccess(this.core.agy && offersFullAccess(result.version, init._meta))
+    this.parts.access.learnNoPersist(
+      this.core.codebuddy && offersSessionFlag(init._meta, CODEBUDDY_NO_PERSIST_FLAG),
+    )
     this.parts.stores.learnAppDataDirRouting(
       this.core.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG),
     )
     this.core.naming = mcpNaming(init.agentInfo)
     this.parts.hidden.learnRemoval(
-      hiddenRemoval(this.deps.hooks.agentId, result.capabilities, result.version),
+      hiddenRemoval(this.deps.hooks.agentId, result.capabilities, result.version, init._meta),
     )
     this.parts.subagents.startSubagents(result.version)
     this.parts.subagents.startSwarm()

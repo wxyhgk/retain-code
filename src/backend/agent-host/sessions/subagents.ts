@@ -78,6 +78,7 @@ export class SessionSubagents {
       | 'permissions'
       | 'queue'
       | 'release'
+      | 'rewind'
       | 'summaries'
       | 'turns'
       | 'viewers'
@@ -163,6 +164,13 @@ export class SessionSubagents {
       this.core.emit(parent, [
         { op: 'entry.add', entry: { kind: 'subagent', id: entryId, sessionId: child.id } },
       ])
+    }
+    if (
+      harnessOf(parent.record.agentId) === 'antigravity' &&
+      parent.record.origin !== 'subagent' &&
+      parent.record.acpSessionId !== ''
+    ) {
+      this.parts.rewind.markNoForkRewind(parent)
     }
 
     const info = child.thread.session.subagent ?? {

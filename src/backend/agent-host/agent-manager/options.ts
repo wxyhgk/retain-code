@@ -825,7 +825,7 @@ export class AgentOptions {
     if (detection?.state !== 'available' || !detection.spec) {
       return { fingerprint: null, stale: false }
     }
-    const program = slot.def.launch.kind === 'binary' ? binaryProgramOf(slot.def, detection) : null
+    const program = binaryProgramOf(slot.def, detection)
     const adapter = detection.adapter
     const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
     const storedHasVersion =
@@ -919,10 +919,7 @@ export class AgentOptions {
         await slot.h.binaryVersionAsked
       }
       const detection = slot.h.detection
-      const program =
-        slot.def.launch.kind === 'binary' && detection?.state === 'available'
-          ? binaryProgramOf(slot.def, detection)
-          : null
+      const program = detection?.state === 'available' ? binaryProgramOf(slot.def, detection) : null
       const adapter = detection?.state === 'available' ? detection.adapter : null
       const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
       const version =

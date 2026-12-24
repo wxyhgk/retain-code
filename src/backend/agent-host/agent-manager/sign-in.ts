@@ -57,6 +57,7 @@ export class AgentSignIn {
       | 'idle'
       | 'launch'
       | 'limits'
+      | 'options'
       | 'processes'
       | 'roster'
       | 'status'
@@ -399,6 +400,9 @@ export class AgentSignIn {
           `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
         )
       })
+    }
+    if (slot.def.id === 'codebuddy' && !slot.optionsRun && runtime.connection.unpromptedSessions) {
+      this.parts.options.scheduleOptionsRefresh(slot)
     }
   }
 

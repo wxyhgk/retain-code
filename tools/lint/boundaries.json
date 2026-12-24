@@ -240,7 +240,6 @@
     "src/frontend/renderer/src/features/files/pptx-viewer.tsx",
     "src/frontend/renderer/src/features/files/sheet-viewer.tsx",
     "src/frontend/renderer/src/features/files/word-viewer.tsx",
-    "src/frontend/renderer/src/features/marketplace/plugin-hooks.tsx",
     "src/frontend/renderer/src/features/routines/model.ts",
     "src/frontend/renderer/src/features/session/attachments/drop-overlay.tsx",
     "src/frontend/renderer/src/features/session/attachments/use-file-drop.ts",

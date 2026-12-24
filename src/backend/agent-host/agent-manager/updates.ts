@@ -26,6 +26,7 @@ import type { AgentManagerDeps } from './deps'
 import type { Harness } from './harness'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { Slot } from './slot'
 
 /** Whether `file` resides inside Claude Code's legacy `~/.claude/local` wrapper directory. */
 function isLegacyClaudeLocalPath(file: string, home: string, platform: Platform): boolean {
@@ -51,7 +52,14 @@ export class AgentUpdates {
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
-      'adapters' | 'autoUpdates' | 'detection' | 'status' | 'tasks' | 'updateChecks' | 'versions'
+      | 'adapters'
+      | 'autoUpdates'
+      | 'detection'
+      | 'processes'
+      | 'status'
+      | 'tasks'
+      | 'updateChecks'
+      | 'versions'
     >,
   ) {}
 
@@ -204,7 +212,15 @@ export class AgentUpdates {
     this.parts.adapters.assertNoInstall(h)
     const { platform, diagnostics } = this.deps
     const timeoutMs = this.core.timings.installMs
+    const wasAvailable = h.detection?.state === 'available'
     const versionBefore = this.parts.versions.userProgram(h)?.version ?? null
+    const verifyAfterUpdate = (): void => {
+      if (wasAvailable && h.detection?.state !== 'available') {
+        throw new Error(
+          h.detection?.detail ?? t('agent.binaryInstall.incomplete', { agent: h.def.name }),
+        )
+      }
+    }
     const settleCliUpdate = (): void => {
       const versionAfter = this.parts.versions.userProgram(h)?.version ?? null
       const remaining = this.parts.versions.cliUpdateVersion(h)
@@ -234,6 +250,10 @@ export class AgentUpdates {
         'update',
         plan.command,
         async (signal, onOutput) => {
+          if (platform === 'win32') {
+            await this.stopRunningForWindowsCliUpdate(h)
+            if (signal.aborted) return
+          }
           diagnostics.event(h.def.id, 'update', plan.command)
           await (this.deps.installManifestBinary ?? installManifestBinary)({
             name: h.def.name,
@@ -247,6 +267,7 @@ export class AgentUpdates {
             onOutput,
           })
           await this.parts.detection.refreshHarnesses([h], true)
+          verifyAfterUpdate()
           settleCliUpdate()
         },
         (message) => t('agent.updateFailed', { agent: h.def.name, message }),
@@ -260,6 +281,10 @@ export class AgentUpdates {
       'update',
       plan.command,
       async (signal, onOutput) => {
+        if (platform === 'win32') {
+          await this.stopRunningForWindowsCliUpdate(h)
+          if (signal.aborted) return
+        }
         diagnostics.event(h.def.id, 'update', plan.command)
         const result = await (this.deps.runProgram ?? runProgram)({
           program: run.program,
@@ -275,6 +300,7 @@ export class AgentUpdates {
         const failure = programFailure(name, result, timeoutMs)
         if (failure) throw new Error(failure)
         await this.parts.detection.refreshHarnesses([h], true)
+        verifyAfterUpdate()
         settleCliUpdate()
         const update = this.parts.versions.updateOf(h)
         if (update && h.def.cli && !this.core.stopped && !this.parts.versions.targeted(h)) {
@@ -288,10 +314,46 @@ export class AgentUpdates {
     if (this.parts.versions.targeted(h)) void this.parts.autoUpdates.autoUpdate(h)
   }
 
+  /**
+   * Windows locks running `.exe` images and loaded DLLs, so updating a CLI in place (especially
+   * via `npm install -g`, which deletes unlocked sibling binaries and silently drops locked
+   * optional platform packages) while Kettu holds its process open corrupts the install. Release
+   * idle/prepared sessions and stop any running processes for `h` first; refuse while active
+   * sessions still hold the process.
+   */
+  private async stopRunningForWindowsCliUpdate(h: Harness): Promise<void> {
+    const agents = this.core.agentsOf(h)
+    const hasRunning = agents.some((slot) =>
+      Boolean(slot.launched || slot.starting || this.parts.processes.givenUpRuns(slot)),
+    )
+    if (!hasRunning) return
+    const busyCountOf = (slot: Slot): number =>
+      (this.core.hooks.busySessions ?? this.core.hooks.liveSessions)(slot.id)
+    if (agents.some((slot) => busyCountOf(slot) > 0)) {
+      throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
+    }
+    for (const slot of agents) {
+      if (this.core.hooks.liveSessions(slot.id) > 0) {
+        await this.core.hooks.accountChanged(slot.id)
+      }
+      if (this.core.hooks.liveSessions(slot.id) > 0 && this.core.hooks.dropPrepared) {
+        await this.core.hooks.dropPrepared(slot.id)
+      }
+    }
+    if (this.parts.adapters.liveSessionsOf(h) > 0) {
+      throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
+    }
+    await this.parts.autoUpdates.stopAutoUpdate(h)
+    await Promise.all(agents.map((slot) => this.parts.processes.stopProcess(slot)))
+    if (agents.some((slot) => this.parts.processes.givenUpRuns(slot))) {
+      throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
+    }
+  }
+
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
   async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
-    // Custom launchers/wrappers must never be offered the harness's own self-update command.
-    if (h.detection?.cliCustomLauncher) return null
+    // Custom launchers/wrappers and store/desktop-app-bundled CLIs must never run CLI self-updates.
+    if (h.detection?.cliCustomLauncher || h.cliExternallyManaged) return null
     const mine = this.parts.versions.userProgram(h)
     if (!mine) return null
     const installs = { ...h.def.installs }

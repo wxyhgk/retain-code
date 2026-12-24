@@ -51,7 +51,7 @@ export class HostLightTasks {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'git' | 'providers'>,
+    private readonly parts: Pick<HostParts, 'git' | 'providers' | 'workflows'>,
   ) {}
 
   /**
@@ -186,6 +186,11 @@ export class HostLightTasks {
       params.projectPath ?? null,
       preferredAgentId ? [preferredAgentId] : undefined,
     )
+    const controller = new AbortController()
+    const planId = params.planId
+    if (planId) {
+      this.parts.workflows.planStarted(planId, controller)
+    }
     try {
       const { value } = await runHiddenLightTask({
         setting: this.core.settings.lightModel,
@@ -206,6 +211,7 @@ export class HostLightTasks {
               ...(params.history ? { history: params.history } : {}),
               ...(params.prefs ? { prefs: params.prefs } : {}),
               ...(params.language ? { language: params.language } : {}),
+              signal: controller.signal,
               log: (line) => this.core.diagnostics.log('warn', line),
               ...(providerLaunch ? { providerLaunch } : {}),
             }),
@@ -225,9 +231,11 @@ export class HostLightTasks {
       const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
       const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       const agent = failedId ? this.core.agents.name(failedId) : 'Agent'
-      const reason = logText(cause)
-      this.core.diagnostics.log('warn', `${agent}: could not plan workflow: ${reason}`)
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.core.diagnostics.log('warn', `${agent}: could not plan workflow: ${logText(cause)}`)
       throw new HostError('agent_error', `${agent}: ${reason}`)
+    } finally {
+      if (planId) this.parts.workflows.planEnded(planId, controller)
     }
   }
 

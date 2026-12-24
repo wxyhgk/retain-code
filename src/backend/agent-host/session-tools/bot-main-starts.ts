@@ -14,12 +14,60 @@ import type { AgentId } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import type { SessionToolsDeps } from './deps'
-import { mapHostError, SessionToolError } from './errors'
+import { HostError } from '../errors'
+import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
+import { mapHostError, SessionToolError, type SessionToolErrorCode } from './errors'
 import type { SessionToolParts } from './parts'
 import { iso, listed, result } from './results'
 
+interface StartFailureRecord {
+  failures: number[]
+  cooldownUntil: number
+  lastError: string
+}
+
+// Guards against runaway agent retry loops that repeatedly cold-start a harness after startup
+// failures and trigger upstream auth/connection bursts.
+const START_FAILURE_WINDOW_MS = 2 * 60 * 1000
+const START_FAILURE_THRESHOLD = 3
+const START_FAILURE_COOLDOWN_MS = 60 * 1000
+const MAX_START_FAILURE_ENTRIES = 256
+
+const NON_STORM_HOST_CODES: ReadonlySet<string> = new Set([
+  'invalid_params',
+  'not_found',
+  'restricted',
+  'forbidden',
+  'terminal_not_allowed',
+  'git_error',
+  'busy',
+  'conflict',
+])
+
+const NON_STORM_TOOL_CODES: ReadonlySet<SessionToolErrorCode> = new Set([
+  'invalid',
+  'not_found',
+  'not_allowed',
+  'busy',
+  'limit',
+])
+
+function isStartupStormFailure(error: unknown): boolean {
+  if (error instanceof SessionToolError) return !NON_STORM_TOOL_CODES.has(error.code)
+  if (error instanceof HostError) return !NON_STORM_HOST_CODES.has(error.code)
+  if (isPortError(error)) return !NON_STORM_HOST_CODES.has(error.code)
+  return true
+}
+
+function summarizeStartFailure(error: unknown): string {
+  const raw = formatPortErrorMessage(error).trim()
+  if (!raw || raw === '[object Object]') return ''
+  return raw.length > 240 ? `${raw.slice(0, 237)}...` : raw
+}
+
 export class BotMainStarts {
   private readonly now: () => number
+  private readonly startFailures = new Map<string, StartFailureRecord>()
 
   constructor(
     private readonly deps: Pick<
@@ -36,6 +84,67 @@ export class BotMainStarts {
     private readonly parts: Pick<SessionToolParts, 'archive' | 'picks' | 'targets'>,
   ) {
     this.now = deps.now ?? Date.now
+  }
+
+  startFailureKey(ownerId: string, hostId: string | null, agentId: AgentId): string {
+    return `${ownerId}\0${hostId ?? 'local'}\0${agentId}`
+  }
+
+  assertStartNotCoolingDown(
+    key: string,
+    target: { agentName: string; host?: HostBridgeTarget },
+  ): void {
+    const record = this.startFailures.get(key)
+    if (!record) return
+    const now = this.now()
+    if (record.cooldownUntil > now) {
+      const remainingSeconds = Math.max(1, Math.ceil((record.cooldownUntil - now) / 1000))
+      const where = target.host ? ` on "${target.host.name}"` : ''
+      const detail = record.lastError ? ` Latest error: ${record.lastError}` : ''
+      throw new SessionToolError(
+        'limit',
+        `Paused starting ${target.agentName}${where} for ${remainingSeconds}s after ` +
+          `${START_FAILURE_THRESHOLD} recent startup failures to avoid repeated agent cold-starts ` +
+          `and upstream connection bursts.${detail} Fix the underlying issue or check with the ` +
+          'user before retrying.',
+        {
+          reason: 'start_failure_cooldown',
+          ...(target.host?.hostId ? { host_id: target.host.hostId } : {}),
+          ...(target.host?.name ? { host_name: target.host.name } : {}),
+        },
+      )
+    }
+    if (record.cooldownUntil > 0) {
+      this.startFailures.delete(key)
+      return
+    }
+    const recent = record.failures.filter((at) => now - at < START_FAILURE_WINDOW_MS)
+    if (recent.length === 0) {
+      this.startFailures.delete(key)
+    } else if (recent.length !== record.failures.length) {
+      record.failures = recent
+    }
+  }
+
+  noteStartSuccess(key: string): void {
+    this.startFailures.delete(key)
+  }
+
+  noteStartFailure(key: string, error: unknown): void {
+    if (!isStartupStormFailure(error)) return
+    const now = this.now()
+    const existing = this.startFailures.get(key)
+    const failures = (existing?.failures ?? []).filter((at) => now - at < START_FAILURE_WINDOW_MS)
+    failures.push(now)
+    const lastError = summarizeStartFailure(error) || existing?.lastError || ''
+    const cooldownUntil =
+      failures.length >= START_FAILURE_THRESHOLD ? now + START_FAILURE_COOLDOWN_MS : 0
+    this.startFailures.delete(key)
+    this.startFailures.set(key, { failures, cooldownUntil, lastError })
+    if (this.startFailures.size > MAX_START_FAILURE_ENTRIES) {
+      const oldestKey = this.startFailures.keys().next().value
+      if (oldestKey !== undefined) this.startFailures.delete(oldestKey)
+    }
   }
 
   /** Dispatches `start_session` from a Bot main conversation through BotManager. */

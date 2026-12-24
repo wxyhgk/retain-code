@@ -829,6 +829,7 @@ export class AgentStatuses {
       version,
       h.cliMethod,
       h.cliGlobal?.dir,
+      h.cliExternallyManaged ? '1' : '0',
       mine?.path,
       h.cliChannel,
       h.detection?.cliCustomLauncher ? '1' : '0',

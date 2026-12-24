@@ -40,6 +40,9 @@ import { withModeValue } from './access'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import { ForkSubagentUnsupportedError, RewindUnsupportedError } from '../../connection'
+import { isAgyForkSubagentUnsupportedError } from '../agy-fork'
+import { agyStore, agyStoreFile } from '../agy-subagents'
 
 /** Kettu's MCP servers as ACP's. */
 export function mcpServers(servers: readonly McpServer[] | undefined): AcpMcpServer[] {
@@ -127,20 +130,23 @@ export class AcpSessions {
     )
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
-      return this.core.call(() =>
-        this.core.connection.agent.request(methods.agent.session.new, {
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.core.withCursorWorkspaceTrust(cwd, options, () =>
+        this.core.call(() =>
+          this.core.connection.agent.request(methods.agent.session.new, {
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full =
       this.parts.access.offersFullAccess() && options.fullAccess === true && !options.hidden
+    const noPersist = this.parts.access.hidesWithoutPersisting && options.hidden !== undefined
     let response: Awaited<ReturnType<typeof open>>
     try {
-      response = await open(full)
+      response = await open(full || noPersist)
     } catch (error) {
       if (!full) throw error
       // Opened without the flag, the session enters full access by a restart as its mode is set.
@@ -158,7 +164,9 @@ export class AcpSessions {
       this.parts.metrics.onNewSession(response.sessionId)
     }
     const hasNativeModelOption = (response.configOptions ?? []).some(
-      (option) => option.category === 'model',
+      (option) =>
+        option.category === 'model' &&
+        (option.type !== 'select' || (option.options?.length ?? 0) > 0),
     )
     const ensuredConfig = await this.parts.agyModels.ensureAgyModelForSession(
       response.sessionId,
@@ -214,14 +222,16 @@ export class AcpSessions {
       this.parts.replies.markCleanResume(sessionId)
     }
     const sendLoad = () =>
-      this.core.call(() =>
-        this.core.connection.agent.request(methods.agent.session.load, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(meta ? { _meta: meta } : {}),
-        }),
+      this.core.withCursorWorkspaceTrust(cwd, options, () =>
+        this.core.call(() =>
+          this.core.connection.agent.request(methods.agent.session.load, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(meta ? { _meta: meta } : {}),
+          }),
+        ),
       )
     let response: Awaited<ReturnType<typeof sendLoad>>
     let modelFallback: SessionSetup['modelFallback']
@@ -339,14 +349,16 @@ export class AcpSessions {
     )
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
-      return this.core.call(() =>
-        this.core.connection.agent.request(methods.agent.session.resume, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.core.withCursorWorkspaceTrust(cwd, options, () =>
+        this.core.call(() =>
+          this.core.connection.agent.request(methods.agent.session.resume, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full =
@@ -506,6 +518,50 @@ export class AcpSessions {
     return new AgentRequestError('agent_error', message)
   }
 
+  private agyForkSubagentUnsupportedError(error: unknown): ForkSubagentUnsupportedError {
+    const agent = this.deps.hooks.name ?? t('agent.theAgent')
+    const candidate = error as { code?: unknown; data?: unknown } | null | undefined
+    const code = typeof candidate?.code === 'number' ? candidate.code : null
+    return new ForkSubagentUnsupportedError(
+      t('session.cannotForkAgySubagent', { agent }),
+      code,
+      candidate?.data,
+    )
+  }
+
+  private agyRewindSubagentUnsupportedError(error: unknown): RewindUnsupportedError {
+    const agent = this.deps.hooks.name ?? t('agent.theAgent')
+    const candidate = error as { code?: unknown; data?: unknown } | null | undefined
+    const code = typeof candidate?.code === 'number' ? candidate.code : null
+    return new RewindUnsupportedError(
+      t('rewind.agySubagentUnsupported', { agent }),
+      'subagent',
+      code,
+      candidate?.data,
+    )
+  }
+
+  async canAgyForkRewind(sessionId: string): Promise<boolean> {
+    if (this.parts.subagents.subagents) {
+      return !(await this.parts.subagents.subagents.hasStoredChildren(sessionId))
+    }
+    for (const parentId of this.parts.subagents.subagentParents.values()) {
+      if (parentId === sessionId) return false
+    }
+    const store =
+      this.deps.hooks.agyStore ??
+      agyStore(agyStoreFile(this.deps.hooks.home), (parentId) => {
+        const dir = this.parts.stores.agyAppDataDirOf(parentId)
+        return dir ? agyStoreFile(this.deps.hooks.home, dir) : undefined
+      })
+    try {
+      const rows = await store([sessionId])
+      return rows.length === 0
+    } catch {
+      return true
+    }
+  }
+
   /**
    * `session/fork`, from ACP's unstable schema: a new session that starts from this one, up to
    * `point` for an agent with `forkAtMessage`.
@@ -542,14 +598,16 @@ export class AcpSessions {
     const forkMeta = point ? { ...meta, ...forkPointMeta(point) } : meta
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
-      return this.core.call(() =>
-        this.core.connection.agent.request(methods.agent.session.fork, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.core.withCursorWorkspaceTrust(cwd, options, () =>
+        this.core.call(() =>
+          this.core.connection.agent.request(methods.agent.session.fork, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full =
@@ -558,6 +616,14 @@ export class AcpSessions {
     try {
       response = await open(full)
     } catch (error) {
+      if (this.core.agy && isAgyForkSubagentUnsupportedError(error)) {
+        if (options.hidden) {
+          throw new SideQuestionUnsupported(
+            'Antigravity does not support forking conversations that have invoked subagents',
+          )
+        }
+        throw this.agyForkSubagentUnsupportedError(error)
+      }
       if (this.core.agy && isAgyForkUnsupportedError(error)) {
         throw this.agyForkUnsupportedError()
       }
@@ -571,6 +637,14 @@ export class AcpSessions {
       try {
         response = await open(false)
       } catch (retryError) {
+        if (this.core.agy && isAgyForkSubagentUnsupportedError(retryError)) {
+          if (options.hidden) {
+            throw new SideQuestionUnsupported(
+              'Antigravity does not support forking conversations that have invoked subagents',
+            )
+          }
+          throw this.agyForkSubagentUnsupportedError(retryError)
+        }
         if (this.core.agy && isAgyForkUnsupportedError(retryError)) {
           throw this.agyForkUnsupportedError()
         }
@@ -654,6 +728,12 @@ export class AcpSessions {
     try {
       forked = await this.forkSession(sessionId, cwd, {}, target)
     } catch (error) {
+      if (
+        error instanceof ForkSubagentUnsupportedError ||
+        isAgyForkSubagentUnsupportedError(error)
+      ) {
+        throw this.agyRewindSubagentUnsupportedError(error)
+      }
       if (isAgyForkInvalidPointError(error)) {
         throw new RewindPointMissingError(t('rewind.noPoint'))
       }

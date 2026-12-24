@@ -634,6 +634,7 @@ export class SessionSwitching {
       live.failure = null
       delete record.carried
       delete record.noRewind
+      delete record.noForkRewind
       delete record.cancelledLimit
       this.parts.limits.clearContinue(live.id)
       // A takeover whose turn never went keeps its line in the thread, now for this agent.
@@ -814,6 +815,8 @@ export class SessionSwitching {
         cacheDrop: null,
         suggestion: null,
         extensionUi: null,
+        ...(live.thread.session.noRewind ? { noRewind: false } : {}),
+        ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
         // The side chat stays; the new agent answers it its own way.
         ...(live.thread.session.sideChat
           ? {

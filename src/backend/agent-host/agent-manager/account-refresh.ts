@@ -366,6 +366,17 @@ export class AccountRefresh {
               )
             })
         }
+        if (
+          slot.def.id === 'codebuddy' &&
+          slot.signIn !== 'required' &&
+          !slot.optionsRun &&
+          runtime.connection.unpromptedSessions &&
+          (afterSignIn ||
+            !this.core.hooks.optionsKnown(agentId) ||
+            (await this.parts.options.hasStaleConfigOptions(agentId)))
+        ) {
+          this.parts.options.scheduleOptionsRefresh(slot)
+        }
       }
     } catch (error) {
       // Still signed out: the notice stays, and opening the page is not an error.

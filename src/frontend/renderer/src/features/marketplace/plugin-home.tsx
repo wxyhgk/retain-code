@@ -26,6 +26,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { FILE_EDITORS_PERMISSION } from '@shared/file-editors'
+import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   missingSettings,
@@ -228,11 +229,9 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
   }
   const openBotsEntries = () => {
     const { byId, homes } = useBotsStore.getState()
-    const allBots = Object.values(byId)
-    const target =
-      allBots.find((bot) => (homes[bot.id] ?? null) === scope.hostId) ?? allBots[0] ?? null
+    const target = sortedBotsForHost({ byId, homes, hostId: scope.hostId })[0] ?? null
     if (target) openBotManage(target.id, 'triggers')
-    else openBotEditor(null)
+    else openBotEditor(null, { hostId: scope.hostId })
   }
   for (const botChannel of contents.botChannels ?? []) {
     rows.push(

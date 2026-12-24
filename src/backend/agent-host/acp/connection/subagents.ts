@@ -21,7 +21,7 @@ const SUBAGENT_HEAL_RETRY_MS = 2_000
 
 export class AcpSubagents {
   /** agy's sub-agents, once `initialize` named a version they were measured on. */
-  private subagents: AgySubagents | null = null
+  subagents: AgySubagents | null = null
   /** Antigravity Swarm 只读监听与无盘降级引擎。 */
   private agySwarm: AgySwarm | null = null
   /** 已通过 `loadSubagent` 挂入父 agy 进程的子代理会话 ID 集合。 */
@@ -31,7 +31,7 @@ export class AcpSubagents {
   /** Backoff timestamps avoiding tight retry loops when self-heal cannot re-attach a child. */
   private readonly healRetryAfter = new Map<string, number>()
   /** The session each of agy's sub-agents was loaded under. */
-  private readonly subagentParents = new Map<string, string>()
+  readonly subagentParents = new Map<string, string>()
   /** Sub-agents opened again whose replay Kettu already shows. */
   private readonly muted = new Set<string>()
 

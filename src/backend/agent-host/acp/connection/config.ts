@@ -66,11 +66,22 @@ export class AcpConfig {
     meta?: Record<string, unknown> | null,
   ): ConfigOption[] {
     const mapped = mapConfig(options, modes)
-    if (meta && !mapped.some((option) => option.category === 'model')) {
-      const modelOption = sessionModelStateConfigOption(
-        readHermesSessionModelState(meta[SESSION_MODELS_META]),
-      )
-      if (modelOption) mapped.push(modelOption)
+    if (meta) {
+      const modelIndex = mapped.findIndex((option) => option.category === 'model')
+      const existingModel = modelIndex >= 0 ? mapped[modelIndex] : undefined
+      const missingModelChoices =
+        !existingModel ||
+        existingModel.type !== 'select' ||
+        (existingModel.choices?.length ?? 0) === 0
+      if (missingModelChoices) {
+        const modelOption = sessionModelStateConfigOption(
+          readHermesSessionModelState(meta[SESSION_MODELS_META]),
+        )
+        if (modelOption) {
+          if (modelIndex >= 0) mapped[modelIndex] = modelOption
+          else mapped.push(modelOption)
+        }
+      }
     }
     if (this.core.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.core.agy) return sanitizeAgyModelChoices(mapped)

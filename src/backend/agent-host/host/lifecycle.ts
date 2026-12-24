@@ -269,6 +269,7 @@ export class HostLifecycle {
   shutdown(): Promise<void> {
     this.parts.activity.cancelReport()
     this._stopping ??= (async () => {
+      this.parts.workflows.stopPlans()
       this.parts.workflows.tasks.close()
       this.parts.workflows.autofix.beginShutdown()
       this.parts.routines.agentTimers.stop()

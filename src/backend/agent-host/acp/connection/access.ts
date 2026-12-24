@@ -57,6 +57,8 @@ export class AgyAccessModes {
   private readonly agyAccess = new Map<string, AgyAccess>()
   /** agy offers full access, once `initialize` has answered. */
   private fullAccess = false
+  /** CodeBuddy's session router advertised `--no-session-persistence` for hidden option probes. */
+  private codebuddyNoPersist = false
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -550,6 +552,16 @@ export class AgyAccessModes {
   /** Notes whether agy offers full access, once `initialize` answers. */
   learnFullAccess(offered: boolean): void {
     this.fullAccess = offered
+  }
+
+  /** Whether a hidden session opens without being kept on disk. */
+  get hidesWithoutPersisting(): boolean {
+    return this.codebuddyNoPersist
+  }
+
+  /** Notes whether CodeBuddy can leave a session unsaved, once `initialize` answers. */
+  learnNoPersist(offered: boolean): void {
+    this.codebuddyNoPersist = offered
   }
 
   /** Drops the switch a session Kettu let go of still waited for. */

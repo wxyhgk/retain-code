@@ -165,6 +165,9 @@ export class UpdateChecks {
     }
     // WinGet gets new versions after npm does, so npm's would offer an upgrade it cannot make.
     if (h.cliMethod === 'winget') return null
+    // Binaries bundled inside a store/desktop app package (such as WindowsApps or macOS `.app`)
+    // are updated by that app rather than through Kettu or standalone self-update.
+    if (h.cliExternallyManaged) return null
     const httpUrls =
       installs?.versionCheck?.urls(this.deps.platform, process.arch, resolvedChannel) ?? []
     const httpSource =

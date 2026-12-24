@@ -333,7 +333,15 @@
     "releaseNotesFailed": "Could not load release notes: {{reason}}",
     "releasesHttpError": "GitHub returned HTTP {{status}}.",
     "releasesInvalid": "GitHub’s answer is no list of releases.",
-    "releasesTimeout": "GitHub did not answer in time."
+    "releasesTimeout": "GitHub did not answer in time.",
+    "windowsLockedFilesTitle": "Cannot install update",
+    "windowsLockedFilesSingle": "Cannot update RetainCode because {{file}} is in use by {{process}}. Close it and try again.",
+    "windowsLockedFilesMultiple": "Cannot update RetainCode because application files are in use by other processes: {{items}}. Close them and try again.",
+    "windowsLockedFilesItem": "{{file}} ({{process}})",
+    "windowsLockedFilesMore": "… and {{count}} more",
+    "windowsLockedFilesDetail": "Locked files:\n{{lines}}\n\nClose these processes and click Retry to continue.",
+    "windowsLockedFilesRetry": "Retry",
+    "windowsLockedFilesCancel": "Cancel"
   },
   "marketKeys": {
     "valueEmpty": "The value of “{{name}}” is empty; clear it instead",
