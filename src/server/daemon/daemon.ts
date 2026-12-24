@@ -155,7 +155,8 @@ import {
 import { applyDaemonProcessProxy, ownRelayBypassUrls, proxiedFetch } from './proxy'
 import { buildProxyReport } from './proxy-cli'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
-import { keyPath, SERVICE_ENV } from './paths'
+import { keyPath, SERVICE_ENV, logFolderPath } from './paths'
+import { clearRuntimeDaemonRecord, writeRuntimeDaemonRecord } from './runtime'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
 import { AutomaticUpdates } from './automatic-updates'
@@ -199,6 +200,7 @@ const MAX_TIMER_MS = 2 ** 31 - 1
 export interface DaemonOptions {
   dataPath: string
   controlSocket: string
+  logDir?: string
   version: string
   bundleDir: string
   env: NodeJS.ProcessEnv
@@ -797,8 +799,39 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let relayKey: RemoteIdentity | null = null
   let deviceKey: RemoteIdentity | null = null
   let sshPort: number | null
+  let runtimeRecordPath: string | null = null
   try {
     await chmod(options.controlSocket, 0o600)
+    runtimeRecordPath = await writeRuntimeDaemonRecord({
+      platform: process.platform,
+      env: options.env,
+      uid: process.getuid?.() ?? -1,
+      record: {
+        pid: process.pid,
+        dataPath: options.dataPath,
+        controlSocket: options.controlSocket,
+        logDir:
+          options.logDir ??
+          logFolderPath({
+            platform: process.platform,
+            home: os.homedir(),
+            env: options.env,
+            cwd: process.cwd(),
+          }),
+        service: options.env[SERVICE_ENV] === '1',
+      },
+      isAlive: async (socketPath) => {
+        try {
+          await callControl(socketPath, 'status', undefined, 2000)
+          return true
+        } catch {
+          return false
+        }
+      },
+    }).catch((error) => {
+      log.warn(`Could not publish runtime daemon pointer: ${(error as Error).message}`)
+      return null
+    })
     identity = await loadHostKey(options.dataPath, (message) => log.warn(message))
     settings = await SettingsStore.load(options.dataPath)
     // A container publishes a port chosen before it starts, which a random one cannot be.
@@ -840,7 +873,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
     await clearReports(options.dataPath)
   } catch (error) {
-    await release(server, options.controlSocket)
+    await release(server, options.controlSocket, runtimeRecordPath)
     throw error
   }
   // The text main's modules write follows the daemon's language, as its hosts' does.
@@ -1910,7 +1943,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           sharingStore.flush(),
         ])
         // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
-        await release(server, options.controlSocket)
+        await release(server, options.controlSocket, runtimeRecordPath)
         log.info('Stopped')
       })()
       return stopped
@@ -1918,7 +1951,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
 }
 
-async function release(server: ControlServer, socketPath: string): Promise<void> {
+async function release(
+  server: ControlServer,
+  socketPath: string,
+  runtimeRecordPath: string | null,
+): Promise<void> {
   await server.close()
   await rm(socketPath, { force: true })
+  if (runtimeRecordPath) {
+    await clearRuntimeDaemonRecord(runtimeRecordPath, {
+      pid: process.pid,
+      controlSocket: socketPath,
+    })
+  }
 }

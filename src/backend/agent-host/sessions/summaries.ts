@@ -24,22 +24,17 @@ import path from 'node:path'
 import { pathKey, samePath } from '../../../common/node/paths'
 import type { GitServiceApi } from '../git/api'
 import { t } from '../i18n'
-import { sanitizedTitle } from '../small-model/session-titles'
 import type { RunningSessionSnapshot, SessionRecord } from '../storage'
 import { isTakeoverCarry } from './carry'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { isSyntheticOnlyConfig } from './option-values'
-import {
-  dismissedReferenceKeys,
-  githubReferenceKey,
-  isRecoverableInterruptedOrigin,
-  workDir,
-} from './records'
+import { dismissedReferenceKeys, githubReferenceKey, workDir } from './records'
 import { formatSessionError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import type { SessionUsage } from '@shared/thread'
+import { effectiveRecordTitle } from './titles'
 
 /** 会话列表增量同步保留的最大删除墓碑数；客户端落后超出该窗口时自动回退全量同步。 */
 const SESSION_LIST_TOMBSTONE_LIMIT = 500
@@ -177,7 +172,14 @@ export class SessionSummaries {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'activity' | 'botAccess' | 'botSessions' | 'compact' | 'plans' | 'removal' | 'worktrees'
+      | 'activity'
+      | 'botAccess'
+      | 'botSessions'
+      | 'compact'
+      | 'plans'
+      | 'recovery'
+      | 'removal'
+      | 'worktrees'
     >,
   ) {}
 
@@ -281,7 +283,8 @@ export class SessionSummaries {
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
       scratch: this.parts.worktrees.isScratchRecord(record),
-      title: record.customTitle ?? sanitizedTitle(session ? session.title : record.title),
+      title:
+        record.customTitle ?? effectiveRecordTitle(record, session ? session.title : record.title),
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
@@ -335,6 +338,10 @@ export class SessionSummaries {
           ? live.activity.current(live.thread)
           : null,
       phase: live && status === 'running' ? turnPhase(live.thread).phase : null,
+      modelWait:
+        live && status === 'running' && !live.thread.session.waitingBackground
+          ? (live.thread.session.modelWait ?? null)
+          : null,
       lastTurn: record.lastTurn ?? null,
       stillRunning: live ? this.parts.activity.stillRunning(live) : null,
       ...(this.parts.activity.workPending(record, status) ? { workPending: true as const } : {}),
@@ -592,7 +599,10 @@ export class SessionSummaries {
         const parentLive = this.core.live.get(parentRecord.id)
         const rawTitle =
           parentRecord.customTitle ??
-          sanitizedTitle(parentLive ? parentLive.thread.session.title : parentRecord.title)
+          effectiveRecordTitle(
+            parentRecord,
+            parentLive ? parentLive.thread.session.title : parentRecord.title,
+          )
         parentTitle = rawTitle?.trim() || ''
       }
       const sortAt = includeDescendants
@@ -614,7 +624,9 @@ export class SessionSummaries {
       const { record } = candidate
       const live = this.core.live.get(record.id)
       const title =
-        record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title) ?? ''
+        record.customTitle ??
+        effectiveRecordTitle(record, live ? live.thread.session.title : record.title) ??
+        ''
       const botText = record.bot
         ? `${record.bot.botName ?? ''}\n${record.bot.botHandle ? `@${record.bot.botHandle}` : ''}`
         : ''
@@ -969,48 +981,17 @@ export class SessionSummaries {
   }
 
   /**
-   * Local recoverable sessions (user, Bot main, and Bot work) actively executing work, awaiting
-   * user approval, or waiting on background tasks/subagents right now. Excludes archived sessions,
-   * prepared drafts, unsaved sessions, user-cancelled turns, workflow/routine/subagent sessions,
-   * and idle ready sessions only holding finished-turn background shell commands.
+   * All local sessions actively executing work, awaiting user approval, or waiting on background
+   * tasks/subagents right now, including workflow steps, routines, Bot sessions, and child or
+   * native subagent sessions. Excludes archived sessions, prepared drafts, unsaved sessions,
+   * user-cancelled turns, and idle ready sessions only holding finished-turn background shell
+   * commands.
    */
   activeRunningSnapshots(): RunningSessionSnapshot[] {
     const out: RunningSessionSnapshot[] = []
     for (const live of this.core.live.values()) {
-      if (
-        !live.saved ||
-        !isRecoverableInterruptedOrigin(live.record.origin) ||
-        live.prepared !== null ||
-        live.closing ||
-        live.removing ||
-        live.turn?.cancelRequested ||
-        this.core.isArchived(live.record) ||
-        this.parts.worktrees.isProjectArchived(live.record)
-      ) {
-        continue
-      }
-      const { status, waitingBackground, turnStartedAt } = live.thread.session
-      const subagents = this.parts.activity.workingSubagents(live)
-      const subagentWaiting = subagents.some((item) => item.waiting)
-      const subagentRunning = subagents.some((item) => !item.waiting)
-      const hasActiveTurn = live.turn !== null || live.agentTurn
-      const waitingForUser =
-        (hasActiveTurn &&
-          (status === 'awaiting_permission' ||
-            this.parts.compact.blockingWaitingCount(live) > 0)) ||
-        subagentWaiting
-      const activeForeground = status === 'running' && waitingBackground !== true && hasActiveTurn
-      const activeBackground =
-        (status === 'running' && waitingBackground === true) ||
-        (!activeForeground && subagentRunning)
-      if (!waitingForUser && !activeForeground && !activeBackground) continue
-      const snapshotWaitingBackground = !waitingForUser && !activeForeground && activeBackground
-      out.push({
-        sessionId: live.id,
-        startedAt: turnStartedAt ?? live.turn?.startedAt ?? this.core.now(),
-        waitingForUser,
-        ...(snapshotWaitingBackground ? { waitingBackground: true } : {}),
-      })
+      const snapshot = this.parts.recovery.activeRunningState(live)
+      if (snapshot) out.push(snapshot)
     }
     out.sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0))
     return out

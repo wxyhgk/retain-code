@@ -27,6 +27,7 @@ import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
 import { describeOmpForm } from '../omp-elicitation'
+import { parseAcpRetryUpdate } from '../agy-stream-retry'
 
 /** The `sessionUpdate` of a `session/update` notification the SDK does not know, or null. */
 function unknownVariant(message: AnyMessage): string | null {
@@ -122,11 +123,14 @@ export class AcpWire {
         hooks.traffic('in', message)
         const variant = unknownVariant(message)
         if (variant) {
-          const sessionId = (message as { params: { sessionId?: unknown } }).params.sessionId
-          hooks.ignored(
-            typeof sessionId === 'string' ? sessionId : null,
-            `session update ${variant}`,
-          )
+          const params = (message as { params: { sessionId?: unknown; update?: unknown } }).params
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : null
+          const retry = parseAcpRetryUpdate(params.update)
+          if (retry && sessionId) {
+            this.core.deliverModelRetry(sessionId, retry)
+            return null
+          }
+          hooks.ignored(sessionId, `session update ${variant}`)
           return null
         }
         return this.normalizeIncomingMessage(message)

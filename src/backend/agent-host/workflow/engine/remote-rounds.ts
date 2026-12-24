@@ -45,7 +45,10 @@ export class RemoteRounds {
   constructor(
     private readonly deps: Pick<TaskEngineDeps, 'documents' | 'remote'>,
     private readonly core: TaskCore,
-    private readonly parts: Pick<TaskParts, 'flow' | 'hosts' | 'launch' | 'picks' | 'reports'>,
+    private readonly parts: Pick<
+      TaskParts,
+      'flow' | 'hosts' | 'launch' | 'picks' | 'reads' | 'reports'
+    >,
   ) {}
 
   /** Indexes a remote round by its host and session, as loading the tasks finds it. */
@@ -378,7 +381,8 @@ export class RemoteRounds {
               options,
               ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
               prompt: [{ type: 'text', text: remoteStepPrompt(task, round, where) }],
-              title: `${task.title} · ${step.name}`,
+              title:
+                this.parts.reads.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
               ...(step.role === undefined ? {} : { role: step.role }),
               remoteStartedBy: {
                 hostId: remote.selfHostId(),

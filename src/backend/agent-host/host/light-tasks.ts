@@ -38,6 +38,9 @@ import { writePlannedWorkflow } from '../workflow/planner'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HostParts } from './parts'
+import { hasUsableBoundProvider } from '@shared/agent-providers'
+import type { AgentOptions } from '@shared/agent-host'
+import { mergeProviderToolOptions } from '../providers/tool-options'
 
 /** The harnesses whose connection answers a page's question in a session with no tools at all. */
 const QUESTION_HARNESSES: ReadonlySet<HarnessId> = new Set(['claude-code'])
@@ -51,7 +54,7 @@ export class HostLightTasks {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'git' | 'providers' | 'workflows'>,
+    private readonly parts: Pick<HostParts, 'agents' | 'git' | 'providers' | 'workflows'>,
   ) {}
 
   /**
@@ -99,6 +102,34 @@ export class HostLightTasks {
     if (latest !== null) ordered.push(latest)
     ordered.push(...this.core.agents.ids())
     return ordered
+  }
+
+  /** Whether `agentId` currently has at least one routable bound Model API provider. */
+  hasUsableBoundProviderFor(agentId: AgentId): boolean {
+    if (!this.parts.providers.agentProviders) return false
+    return hasUsableBoundProvider(
+      agentId,
+      this.parts.providers.agentProviders.getConfig(agentId),
+      this.parts.providers.providers.list(),
+    )
+  }
+
+  /**
+   * Returns `AgentOptions` for session tools and `sessions.toolCatalog`, combining cached native
+   * options with routable bound Model API provider models while hiding disabled/signed-out
+   * official sources.
+   */
+  toolAgentOptions(agentId: AgentId): AgentOptions | null {
+    const cached = this.parts.agents.agentOptions.get(agentId)
+    if (!this.parts.providers.agentProviders) return cached
+    const status = this.core.agents.has(agentId) ? this.core.agents.status(agentId) : null
+    return mergeProviderToolOptions({
+      agentId,
+      cached,
+      config: this.parts.providers.agentProviders.getConfig(agentId),
+      providers: this.parts.providers.providers.list(),
+      officialSignedOut: status?.signIn === 'required',
+    })
   }
 
   /** Runs a host lightweight task with any Kettu model provider configured for `target.agentId`. */

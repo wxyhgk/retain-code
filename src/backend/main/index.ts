@@ -840,11 +840,10 @@ async function start(): Promise<void> {
   const hostRef: { current: AgentHost | null } = { current: null }
   const hostSessionsRef: { current: HostSessions | null } = { current: null }
   let remoteBrowserRef: RemoteBrowser | null = null
+  const browserSessionHostOf = (sessionId: string): string | null =>
+    remoteBrowserRef?.hostOf(sessionId) ?? hostSessionsRef.current?.hostOfSession(sessionId) ?? null
   const browserTabsReporter = new BrowserTabsReporter({
-    hostOf: (sessionId) =>
-      remoteBrowserRef?.hostOf(sessionId) ??
-      hostSessionsRef.current?.hostOfSession(sessionId) ??
-      null,
+    hostOf: browserSessionHostOf,
     reportLocal: (sessionId, tabs) => hostRef.current?.browserTabs(sessionId, tabs),
     syncLocal: (sessions) => hostRef.current?.syncBrowserTabs(sessions),
     reportRemote: (hostId, sessionId, tabs) =>
@@ -1495,6 +1494,10 @@ async function start(): Promise<void> {
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
+    browserBoundSessions: () =>
+      externalBrowser
+        .boundSessionIds()
+        .filter((id) => !isDraftBrowserSession(id) && browserSessionHostOf(id) === null),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     openBrowser: (url) => shell.openExternal(url),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
@@ -1977,6 +1980,7 @@ async function start(): Promise<void> {
     self: {
       name: hostName(),
       systemName: hostname(),
+      ...(remoteHost.deviceId ? { deviceId: remoteHost.deviceId } : {}),
       platform: process.platform,
       version: app.getVersion(),
       model: computerModel,
@@ -3070,6 +3074,7 @@ async function start(): Promise<void> {
     currentVersion: () => app.getVersion(),
     isSignedIn: signedIn,
     isCloudEnabled: cloudOn,
+    isBetaChannel: () => settings.get().updates.channel === 'beta',
     fetchStatus: (version) => account.betaStatus(version),
     submitVote: (input) => account.betaVote(input),
     submitDiagnosticReport: async (description) => {
@@ -3445,6 +3450,9 @@ async function start(): Promise<void> {
       }
     }
     updater.settingsChanged(next, changed)
+    if (changed.has('updates')) {
+      betaVerification.onChannelChanged()
+    }
     if (changed.has('updates') || changed.has('cloud')) {
       browserExtensionUpdater.settingsChanged()
     }
@@ -3479,6 +3487,11 @@ async function start(): Promise<void> {
     notesView,
     browserViews,
     externalBrowser,
+    onLocalBrowserBound: (sessionId) => {
+      if (!isDraftBrowserSession(sessionId) && browserSessionHostOf(sessionId) === null) {
+        hostRef.current?.browserBound([sessionId])
+      }
+    },
     browserExtensionUpdater,
     siteIcons,
     mediaGrants,
@@ -3803,6 +3816,20 @@ async function start(): Promise<void> {
     }
     setImmediate(() => syncAppIconShortcuts())
   }
+  let deferredServicesStarted = false
+  let deferredServicesTimer: ReturnType<typeof setTimeout> | null = null
+  const startDeferredServices = (): void => {
+    if (deferredServicesStarted) return
+    deferredServicesStarted = true
+    if (deferredServicesTimer !== null) {
+      clearTimeout(deferredServicesTimer)
+      deferredServicesTimer = null
+    }
+    updater.start()
+    browserExtensionUpdater.start()
+    betaVerification.start()
+    scheduleShortcutSync()
+  }
   if (start === 'hidden') {
     hiddenShortcutSyncTimer = setTimeout(() => {
       hiddenShortcutSyncTimer = null
@@ -3810,11 +3837,19 @@ async function start(): Promise<void> {
     }, 5_000)
     hiddenShortcutSyncTimer.unref?.()
   }
+  // Background launches and macOS auto-restarts while locked or headless may not emit `show`
+  // right away; start background update and beta-verification timers after a brief fallback so
+  // active usage tracking and update checks never stall indefinitely.
+  deferredServicesTimer = setTimeout(() => {
+    deferredServicesTimer = null
+    startDeferredServices()
+  }, 10_000)
+  deferredServicesTimer.unref?.()
+  if (window.isVisible()) {
+    startDeferredServices()
+  }
   window.once('show', () => {
-    updater.start()
-    browserExtensionUpdater.start()
-    betaVerification.start()
-    scheduleShortcutSync()
+    startDeferredServices()
     void nativePluginsReady.finally(() => island.firstWindowShown())
   })
   ready = true

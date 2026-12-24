@@ -777,7 +777,20 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
-        {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
+        {!away && (
+          <SessionIndicator
+            status={status}
+            expiring={expiring}
+            label={
+              status.running && node.summary.phase === 'waiting_model'
+                ? node.summary.modelWait?.attempt !== undefined
+                  ? t('indicator.retryingModel', { attempt: node.summary.modelWait.attempt })
+                  : t('indicator.waitingModel')
+                : undefined
+            }
+            collapseEmpty
+          />
+        )}
       </RowEnd>
     </RowBody>
   )
@@ -789,12 +802,14 @@ export const SessionRow = memo(function SessionRow({
     summary.origin !== 'bot_work' &&
     summary.origin !== 'bot_main'
   // The files wait in the session's draft, which its composer shows as it opens.
-  const fileDrop = useFileDrop(takesFiles ? summary.id : null, false, (files) => {
-    void attachFiles(summary.id, files, hostId).then((left) => {
-      if (left > 0) toast(i18n.t('composer:attachments.limit'), undefined, { tone: 'warning' })
-    })
-    openSession(summary.id, summary.projectPath)
-    onOpen?.(summary)
+  const fileDrop = useFileDrop(takesFiles ? summary.id : null, false, {
+    take: (files) => {
+      void attachFiles(summary.id, files, hostId).then((left) => {
+        if (left > 0) toast(i18n.t('composer:attachments.limit'), undefined, { tone: 'warning' })
+      })
+      openSession(summary.id, summary.projectPath)
+      onOpen?.(summary)
+    },
   })
 
   const button = (

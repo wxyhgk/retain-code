@@ -10,6 +10,9 @@ import type { BotParts } from './parts'
 export class BotLifecycle {
   private disposePromise: Promise<void> | null = null
 
+  /** Singleflight promise for concurrent `load()` callers so startup never runs twice or clears live state. */
+  private loadPromise: Promise<void> | null = null
+
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'projects' | 'sessions' | 'webhooks'>,
     private readonly core: BotCore,
@@ -48,6 +51,17 @@ export class BotLifecycle {
 
   /** Loads persisted Bots, dispatch ledger, in-flight handoffs, and external channel adapters. */
   async load(): Promise<void> {
+    if (this.core.disposed) return
+    if (this.loadPromise) return this.loadPromise
+    if (this.core.loaded) return
+    const loading = this.loadInternal().finally(() => {
+      if (this.loadPromise === loading) this.loadPromise = null
+    })
+    this.loadPromise = loading
+    return loading
+  }
+
+  private async loadInternal(): Promise<void> {
     if (this.core.loaded || this.core.disposed) return
     const [storedBots, storedRequests, handoffLedger, runtime] = await Promise.all([
       this.core.storage.loadAllBots(),

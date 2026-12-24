@@ -436,6 +436,7 @@ export class SessionBotAccess {
     device?: FromDevice,
     level?: BotGrantLevel,
     registerProject?: boolean,
+    unregisterProject?: boolean,
   ): void {
     const record = this.core.recordOf(sessionId)
     const live = this.core.live.get(sessionId)
@@ -475,6 +476,10 @@ export class SessionBotAccess {
       return
     }
     const promote = registerProject === true
+    const unregister = unregisterProject === true
+    if (promote && unregister) {
+      throw invalidParams('registerProject and unregisterProject cannot both be true.')
+    }
     if (
       promote &&
       (decision !== 'allow_permanent' || entry.requestedFolder !== true || entry.hostId !== null)
@@ -484,11 +489,27 @@ export class SessionBotAccess {
     if (entry.registerProjectOnly === true && (!promote || decision !== 'allow_permanent')) {
       throw invalidParams('Confirming this card requires adding the folder as a project.')
     }
+    if (
+      unregister &&
+      (decision !== 'allow_permanent' ||
+        entry.unregisterProjectOnly !== true ||
+        entry.hostId !== null)
+    ) {
+      throw invalidParams('Only a local project unregistration card can unregister projects.')
+    }
+    if (entry.unregisterProjectOnly === true && (!unregister || decision !== 'allow_permanent')) {
+      throw invalidParams('Confirming this card requires unregistering the selected project(s).')
+    }
+    if (entry.unregisterProjectOnly === true && projectMode === 'all_projects') {
+      throw invalidParams('Unregistering projects requires explicitly selecting project paths.')
+    }
     // A plain folder's card grants that folder alone, whatever the answer names.
     const folder = entry.requestedFolder === true ? entry.requestedProjectPath : null
     const resolvedMode: BotHostProjectMode = folder
       ? 'selected_projects'
-      : (projectMode ?? 'selected_projects')
+      : unregister
+        ? 'selected_projects'
+        : (projectMode ?? 'selected_projects')
     let resolvedPaths: string[] = folder ? [folder] : []
     if (!folder && resolvedMode === 'selected_projects') {
       const wantKeys = new Set(
@@ -500,7 +521,11 @@ export class SessionBotAccess {
         .filter((proj) => wantKeys.has(normalizeBotProjectPath(proj.path, entry.platform)))
         .map((proj) => proj.path)
       if (resolvedPaths.length === 0) {
-        throw invalidParams('Select at least one registered project to authorize.')
+        throw invalidParams(
+          unregister
+            ? 'Select at least one registered project to unregister.'
+            : 'Select at least one registered project to authorize.',
+        )
       }
     }
     // The user may lower the level the card asked for, never raise it.
@@ -513,7 +538,7 @@ export class SessionBotAccess {
         decision,
         projectMode: resolvedMode,
         projectPaths: resolvedPaths,
-        level: allowed,
+        ...(unregister ? { unregisteredProjects: true as const } : { level: allowed }),
         ...(promote ? { promotedProject: true as const } : {}),
       },
       device,
@@ -562,6 +587,12 @@ export class SessionBotAccess {
           level: entry.level ?? 'read',
           expiresAt: entry.expiresAt,
           ...(entry.registerProjectOnly ? { registerProjectOnly: true as const } : {}),
+          ...(entry.unregisterProjectOnly
+            ? {
+                unregisterProjectOnly: true as const,
+                unregisterProjectCount: entry.availableProjects.length,
+              }
+            : {}),
           ...(entry.existingFolderGrantLevel
             ? { existingFolderGrantLevel: entry.existingFolderGrantLevel }
             : {}),
@@ -628,6 +659,7 @@ export class SessionBotAccess {
                 projectPaths: answer.projectPaths,
                 ...(answer.level ? { level: answer.level } : {}),
                 ...(answer.promotedProject ? { promotedProject: true as const } : {}),
+                ...(answer.unregisteredProjects ? { unregisteredProjects: true as const } : {}),
               }
             : { decision: answer.decision }
         this.core.emit(live, [

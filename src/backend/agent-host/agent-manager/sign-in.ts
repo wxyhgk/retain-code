@@ -401,7 +401,15 @@ export class AgentSignIn {
         )
       })
     }
-    if (slot.def.id === 'codebuddy' && !slot.optionsRun && runtime.connection.unpromptedSessions) {
+    if (
+      (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
+      !slot.optionsRun &&
+      runtime.connection.unpromptedSessions
+    ) {
+      if (slot.def.id === 'devin') {
+        slot.genericOptionsProbedAt = 0
+        slot.genericOptionsProbedFingerprint = null
+      }
       this.parts.options.scheduleOptionsRefresh(slot)
     }
   }

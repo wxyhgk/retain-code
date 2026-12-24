@@ -48,6 +48,7 @@ import {
 } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { isCodexLimitRejectionError } from '../codex/account'
 
 export class SessionFailures {
   constructor(
@@ -58,6 +59,7 @@ export class SessionFailures {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
+      | 'upstreamTitles'
       | 'activity'
       | 'attach'
       | 'botAccess'
@@ -577,9 +579,9 @@ export class SessionFailures {
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
       delete live.record.cancelledLimit
       if (failedAfterTurnEnd(live.thread, failed)) {
-        this.parts.prepared.clearReturnedForRetry(sessionId, failed.prompt.content)
         // The opening user prompt already settled before a background wakeup failed; resume in
-        // place instead of resending a stale prompt from an earlier turn segment.
+        // place instead of resending a stale prompt from an earlier turn segment. Because the
+        // original prompt is not resent here, preserve any returned composer draft and attachments.
         this.parts.prompts.sendPrompt(
           live,
           [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
@@ -623,7 +625,6 @@ export class SessionFailures {
       live.used = true
       // 用户主动重试截断页末尾的失败回合时，同样清除已取消的限额窗口标记。
       delete live.record.cancelledLimit
-      this.parts.prepared.clearReturnedForRetry(sessionId)
       this.parts.prompts.sendPrompt(
         live,
         [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
@@ -815,8 +816,8 @@ export class SessionFailures {
         if (live.thread.session.queuePaused) this.core.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
-        this.parts.prepared.clearReturnedForRetry(sessionId, failed.prompt.content)
         if (hadNoAgentOutput && !failedAfterEnd) {
+          this.parts.prepared.clearReturnedForRetry(sessionId, failed.prompt.content)
           this.parts.turns.startTurn(
             live,
             failed.prompt.content,
@@ -848,7 +849,6 @@ export class SessionFailures {
         if (live.thread.session.queuePaused) this.core.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
-        this.parts.prepared.clearReturnedForRetry(sessionId)
         this.parts.prompts.sendPrompt(
           live,
           [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
@@ -869,8 +869,8 @@ export class SessionFailures {
         if (live.thread.session.queuePaused) this.core.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
-        this.parts.prepared.clearReturnedForRetry(sessionId, prevFailure.content)
         if (hadNoAgentOutput) {
+          this.parts.prepared.clearReturnedForRetry(sessionId, prevFailure.content)
           this.parts.turns.startTurn(
             live,
             prevFailure.content,
@@ -1096,6 +1096,7 @@ export class SessionFailures {
             error: null,
           })
           this.core.save(live)
+          this.parts.upstreamTitles.syncInitialUpstreamTitle(live, { includeAgent: true })
           if (oldAcpSessionId && oldAcpSessionId !== setup.sessionId) {
             await this.parts.create.removeUnlisted(live.id, runtime, oldAcpSessionId)
           }
@@ -1270,7 +1271,16 @@ export class SessionFailures {
       failure.code !== 'auth_required' &&
       !isNonLimitTurnError(failure.message) &&
       !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
-    live.record.lastTurn = this.parts.turns.failedTurn(live, failure.message, this.core.now(), {
+    const failedAt = this.core.now()
+    if (
+      allowLimit &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      !live.record.provider &&
+      isCodexLimitRejectionError(error, failure)
+    ) {
+      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
+    }
+    live.record.lastTurn = this.parts.turns.failedTurn(live, failure.message, failedAt, {
       allowLimit,
     })
     const connectBackup =

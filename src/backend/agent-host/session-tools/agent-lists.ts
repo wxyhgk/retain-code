@@ -33,6 +33,7 @@ export class AgentLists {
       | 'botIdOfSession'
       | 'botTargets'
       | 'dispatcher'
+      | 'hasRawOptions'
       | 'info'
       | 'optionsStale'
       | 'readOptions'
@@ -208,9 +209,13 @@ export class AgentLists {
     }
     for (const { status, state } of listed) {
       if (state !== 'ready') continue
+      if (status.officialDisabled === true || status.signIn === 'required') continue
+      const hasCached = this.deps.hasRawOptions
+        ? this.deps.hasRawOptions(status.id)
+        : this.deps.agentOptions(status.id) !== null
       const missing =
         (only !== undefined || status.harnessId === 'cursor' || status.harnessId === 'hermes') &&
-        !this.deps.agentOptions(status.id)
+        !hasCached
       const stale = !missing && ((await this.deps.optionsStale?.(status.id)) ?? false)
       if (missing || stale) {
         await this.deps.readOptions(status.id).catch(() => {})

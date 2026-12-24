@@ -179,6 +179,9 @@ export function bridgeLocalSocketToMux(
           cleanup()
           if (!socket.destroyed) socket.destroy()
         }
+        if (!stream.closed) {
+          void stream.cancel().catch(() => {})
+        }
       })
       .finally(() => {
         pendingSocketWrites--
@@ -200,6 +203,9 @@ export function bridgeLocalSocketToMux(
         if (!cleaned) {
           cleanup()
           if (!socket.destroyed) socket.destroy()
+        }
+        if (!stream.closed) {
+          void stream.cancel().catch(() => {})
         }
       })
   })

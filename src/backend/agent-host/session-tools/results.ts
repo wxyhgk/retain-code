@@ -8,7 +8,8 @@ import type { OfferedModel } from '../turns/started-options'
 import { LAST_REPLY_BYTES } from './definitions'
 import type { ToolChoices, ToolMode, ToolSession } from './deps'
 import type { SessionToolError } from './errors'
-import { type IdleChildContextUsage, type IdleChildSummary, toolStatus } from './rules'
+import { type IdleChildSummary, type SessionContextUsage, toolStatus } from './rules'
+import type { TurnWaitState } from '@shared/agent-host'
 
 /** "a", "a and b", "a, b and c". */
 export function listed(items: readonly string[]): string {
@@ -16,11 +17,9 @@ export function listed(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
 }
 
-export function contextUsageOf(
-  usage: SessionUsage | null | undefined,
-): IdleChildContextUsage | null {
-  if (!usage || usage.pending) return null
-  const used = Number.isFinite(usage.used) ? Math.max(0, Math.round(usage.used)) : 0
+export function contextUsageOf(usage: SessionUsage | null | undefined): SessionContextUsage | null {
+  if (!usage || usage.pending || !Number.isFinite(usage.used)) return null
+  const used = Math.max(0, Math.round(usage.used))
   const size = Number.isFinite(usage.size) ? Math.max(0, Math.round(usage.size)) : 0
   if (size > 0) return { used, size, percent: Math.round((used / size) * 100) }
   if (used > 0) return { used, size: null, percent: null }
@@ -34,7 +33,7 @@ function formatTokenCount(tokens: number): string {
   return `${tokens}`
 }
 
-function formatContextUsage(usage: IdleChildContextUsage | null): string {
+export function formatContextUsage(usage: SessionContextUsage | null): string {
   if (!usage) return 'unknown'
   if (usage.size !== null && usage.percent !== null) {
     return `${usage.percent}% (${formatTokenCount(usage.used)}/${formatTokenCount(usage.size)} tokens)`
@@ -132,6 +131,30 @@ export function sessionLine(
   return `- ${session.id} "${titleOf(session)}" (${details.join(', ')})`
 }
 
+function formatModelWaitDuration(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1_000))
+  const hours = Math.floor(secs / 3_600)
+  const mins = Math.floor((secs % 3_600) / 60)
+  const rem = secs % 60
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+  if (mins > 0) return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
+  return `${rem}s`
+}
+
+export function modelWaitHeaderText(wait: TurnWaitState, now: number): string {
+  const parts: string[] = [`idle ${formatModelWaitDuration(now - wait.since)}`]
+  if (wait.attempt !== undefined) {
+    const label =
+      wait.maxAttempts !== undefined
+        ? `retry ${wait.attempt}/${wait.maxAttempts}`
+        : `retry ${wait.attempt}`
+    parts.push(wait.error ? `${label}: ${wait.error}` : label)
+  } else if (wait.error) {
+    parts.push(wait.error)
+  }
+  return `, waiting for model response (${parts.join(', ')})`
+}
+
 export function infoOf(
   session: ToolSession,
   callerId: string,
@@ -139,13 +162,27 @@ export function infoOf(
   mode?: ToolMode | null,
   choices?: ToolChoices,
   remote?: { hostId: string | null; hostName: string },
+  now = Date.now(),
 ): Record<string, unknown> {
   const isRemote = remote !== undefined && remote.hostId !== null
+  const wait = session.status === 'running' ? (session.modelWait ?? null) : null
   return {
     id: session.id,
     title: titleOf(session),
     agent: session.agentId,
     status: toolStatus(session.status),
+    ...(wait
+      ? {
+          model_wait: {
+            since: iso(wait.since),
+            idle_ms: Math.max(0, now - wait.since),
+            ...(wait.attempt !== undefined ? { attempt: wait.attempt } : {}),
+            ...(wait.maxAttempts !== undefined ? { max_attempts: wait.maxAttempts } : {}),
+            ...(wait.error ? { error: wait.error } : {}),
+            ...(wait.nextRetryAt !== undefined ? { next_retry_at: iso(wait.nextRetryAt) } : {}),
+          },
+        }
+      : {}),
     ...(session.error ? { error: session.error } : {}),
     ...(session.worktreeGone ? { worktree_gone: true } : {}),
     ...(session.worktreePath ? { worktree_path: session.worktreePath } : {}),

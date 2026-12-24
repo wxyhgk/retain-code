@@ -108,7 +108,7 @@ export class SessionWorktrees {
       const owner =
         projects.find(projectPath) ??
         (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      return owner?.archivedAt !== undefined
+      return owner?.archivedAt != null
     }
     const owner = projects
       .list()

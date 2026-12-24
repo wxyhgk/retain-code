@@ -698,13 +698,16 @@ export class BotDispatch {
     this.parts.queries.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
     if (resolvedBefore) this.parts.queue.waitBehind(request, resolvedBefore, false)
+    const linkedWorkHandoff = served
+      ? this.parts.handoffs.linkWorkHandoff(served, request.id)
+      : null
     const titleSync = await this.parts.chatTitles.syncChatTitleFromTask(bot, request)
     const titledBot = titleSync.bot
-    const linkedHandoff = served
-      ? this.parts.handoffs.linkWorkHandoff(served, request.id)
-      : fromMainChat
+    const linkedHandoff =
+      linkedWorkHandoff ??
+      (fromMainChat
         ? this.parts.handoffState.attachRequestIdToActiveHandoff(titledBot.id, request.id)
-        : null
+        : null)
     if (resolvedBefore) {
       await this.parts.dependencies.queueBehind(titledBot, request, resolvedBefore, linkedHandoff)
       return request

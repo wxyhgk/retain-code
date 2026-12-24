@@ -46,6 +46,7 @@ import {
   type SettingsPart,
 } from '@renderer/stores/view'
 import { askAgent } from './ask-ai'
+import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import { Skel } from './controls'
 import { AllSettings, ChangedSettings, SettingsHome } from './home'
 import { HostPicker } from './host-picker'
@@ -232,18 +233,28 @@ function SettingsLayout({
   }
 
   const choose = (id: SettingsPart) => {
-    setQuery('')
-    setJump(null)
-    setLed(null)
-    openSettings(id)
+    const proceed = () => {
+      setQuery('')
+      setJump(null)
+      setLed(null)
+      openSettings(id)
+    }
+    const { settings } = useViewStore.getState()
+    if (settings.open && (settings.section !== id || settings.item !== null)) {
+      guardSettingsNavigation(proceed)
+    } else {
+      proceed()
+    }
   }
 
   const go = (section: SectionDef, row: RowDef) => {
-    setQuery('')
-    if (row.open) row.open()
-    else openSettings(section.id)
-    setJump(row.id)
-    setLed({ page: section.id, row: row.id })
+    guardSettingsNavigation(() => {
+      setQuery('')
+      if (row.open) row.open()
+      else openSettings(section.id)
+      setJump(row.id)
+      setLed({ page: section.id, row: row.id })
+    })
   }
 
   // An agent's open_settings, or View in Settings on its card: the row flashes as a result's does.
@@ -325,7 +336,7 @@ function SettingsLayout({
 
   const home = page === null && item !== ALL_SETTINGS && item !== CHANGED_SETTINGS
   const hostPicker = picker ? <HostPicker hostId={scope.hostId} /> : null
-  const body = searching ? (
+  const results = searching && (
     <SearchResults
       query={needle}
       hits={hits}
@@ -335,36 +346,38 @@ function SettingsLayout({
       onGo={go}
       onAsk={() => askAgent(needle, scope.hostId)}
     />
-  ) : page === null ? (
-    item === ALL_SETTINGS ? (
-      <AllSettings groups={groups} onChoose={choose} />
-    ) : item === CHANGED_SETTINGS ? (
-      <ChangedSettings sections={sections} scope={scope} />
-    ) : (
-      <SettingsHome sections={sections} scope={scope} picker={hostPicker} onChoose={choose} />
-    )
-  ) : item && page.itemPage ? (
-    waiting ? (
-      <SettingsSkeleton />
-    ) : (
-      page.itemPage(item)
-    )
-  ) : (
-    <section aria-labelledby={`settings-${page.id}`}>
-      {page.hero ?? (
-        <PageHeader id={`settings-${page.id}`} title={page.title}>
-          {page.description}
-        </PageHeader>
-      )}
-      {hostPage && hostPicker}
-      {waiting ? (
+  )
+  const body =
+    page === null ? (
+      item === ALL_SETTINGS ? (
+        <AllSettings groups={groups} onChoose={choose} />
+      ) : item === CHANGED_SETTINGS ? (
+        <ChangedSettings sections={sections} scope={scope} />
+      ) : (
+        <SettingsHome sections={sections} scope={scope} picker={hostPicker} onChoose={choose} />
+      )
+    ) : item && page.itemPage ? (
+      waiting ? (
         <SettingsSkeleton />
       ) : (
-        <SectionRows section={page} led={led?.page === page.id ? led.row : null} />
-      )}
-      {!waiting && page.footer}
-    </section>
-  )
+        page.itemPage(item)
+      )
+    ) : (
+      <section aria-labelledby={`settings-${page.id}`}>
+        {page.hero ?? (
+          <PageHeader id={`settings-${page.id}`} title={page.title}>
+            {page.description}
+          </PageHeader>
+        )}
+        {hostPage && hostPicker}
+        {waiting ? (
+          <SettingsSkeleton />
+        ) : (
+          <SectionRows section={page} led={led?.page === page.id ? led.row : null} />
+        )}
+        {!waiting && page.footer}
+      </section>
+    )
 
   return (
     <>
@@ -412,14 +425,13 @@ function SettingsLayout({
           <HostScopeContext.Provider value={hostPage ? scope : LOCAL_SCOPE}>
             <AgentMarkHost.Provider value={hostPage ? scope.hostId : null}>
               <div
-                key={
-                  (searching ? 'results' : `${page?.id ?? ''}/${item ?? ''}`) +
-                  (hostPage ? `@${scope.hostId ?? ''}` : '')
-                }
+                key={`${page?.id ?? ''}/${item ?? ''}` + (hostPage ? `@${scope.hostId ?? ''}` : '')}
                 className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body"
                 data-section={!searching && !item && page ? page.id : undefined}
               >
-                {body}
+                {results}
+                {/* The page stays mounted while the results show, so an unsaved draft survives. */}
+                {(!searching || page !== null) && <div hidden={searching}>{body}</div>}
               </div>
             </AgentMarkHost.Provider>
           </HostScopeContext.Provider>

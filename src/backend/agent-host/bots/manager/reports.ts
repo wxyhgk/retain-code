@@ -77,7 +77,10 @@ export class BotReports {
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'agents' | 'log' | 'reportDebounceMs' | 'sessions'>,
     private readonly core: BotCore,
-    private readonly parts: Pick<BotParts, 'chats' | 'handoffState' | 'runtime' | 'stops'>,
+    private readonly parts: Pick<
+      BotParts,
+      'chats' | 'handoffState' | 'handoffs' | 'runtime' | 'stops'
+    >,
   ) {}
 
   dropPendingReport(botId: string, requestId: string): boolean {
@@ -208,6 +211,7 @@ export class BotReports {
       .filter(
         (h) =>
           h.botId === botId &&
+          !this.parts.handoffs.startingHandoffs.has(h.id) &&
           h.phase === 'waiting_requests' &&
           h.requestIds.some((id) => settledIds.has(id)) &&
           !this.parts.handoffState.hasActiveHandoffRequests(h) &&

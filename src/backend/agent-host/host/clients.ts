@@ -140,6 +140,7 @@ export class HostClients {
     this.parts.control.miniApps.portClosed(portId)
     this.parts.control.appPages.streams.portClosed(portId)
     this.parts.artifacts.consents.portClosed(portId)
+    this.parts.web.pluginProjectAdds.portClosed()
     this.parts.browser.deviceBrowser.portClosed(portId)
     this.parts.browser.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.parts.browser.browserTabs.clearSource(portId, (id) =>

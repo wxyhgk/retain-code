@@ -19,6 +19,7 @@ import type { TaskGit } from '../git'
 import type { WorkflowLibrary } from '../library'
 import type { TaskRecord } from '../model'
 import type { RoleHint, WorkflowAgent } from '../picks'
+import type { ResolveAgentInboxOptions } from '../../inbox/store'
 
 /** What the engine asks of the session manager for a step's session. */
 export interface TaskStepStart {
@@ -230,6 +231,16 @@ export interface TaskEngineDeps {
   /** What a role, by its reference, suggests; null when no role has it. */
   roleHint?(ref: string): Promise<RoleHint | null>
   events: TaskEvents
+  /** Optional non-blocking Agent inbox callbacks to resolve or clean up task/step cards. */
+  agentInbox?: {
+    resolveOpenForTask(
+      taskId: string,
+      sessionIds: readonly string[],
+      options?: ResolveAgentInboxOptions,
+    ): void
+    resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
+    removeForTask?(taskId: string): void
+  }
   /** Step sessions working at once across every task, as the user set it. */
   workingLimit?(): number
   /** Host-level default agent strategy for workflow steps without an explicit pin or role. */

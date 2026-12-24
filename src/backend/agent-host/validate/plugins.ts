@@ -336,6 +336,11 @@ export function pluginsValidators(platform: Platform) {
     'plugins.templates': none,
     'plugins.logs': installedPlugin,
     'plugins.clearLogs': installedPlugin,
+    'plugins.pendingProjectAdds': none,
+    'plugins.answerProjectAdd': (params) => {
+      const o = fields(params)
+      return { requestId: string(o, 'requestId', ID_CHARS), allow: flag(o, 'allow') }
+    },
     'commands.list': none,
     'roles.list': none,
     'roles.listEditable': none,

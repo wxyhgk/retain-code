@@ -11,6 +11,7 @@ import type { Live } from './live'
 import { WORKING_STATUSES } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { effectiveRecordTitle } from './titles'
 
 export class SessionStop {
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
@@ -151,7 +152,10 @@ export class SessionStop {
             id: childLive.id,
             title:
               childLive.record.customTitle ??
-              sanitizedTitle(childLive.thread.session.title ?? childLive.record.title) ??
+              effectiveRecordTitle(
+                childLive.record,
+                childLive.thread.session.title ?? childLive.record.title,
+              ) ??
               t('session.untitled'),
           })
         }

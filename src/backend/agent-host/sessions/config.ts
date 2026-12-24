@@ -281,8 +281,13 @@ export class SessionConfig {
           live.contextOverflowCompactTried = false
           live.contextOverflowNoticeShown = false
         }
+        const syncedProvider =
+          option.category === 'model'
+            ? this.parts.providers.syncProviderModelFromConfig(live, next)
+            : null
         this.core.update(live, {
           config: this.parts.switching.withPendingModel(live, next),
+          ...(syncedProvider ? { provider: syncedProvider } : {}),
           ...(modelChanged
             ? { context: { key: '', breakdown: null, loading: false, error: null } }
             : {}),
@@ -551,13 +556,21 @@ export class SessionConfig {
             live.contextOverflowCompactTried = false
             live.contextOverflowNoticeShown = false
           }
+          const syncedProvider =
+            option.category === 'model'
+              ? this.parts.providers.syncProviderModelFromConfig(live, next)
+              : null
           this.core.update(live, {
             config: next,
+            ...(syncedProvider ? { provider: syncedProvider } : {}),
             ...(modelChanged
               ? { context: { key: '', breakdown: null, loading: false, error: null } }
               : {}),
           })
-          if (live.saved) this.core.persist(live)
+          if (live.saved) {
+            this.core.persist(live)
+            if (syncedProvider) this.core.touch(live.id)
+          }
           const appliedOption = next.find((o) => o.id === optionId) ?? liveOption ?? option
           const rememberedValue =
             appliedOption.category === 'model' && typeof appliedOption.value === 'string'

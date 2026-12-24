@@ -6,6 +6,7 @@ import { stepOf } from '../graph'
 import type { RoundRecord, TaskRecord } from '../model'
 import type { TaskEngineDeps } from './deps'
 import type { TaskCore } from './core'
+import { isWorkflowStepSystemPromptTitle } from '@shared/workflow-step-title'
 
 export class TaskTitles {
   /** Round ids currently generating an async dynamic step title. */
@@ -19,6 +20,15 @@ export class TaskTitles {
   /** Forgets the step titles being written. */
   close(): void {
     this.stepTitleInFlight.clear()
+  }
+
+  /** Collects unique local step session ids recorded across all rounds of `task`. */
+  localSessionIdsOf(task: TaskRecord): string[] {
+    const ids = new Set<string>()
+    for (const round of task.rounds) {
+      if (round.sessionId && !round.hostId) ids.add(round.sessionId)
+    }
+    return [...ids]
   }
 
   /** Propagates a task's updated title to all of its local step sessions. */
@@ -99,10 +109,12 @@ export class TaskTitles {
         ...(task.language ? { language: task.language } : {}),
       })
       .then((generated) => {
-        const clean = generated
-          ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
-          .trim()
-          .slice(0, 60)
+        const rawClean =
+          generated
+            ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
+            .trim()
+            .slice(0, 60) || null
+        const clean = rawClean && !isWorkflowStepSystemPromptTitle(rawClean) ? rawClean : null
         if (!clean || this.core.closed) return
         return this.core.locked(() => {
           const found = this.core.roundOf(taskId, roundId)

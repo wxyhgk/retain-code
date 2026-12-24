@@ -19,6 +19,7 @@ import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { mapHostError, SessionToolError, type SessionToolErrorCode } from './errors'
 import type { SessionToolParts } from './parts'
 import { iso, listed, result } from './results'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 
 interface StartFailureRecord {
   failures: number[]
@@ -66,7 +67,7 @@ function summarizeStartFailure(error: unknown): string {
 }
 
 export class BotMainStarts {
-  private readonly now: () => number
+  readonly now: () => number
   private readonly startFailures = new Map<string, StartFailureRecord>()
 
   constructor(
@@ -336,11 +337,14 @@ export class BotMainStarts {
           let chosenModel: { id: string; name: string; efforts: string[] | null } | undefined
           if (resolvedModel === null && remoteRole.model !== undefined) {
             const wantedModel = remoteRole.model.toLowerCase()
-            chosenModel = targetEntry?.models?.find(
-              (m) =>
+            chosenModel = targetEntry?.models?.find((m) => {
+              const bare = decodeProviderModelChoice(m.id)?.modelId
+              return (
                 m.id === remoteRole.model ||
-                [m.id, m.name].some((v) => v.toLowerCase() === wantedModel),
-            )
+                bare === remoteRole.model ||
+                [m.id, m.name, ...(bare ? [bare] : [])].some((v) => v.toLowerCase() === wantedModel)
+              )
+            })
             if (chosenModel) {
               resolvedModel = chosenModel.id
               roleSet.push(`the model ${chosenModel.name}`)

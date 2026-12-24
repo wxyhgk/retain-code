@@ -55,6 +55,7 @@ export class HostWorkflows {
       | 'activity'
       | 'agents'
       | 'artifacts'
+      | 'cards'
       | 'files'
       | 'git'
       | 'lightTasks'
@@ -273,6 +274,17 @@ export class HostWorkflows {
         sessionBound: (sessionId) => {
           this.parts.activity.scheduleActivity()
           void this.parts.service.artifactService.notifySessionToolsChanged(sessionId)
+        },
+      },
+      agentInbox: {
+        resolveOpenForTask: (taskId, sessionIds, options) => {
+          this.parts.cards.agentInbox.resolveOpenForTasks([taskId], { ...options, sessionIds })
+        },
+        resolveOpenForSessions: (sessionIds, options) => {
+          this.parts.cards.agentInbox.resolveOpenForSessions(sessionIds, options)
+        },
+        removeForTask: (taskId) => {
+          this.parts.cards.agentInbox.removeForTasks([taskId])
         },
       },
       workingLimit: () => this.core.settings.workflow.maxWorkingSteps,

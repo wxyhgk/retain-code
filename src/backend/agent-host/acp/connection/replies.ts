@@ -112,7 +112,7 @@ export class AgyReplies {
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
     private readonly core: AcpCore,
-    private readonly parts: Pick<AcpParts, 'access' | 'subagents' | 'updates'>,
+    private readonly parts: Pick<AcpParts, 'commands' | 'access' | 'subagents' | 'updates'>,
   ) {}
 
   agySuggestionOf(sessionId: string): AgySuggestionState {
@@ -313,8 +313,11 @@ export class AgyReplies {
     }
     if (this.shouldSuppressAgyRestartUpdate(sessionId, update)) return
     if (!target.context().replaying && matchesAgyServerRestartUpdate(update)) {
-      // agy stopped all subagents when its server restarted; converge tracked running children.
-      void this.parts.subagents.reconcileRestarted(this.parts.subagents.agyRootOf(sessionId))
+      // agy stopped all subagents and background tasks when its server restarted; converge both.
+      const rootId = this.parts.subagents.agyRootOf(sessionId)
+      void this.parts.subagents.reconcileRestarted(rootId)
+      this.parts.commands.stopSessionCommandsForRestart(sessionId)
+      if (rootId !== sessionId) this.parts.commands.stopSessionCommandsForRestart(rootId)
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       const replaying = target.context().replaying

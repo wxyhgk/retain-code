@@ -279,6 +279,7 @@ export class AcpInitialize {
     this.parts.subagents.startSubagents(result.version)
     this.parts.subagents.startSwarm()
     this.parts.waits.startAgy(result.version)
+    this.parts.waits.startAgyStreamRetry()
     this.parts.waits.startOmp()
     return result
   }

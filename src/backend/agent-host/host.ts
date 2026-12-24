@@ -5,6 +5,7 @@
 // The work is done by the parts in `host/`, one for each topic; this is what the rest of the
 // app sees of them.
 
+import { reconcileOpenAgentInbox } from './inbox/store'
 import type { DiagnosticsBundle, HostEvent } from '@shared/agent-host'
 import type { ArtifactExportFormat } from '@shared/artifact-types'
 import type { AttachmentGrant } from '@shared/attachments'
@@ -300,24 +301,6 @@ export class AgentHost {
       host.parts.control.miniApps.load(),
     ])
     host.parts.providers.agentProvidersLoaded(loadedAgentProviders)
-    // Reconcile persisted open inbox items whose sessions were already archived or deleted.
-    const openInboxSessions = host.parts.cards.agentInbox.openSessionIds()
-    if (openInboxSessions.length > 0) {
-      const missingIds: string[] = []
-      const archivedIds: string[] = []
-      for (const sessionId of openInboxSessions) {
-        if (!host.core.sessions.has(sessionId)) missingIds.push(sessionId)
-        else if (host.core.sessions.summary(sessionId).archivedAt !== null)
-          archivedIds.push(sessionId)
-      }
-      if (missingIds.length > 0) host.parts.cards.agentInbox.removeForSessions(missingIds)
-      if (archivedIds.length > 0) {
-        host.parts.cards.agentInbox.resolveOpenForSessions(archivedIds, {
-          label: 'Archived',
-          outcome: 'Session archived',
-        })
-      }
-    }
     await host.parts.routines.agentTimers.load()
     // Strip any stale cached Pi permission mode from agent-options.json when the opt-in toggle is off.
     if (!piPermissionModesEnabled(host.core.settings)) {
@@ -351,6 +334,16 @@ export class AgentHost {
     // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
     // after `host:ready` so slow or unreachable paired hosts can never block host startup.
     await host.parts.workflows.tasks.load({ deferRemote: true })
+    // Reconcile persisted open inbox items against loaded sessions and workflow tasks before
+    // `host:ready` so archived/deleted sessions, missing/archived/cancelled/completed tasks, and
+    // superseded auto-generated turn failures cannot stay stuck open across restarts.
+    reconcileOpenAgentInbox(host.parts.cards.agentInbox, {
+      hasSession: (sessionId) => host.core.sessions.has(sessionId),
+      sessionSummary: (sessionId) => host.core.sessions.summary(sessionId),
+      tasksById: host.parts.artifacts.threads
+        ? new Map(host.parts.workflows.tasks.list().map((task) => [task.id, task]))
+        : null,
+    })
     await host.parts.workflows.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.parts.workflows.workflowSuggestions.sweep()
@@ -362,6 +355,7 @@ export class AgentHost {
     await host.parts.providers.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
       writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
     })
+    host.core.agents.refreshProviderStates()
     await host.parts.providers.agentProviders
       .refreshOpenCodeCache(false)
       .catch((error: unknown) => {
@@ -820,5 +814,9 @@ export class AgentHost {
 
   collectDiagnostics(): Promise<DiagnosticsBundle> {
     return this.parts.lifecycle.collectDiagnostics()
+  }
+
+  browserBound(sessionIds: readonly string[]): void {
+    this.parts.browser.browserBound(sessionIds)
   }
 }

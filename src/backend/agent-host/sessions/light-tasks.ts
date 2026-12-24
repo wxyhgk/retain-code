@@ -15,6 +15,10 @@ import type { Live } from './live'
 import { SessionTitles } from './titles'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import {
+  workflowStepFallbackTitle,
+  isWorkflowStepSystemPromptTitle,
+} from '@shared/workflow-step-title'
 
 export class SessionLightTasks {
   constructor(
@@ -23,7 +27,7 @@ export class SessionLightTasks {
       'agentProviders' | 'agents' | 'diagnostics' | 'settings' | 'threads'
     >,
     private readonly core: SessionCore,
-    private readonly parts: Pick<SessionParts, 'checkpoints' | 'titles'>,
+    private readonly parts: Pick<SessionParts, 'upstreamTitles' | 'checkpoints' | 'titles'>,
   ) {}
 
   /** Ordered fallback candidates when the preferred or pinned lightweight agent is unavailable. */
@@ -82,6 +86,7 @@ export class SessionLightTasks {
     const live = this.core.live.get(sessionId)
     const record = live?.record ?? this.core.records.get(sessionId)
     if (!record || !record.task) return
+    const prevFallback = workflowStepFallbackTitle(record.task)
     const nextTask = { ...record.task }
     if (patch.taskTitle !== undefined) nextTask.taskTitle = patch.taskTitle
     if (patch.round !== undefined) nextTask.round = patch.round
@@ -94,22 +99,34 @@ export class SessionLightTasks {
     }
     record.origin = 'task'
     record.task = nextTask
+    const currentTitle = live ? live.thread.session.title : record.title
+    const hasStalePromptTitle = isWorkflowStepSystemPromptTitle(currentTitle)
+    const hasFallbackOrEmptyTitle =
+      currentTitle === null || currentTitle === prevFallback || hasStalePromptTitle
     const canUpdateTitle =
-      patch.generatedTitle !== undefined &&
       !nextTask.titleLocked &&
-      record.customTitle === undefined
+      record.customTitle === undefined &&
+      (patch.generatedTitle !== undefined ||
+        (patch.taskTitle !== undefined && hasFallbackOrEmptyTitle) ||
+        hasStalePromptTitle)
+    const nextTitle = nextTask.generatedTitle?.trim() || workflowStepFallbackTitle(nextTask)
     if (canUpdateTitle) {
-      record.title = patch.generatedTitle ?? null
-      if (live) live.thread.session.title = patch.generatedTitle ?? null
+      record.title = nextTitle
+      if (live && live.thread.session.title !== nextTitle) {
+        this.core.update(live, { title: nextTitle })
+      }
     }
     const stored = this.core.records.get(sessionId)
     if (stored && stored !== record) {
       stored.origin = 'task'
       stored.task = { ...nextTask }
-      if (canUpdateTitle) stored.title = patch.generatedTitle ?? null
+      if (canUpdateTitle) stored.title = nextTitle
     }
     if (this.core.records.has(sessionId)) this.core.saveIndex(sessionId)
     this.core.touch(sessionId)
+    if (canUpdateTitle && nextTitle && nextTitle !== currentTitle) {
+      this.parts.upstreamTitles.syncUpstreamTitle(sessionId, nextTitle)
+    }
   }
 
   /** A title for a requirement, else the title of its source session. */

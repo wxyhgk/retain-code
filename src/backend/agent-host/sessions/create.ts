@@ -69,6 +69,10 @@ import {
   preValidateStartValues,
   mergeStartValues,
 } from '../agent-config/agent-options'
+import {
+  isWorkflowStepSystemPromptTitle,
+  workflowStepFallbackTitle,
+} from '@shared/workflow-step-title'
 
 /** A routine run was cancelled, timed out, or discarded before its first prompt was sent. */
 function routineStartCancelled(): Error {
@@ -100,6 +104,7 @@ export class SessionCreate {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
+      | 'upstreamTitles'
       | 'attach'
       | 'botCopies'
       | 'checkpoints'
@@ -181,6 +186,17 @@ export class SessionCreate {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    if (params.bot !== undefined && params.parentId !== undefined) {
+      throw invalidParams('Bot work sessions cannot specify parentId')
+    }
+    if (params.projectPath === null && params.parentId !== undefined) {
+      throw invalidParams(t('session.subSessionProject'))
+    }
+    if (params.parentId !== undefined) {
+      this.parts.startTool.assertValidParentForChild(params.parentId, {
+        allowNonUserOrigin: params.startedBy !== undefined,
+      })
+    }
     // Before a prepared session is taken over, so a refused prompt leaves it prepared. What
     // another session's agent sends is no command of the user's.
     let prompt = params.prompt && this.parts.prompts.hydrate(params.prompt)
@@ -219,12 +235,6 @@ export class SessionCreate {
       })
       if (adopted) return adopted
     }
-    if (params.bot !== undefined && params.parentId !== undefined) {
-      throw invalidParams('Bot work sessions cannot specify parentId')
-    }
-    if (params.projectPath === null && params.parentId !== undefined) {
-      throw invalidParams(t('session.subSessionProject'))
-    }
     let projectPath =
       params.projectPath === null
         ? await scratch.create()
@@ -245,7 +255,9 @@ export class SessionCreate {
       if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
     }
     if (params.parentId !== undefined) {
-      const parent = this.core.recordOf(params.parentId)
+      const parent = this.parts.startTool.assertValidParentForChild(params.parentId, {
+        allowNonUserOrigin: params.startedBy !== undefined,
+      })
       if (!samePath(parent.projectPath, projectPath, this.deps.platform)) {
         throw invalidParams(t('session.subSessionProject'))
       }
@@ -698,13 +710,18 @@ export class SessionCreate {
       params.provider,
       params.options,
     )
+    const rawGivenTitle = params.title?.trim() || null
+    const initialTitle =
+      rawGivenTitle && !isWorkflowStepSystemPromptTitle(rawGivenTitle)
+        ? rawGivenTitle
+        : workflowStepFallbackTitle(params.task)
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
       ...(worktree ? { worktree } : {}),
-      title: params.title,
+      title: initialTitle,
       titleSource: 'given',
       createdAt: now,
       updatedAt: now,
@@ -1241,11 +1258,17 @@ export class SessionCreate {
       throw routineStartCancelled()
     }
     if (pinnedOnNew && live.record.provider) {
-      live.startValues = this.parts.providers.withoutRememberedModels(
-        live.record.agentId,
-        live.startValues,
-        setup.config,
-      )
+      if (
+        live.record.startedBy === undefined &&
+        live.record.remoteStartedBy === undefined &&
+        !live.explicitStartCategories?.has('model')
+      ) {
+        live.startValues = this.parts.providers.withoutRememberedModels(
+          live.record.agentId,
+          live.startValues,
+          setup.config,
+        )
+      }
       const skip = new Set(live.skipRememberKeys ?? [])
       for (const modelId of this.parts.providers.modelOptionIdsOf(
         live.record.agentId,
@@ -1276,9 +1299,14 @@ export class SessionCreate {
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
-    // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults,
-    // and Bot sessions preserve explicitly configured model/effort overrides against folder changes.
-    if (live.record.origin !== 'task') {
+    // Workflow step sessions and tool-dispatched sessions carry explicit picks rather than
+    // remembered defaults, and Bot sessions preserve explicitly configured model/effort overrides
+    // against folder changes.
+    if (
+      live.record.origin !== 'task' &&
+      live.record.startedBy === undefined &&
+      live.record.remoteStartedBy === undefined
+    ) {
       const isBotSession = live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
       for (const { option, wanted } of replaced) {
         if (isBotSession && live.explicitStartCategories?.has(option.category)) continue
@@ -1416,6 +1444,7 @@ export class SessionCreate {
     }
     this.core.update(live, { status: 'ready' })
     this.core.save(live)
+    this.parts.upstreamTitles.syncInitialUpstreamTitle(live)
     if (!live.record.provider) this.deps.agents.signedIn(agentId)
     this.core.touch(live.id)
     const first = live.first

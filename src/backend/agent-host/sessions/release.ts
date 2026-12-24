@@ -77,6 +77,7 @@ export class SessionRelease {
       | 'activity'
       | 'attach'
       | 'checkpoints'
+      | 'compact'
       | 'connection'
       | 'context'
       | 'decisions'
@@ -128,6 +129,37 @@ export class SessionRelease {
 
   private holdsAgent(live: Live): boolean {
     return this.holdReason(live) !== null
+  }
+
+  /**
+   * Whether a live native subagent is actively running or awaiting user approval. Once its root
+   * session reported an explicit background task list with no running work, stale running flags
+   * are ignored unless the subagent still holds a blocking permission request.
+   */
+  subagentActivity(
+    child: Live,
+    root: Live | null = this.core.rootOf(child),
+  ): 'waiting' | 'running' | null {
+    const childStatus = child.thread.session.status
+    if (
+      child.permissions.size > 0 ||
+      childStatus === 'awaiting_permission' ||
+      this.parts.compact.blockingWaitingCount(child) > 0
+    ) {
+      return 'waiting'
+    }
+    if (root && root.id !== child.id && root.backgroundListed && !root.background) {
+      return null
+    }
+    if (
+      child.childRunning ||
+      child.background ||
+      childStatus === 'running' ||
+      childStatus === 'starting'
+    ) {
+      return 'running'
+    }
+    return null
   }
 
   /**

@@ -278,8 +278,13 @@ export class SessionSwitching {
               live.contextOverflowCompactTried = false
               live.contextOverflowNoticeShown = false
             }
+            const syncedProvider =
+              option.category === 'model'
+                ? this.parts.providers.syncProviderModelFromConfig(live, nextConfig)
+                : null
             this.core.update(live, {
               config: nextConfig,
+              ...(syncedProvider ? { provider: syncedProvider } : {}),
               ...(modelChanged
                 ? { context: { key: '', breakdown: null, loading: false, error: null } }
                 : {}),
@@ -808,6 +813,7 @@ export class SessionSwitching {
         // The new agent says whether it reports background tasks once it attaches.
         background: undefined,
         waitingBackground: undefined,
+        modelWait: null,
         // Speed is the old agent's model; the new one may not be timed at all.
         speed: undefined,
         lastRequest: undefined,

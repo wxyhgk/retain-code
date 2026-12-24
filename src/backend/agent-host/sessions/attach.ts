@@ -26,7 +26,6 @@ import type { FolderServer } from '../projects/project-settings'
 import { roleBlock } from '../roles/format'
 import { SERVICE_NAME } from '../service-name'
 import { ToolActivity } from '../turns/session-activity'
-import { sanitizedTitle } from '../small-model/session-titles'
 import { newTurnScope } from '../session-updates'
 import { sessionWorkspace } from '../lifecycle/session-workspace'
 import {
@@ -46,6 +45,8 @@ import { newTitleState } from './titles'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import type { MemoryToolAccess } from '../memory/index-text'
+import { botOnlyIndexText } from '../memory/index-text'
+import { effectiveRecordTitle } from './titles'
 
 /**
  * Asks a Bot work session to save what it learned in the turn that finishes its work, so it costs
@@ -148,7 +149,7 @@ export class SessionAttach {
       projectPath: record.projectPath,
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
-      title: sanitizedTitle(record.title),
+      title: effectiveRecordTitle(record),
       role: record.role ? { name: record.role.name, title: record.role.title } : null,
       provider: record.provider ? { ...record.provider } : null,
       config: [],
@@ -708,30 +709,42 @@ export class SessionAttach {
     tools: boolean,
   ): Promise<SessionMemory | null> {
     const memory = this.deps.memory
-    if (!memory?.enabled) return null
+    if (!memory) return null
     if (this.deps.mcp?.memoryDisabled?.() === true) return null
+    const globalProjectOn = memory.enabled
+    const isBotSession = record.origin === 'bot_main' || Boolean(record.bot)
+    const botOn = isBotSession && (memory.botEnabled ?? memory.enabled)
+    if (!globalProjectOn && !botOn) return null
     const memoryTools: boolean | MemoryToolAccess = tools
       ? (this.deps.mcp?.memoryTools?.(sessionId) ?? true)
       : false
     const canWriteMemory = typeof memoryTools === 'boolean' ? memoryTools : memoryTools.write
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
     try {
-      const text = await memory.index(
-        project,
-        memoryTools,
-        record.origin === 'bot_main' || Boolean(record.bot),
-      )
+      const text = globalProjectOn
+        ? await memory.index(project, memoryTools, botOn)
+        : memory.botOnlyIndex
+          ? memory.botOnlyIndex(memoryTools)
+          : botOnlyIndexText({ tools: memoryTools })
       // The main chat gets its Bot's memory in its own context block.
-      const bot = record.origin === 'bot_main' ? null : record.bot
+      const bot = botOn && record.origin !== 'bot_main' ? record.bot : null
       if (!bot || !memory.botIndex) return { text }
       const own = await memory.botIndex(bot.botId)
       const name = bot.botName ?? bot.botId
+      const heading = globalProjectOn
+        ? "Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):"
+        : "Bot memory (layer: bot, this Bot's own):"
       const block = [
         `<kettu-bot-memory bot="${name}">`,
-        `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
+        heading,
         own,
         ...(bot.role === 'work' && canWriteMemory
-          ? [botMemoryOnFinish(isExternalBotSource(bot.sourceKind), project !== null)]
+          ? [
+              botMemoryOnFinish(
+                isExternalBotSource(bot.sourceKind),
+                globalProjectOn && project !== null,
+              ),
+            ]
           : []),
         '</kettu-bot-memory>',
       ].join('\n')
@@ -841,7 +854,10 @@ export class SessionAttach {
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
-    if (live.turn) this.parts.waits.disarmSilentStall(live.turn)
+    if (live.turn) {
+      this.parts.waits.disarmSilentStall(live.turn)
+      this.parts.waits.disarmModelWait(live.turn)
+    }
     live.connection?.unregister(live.record.acpSessionId, live.target, options)
     this.parts.providers.releaseLiveBridgeLease(live)
     this.deps.mcp?.detached(live.id)

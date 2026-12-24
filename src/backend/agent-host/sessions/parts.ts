@@ -60,6 +60,7 @@ import { SessionSwitching } from './switching'
 import { SessionTitles } from './titles'
 import { ToolSessions } from './tool-sessions'
 import { SessionTurns } from './turns'
+import { SessionUpstreamTitles } from './upstream-titles'
 import { SessionViewers } from './viewers'
 import { SessionWaits } from './waits'
 import { SessionWorktrees } from './worktrees'
@@ -122,6 +123,7 @@ export interface SessionParts {
   readonly titles: SessionTitles
   readonly toolSessions: ToolSessions
   readonly turns: SessionTurns
+  readonly upstreamTitles: SessionUpstreamTitles
   readonly viewers: SessionViewers
   readonly waits: SessionWaits
   readonly worktrees: SessionWorktrees
@@ -192,6 +194,7 @@ export function createSessionParts(deps: SessionManagerDeps): {
     titles: new SessionTitles(deps, core, parts),
     toolSessions: new ToolSessions(deps, core, parts),
     turns: new SessionTurns(deps, core, parts),
+    upstreamTitles: new SessionUpstreamTitles(deps, core, parts),
     viewers: new SessionViewers(deps, core, parts),
     waits: new SessionWaits(deps, core, parts),
     worktrees: new SessionWorktrees(deps, core, parts),

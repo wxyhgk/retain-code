@@ -678,13 +678,13 @@ export class SessionCheckpoints {
   }
 
   /** The stored thread's page, or null when there is none for the session's current ACP session. */
-  async readPage(
+  async readPage<T extends ThreadPage>(
     record: SessionRecord,
-    read: (store: ThreadStore) => Promise<ThreadPage | null>,
-  ): Promise<ThreadPage | null> {
+    read: (store: ThreadStore) => Promise<T | null>,
+  ): Promise<T | null> {
     const store = this.deps.threads
     if (!store || !record.acpSessionId) return null
-    let page: ThreadPage | null
+    let page: T | null
     try {
       page = await read(store)
     } catch (error) {
@@ -869,7 +869,7 @@ export class SessionCheckpoints {
     return changed ? { ...thread, entries } : thread
   }
 
-  async hydratePage(sessionId: string, page: ThreadPage | null): Promise<ThreadPage | null> {
+  async hydratePage<T extends ThreadPage>(sessionId: string, page: T | null): Promise<T | null> {
     if (!page) return null
     const entries = await this.hydrateTurnEntries(sessionId, page.entries)
     return entries === page.entries ? page : { ...page, entries }

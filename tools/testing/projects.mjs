@@ -111,4 +111,5 @@ export const ISOLATED_UNIT_TESTS = [
   'src/backend/main/browser/tools.test.ts',
   'src/backend/main/notification-sound.test.ts',
   'src/backend/main/notifications.test.ts',
+  'src/backend/main/updater.test.ts',
 ]

@@ -108,8 +108,10 @@ export class SessionConnection {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
+      | 'upstreamTitles'
       | 'attach'
       | 'botAccess'
+      | 'cancel'
       | 'checkpoints'
       | 'create'
       | 'effects'
@@ -129,6 +131,7 @@ export class SessionConnection {
       | 'subagents'
       | 'summaries'
       | 'switching'
+      | 'turns'
       | 'worktrees'
     >,
   ) {}
@@ -876,6 +879,7 @@ export class SessionConnection {
 
   /** Resets the parent's thread and every known subagent below it for a replay. */
   prepareReplay(live: Live, connection: AgentConnection): void {
+    this.parts.cancel.endBackground(live)
     live.replaying = true
     live.partial = false
     live.emptyReplay = false
@@ -906,6 +910,7 @@ export class SessionConnection {
     live.partial = !ok
     this.parts.prompts.restoreOrigins(live, kept)
     this.core.restoreKept(live)
+    if (ok) this.parts.turns.closeOpenEntries(live)
     if (ok && live.thread.order.length === 0) {
       live.emptyReplay = true
       this.deps.diagnostics.log(
@@ -920,6 +925,7 @@ export class SessionConnection {
       child.replaying = false
       this.core.restoreKept(child)
       if (ok && child.mentioned) {
+        this.parts.turns.closeOpenEntries(child)
         if (child.thread.session.status === 'starting') this.core.update(child, { status: 'ready' })
         this.core.touch(child.id)
         this.parts.checkpoints.checkpoint(child)
@@ -1026,6 +1032,7 @@ export class SessionConnection {
     // Recover a readable fallback title for a Codex session whose stale `root` title was cleared.
     if (
       !isSubagent &&
+      live.record.origin !== 'task' &&
       harnessOf(live.record.agentId) === 'codex' &&
       live.record.customTitle === undefined &&
       live.record.titleSource === undefined &&
@@ -1949,6 +1956,7 @@ export class SessionConnection {
       provider: live.record.provider ? { ...live.record.provider } : null,
     })
     this.core.save(live)
+    this.parts.upstreamTitles.syncInitialUpstreamTitle(live, { includeAgent: true })
     return {
       config: setup.config,
       ...(setup.modelProvider ? { modelProvider: setup.modelProvider } : {}),

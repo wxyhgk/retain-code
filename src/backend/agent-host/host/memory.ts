@@ -18,7 +18,7 @@ export class HostMemory {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'agents' | 'bots' | 'plugins'>,
+    private readonly parts: Pick<HostParts, 'agents' | 'bots' | 'market' | 'plugins' | 'service'>,
   ) {}
 
   get memory(): MemoryService {
@@ -67,7 +67,23 @@ export class HostMemory {
         memoryCall(async () => {
           const was = memory.enabled
           await memory.setEnabled(enabled)
-          if (memory.enabled !== was) sessions.memorySwitched()
+          if (memory.enabled !== was) {
+            sessions.memorySwitched()
+            this.parts.bots.bots.markAllBotContextsDirty()
+            void this.parts.service.artifactService.notifyMemoryConfigChanged()
+            void this.parts.market.ownSkillsChanged()
+          }
+        }),
+      'memory.setBotEnabled': ({ enabled }) =>
+        memoryCall(async () => {
+          const was = memory.botEnabled
+          await memory.setBotEnabled(enabled)
+          if (memory.botEnabled !== was) {
+            sessions.memorySwitched()
+            this.parts.bots.bots.markAllBotContextsDirty()
+            void this.parts.service.artifactService.notifyMemoryConfigChanged()
+            void this.parts.market.ownSkillsChanged()
+          }
         }),
       'memory.setProviders': (providers) =>
         memoryCall(async () => {

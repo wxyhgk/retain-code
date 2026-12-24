@@ -134,6 +134,12 @@ export interface Turn {
   agyPoisonRetryAbort?: (() => void) | null
   /** Bot 汇报/唤醒回合的保守型静默超时探针状态；普通回合或未启用时为 null。 */
   silentStall: SilentStallState | null
+  /** Epoch ms of the latest substantive turn activity (prompt dispatch, output chunk, or tool end). */
+  lastActivityAt: number
+  /** Lazy timer that surfaces `modelWait` when a running turn goes silent without active tools. */
+  modelWaitTimer: ReturnType<typeof setTimeout> | null
+  /** Wall-clock ms when `modelWaitTimer` is scheduled to fire, avoiding churn during streaming. */
+  modelWaitDueAt: number
   /** The agent reported a request of the session's thread during the turn. */
   requested: boolean
   /** The agent started it between the host's turns, with no message, and says when it ends. */

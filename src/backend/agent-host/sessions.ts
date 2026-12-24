@@ -2,6 +2,8 @@
 // session lifecycle, sub-sessions, and the session index. The work is done by the parts in
 // `sessions/`, one for each topic; this is what the rest of the host sees of them.
 
+import type { PageWindowOptions } from './threads/model'
+import type { PageWindow } from '@shared/thread'
 import { isSuspiciousAgyModelShrink } from './acp/agy-model'
 import type {
   AgentStatus,
@@ -335,6 +337,7 @@ export class SessionManager {
    */
   shutdown(): void {
     this.parts.recovery.shutdown()
+    this.parts.upstreamTitles.shutdown()
     this.core.stopped = true
     for (const live of this.core.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
@@ -352,6 +355,7 @@ export class SessionManager {
       if (live.turn) {
         this.parts.failures.abortAgyPoisonRetryWait(live.turn)
         this.parts.waits.disarmSilentStall(live.turn)
+        this.parts.waits.disarmModelWait(live.turn)
       }
       if (live.releaseTimer) {
         clearTimeout(live.releaseTimer)
@@ -987,6 +991,7 @@ export class SessionManager {
     device?: FromDevice,
     level?: BotGrantLevel,
     registerProject?: boolean,
+    unregisterProject?: boolean,
   ): void {
     this.parts.botAccess.answerBotTargetAccess(
       sessionId,
@@ -997,6 +1002,7 @@ export class SessionManager {
       device,
       level,
       registerProject,
+      unregisterProject,
     )
   }
 
@@ -2712,5 +2718,15 @@ export class SessionManager {
 
   worktreeState(sessionId: string): 'active' | 'removed' | 'none' | null {
     return this.parts.botEntries.worktreeState(sessionId)
+  }
+
+  pageWindow(
+    sessionId: string,
+    before: number,
+    options: PageWindowOptions,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<PageWindow> {
+    return this.parts.pages.pageWindow(sessionId, before, options, images, digest)
   }
 }

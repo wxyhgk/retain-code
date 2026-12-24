@@ -20,6 +20,10 @@ import { callsRunningOn, knownUsed } from './thread-entries'
 import { BotReportStallError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { hasBlockingThreadEntryForModelWait, sameTurnWait } from './effects'
+import type { TurnWaitState } from '@shared/thread'
+import type { MapperEffect } from '../session-updates'
+import { sanitizeModelRetryError } from '../session-updates'
 
 function turnEndText(stopReason: StopReason): string {
   return t(`attention.turnEnd.${stopReason}`)
@@ -120,6 +124,167 @@ export class SessionWaits {
     }, timeoutMs)
     timer.unref?.()
     state.timer = timer
+  }
+
+  /** Whether the turn is blocked on active tools, compaction, background wait, or user input rather than waiting silently on the model. */
+  private isBlockedFromModelWait(live: Live): boolean {
+    return (
+      live.thread.session.status !== 'running' ||
+      live.thread.session.waitingBackground === true ||
+      live.permissions.size > 0 ||
+      live.origins.size > 0 ||
+      live.apps.size > 0 ||
+      live.setups.size > 0 ||
+      live.fileAccessRequests.size > 0 ||
+      live.ask !== null ||
+      live.workRequests.size > 0 ||
+      live.interruptibleWaits.size > 0 ||
+      live.activity.current(live.thread) !== null ||
+      hasBlockingThreadEntryForModelWait(live.thread)
+    )
+  }
+
+  /** Clears the per-turn silent model-wait timer. */
+  disarmModelWait(turn: Turn | null): void {
+    if (!turn) return
+    if (turn.modelWaitTimer !== null) {
+      clearTimeout(turn.modelWaitTimer)
+      turn.modelWaitTimer = null
+    }
+    turn.modelWaitDueAt = 0
+  }
+
+  /** Applies an ephemeral `modelWait` update when changed; returns true if the visible state changed. */
+  setModelWait(
+    live: Live,
+    next: TurnWaitState | null,
+    options?: { deferTouch?: boolean },
+  ): boolean {
+    const prev = live.thread.session.modelWait ?? null
+    if (sameTurnWait(prev, next)) return false
+    this.core.update(live, { modelWait: next })
+    if (!options?.deferTouch) this.core.touch(live.id)
+    return true
+  }
+
+  /** Lazily arms the silence timer that surfaces `waiting_model` after `timings.modelWaitMs`. */
+  armModelWait(live: Live, turn: Turn): void {
+    const thresholdMs = this.core.timings.modelWaitMs
+    if (
+      this.core.stopped ||
+      live.closing ||
+      live.removing ||
+      turn.ended ||
+      live.turn !== turn ||
+      turn.cancelRequested ||
+      !turn.promptDispatched ||
+      !Number.isFinite(thresholdMs) ||
+      thresholdMs <= 0
+    ) {
+      this.disarmModelWait(turn)
+      return
+    }
+    if (this.isBlockedFromModelWait(live)) {
+      this.disarmModelWait(turn)
+      return
+    }
+    const now = this.core.now()
+    const dueAt = turn.lastActivityAt + thresholdMs
+    const remaining = Math.max(0, dueAt - now)
+    // Keep an existing earlier timer so high-frequency streaming chunks never churn setTimeout.
+    if (turn.modelWaitTimer !== null && turn.modelWaitDueAt <= dueAt) return
+    this.disarmModelWait(turn)
+    turn.modelWaitDueAt = now + remaining
+    const timer = setTimeout(() => {
+      if (turn.modelWaitTimer !== timer) return
+      turn.modelWaitTimer = null
+      turn.modelWaitDueAt = 0
+      if (
+        this.core.stopped ||
+        live.closing ||
+        live.removing ||
+        turn.ended ||
+        live.turn !== turn ||
+        turn.cancelRequested ||
+        !turn.promptDispatched
+      ) {
+        return
+      }
+      if (this.isBlockedFromModelWait(live)) return
+      const currentNow = this.core.now()
+      const left = turn.lastActivityAt + this.core.timings.modelWaitMs - currentNow
+      if (left > 0) {
+        this.armModelWait(live, turn)
+        return
+      }
+      const existing = live.thread.session.modelWait ?? null
+      const next: TurnWaitState = existing
+        ? { ...existing, since: existing.since || turn.lastActivityAt }
+        : { since: turn.lastActivityAt }
+      this.setModelWait(live, next)
+    }, remaining)
+    timer.unref?.()
+    turn.modelWaitTimer = timer
+  }
+
+  /** Records substantive model/tool activity, clears any active `modelWait`, and re-arms silence tracking when idle-between-steps. */
+  noteModelActivity(live: Live, turn: Turn | null, options?: { deferTouch?: boolean }): boolean {
+    if (!turn || turn.ended || live.turn !== turn) return false
+    turn.lastActivityAt = this.core.now()
+    const cleared = this.setModelWait(live, null, options)
+    if (this.isBlockedFromModelWait(live)) {
+      this.disarmModelWait(turn)
+    } else {
+      this.armModelWait(live, turn)
+    }
+    return cleared
+  }
+
+  /** Surfaces an upstream model retry/timeout event onto `SessionView.modelWait` and `SessionSummary`. */
+  recordModelRetry(live: Live, effect: Extract<MapperEffect, { kind: 'modelRetry' }>): void {
+    const turn = live.turn
+    if (
+      live.replaying ||
+      !turn ||
+      turn.ended ||
+      turn.cancelRequested ||
+      !turn.promptDispatched ||
+      this.isBlockedFromModelWait(live)
+    ) {
+      return
+    }
+    if (effect.observedAt !== undefined && effect.observedAt < turn.lastActivityAt - 2_000) {
+      return
+    }
+    const prev = live.thread.session.modelWait ?? null
+    const attempt =
+      effect.attempt !== undefined && Number.isInteger(effect.attempt) && effect.attempt > 0
+        ? effect.attempt
+        : prev?.attempt !== undefined
+          ? prev.attempt + 1
+          : 1
+    const maxAttempts =
+      effect.maxAttempts !== undefined &&
+      Number.isInteger(effect.maxAttempts) &&
+      effect.maxAttempts > 0
+        ? effect.maxAttempts
+        : undefined
+    const cleanedError = effect.error ? sanitizeModelRetryError(effect.error) : ''
+    const nextRetryAt =
+      effect.nextRetryAt !== undefined &&
+      Number.isFinite(effect.nextRetryAt) &&
+      effect.nextRetryAt > this.core.now()
+        ? Math.round(effect.nextRetryAt)
+        : undefined
+    const next: TurnWaitState = {
+      since: prev?.since ?? turn.lastActivityAt,
+      attempt,
+      ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+      ...(cleanedError ? { error: cleanedError } : {}),
+      ...(nextRetryAt !== undefined ? { nextRetryAt } : {}),
+    }
+    this.disarmModelWait(turn)
+    this.setModelWait(live, next)
   }
 
   /** 记录当前回合已产生真实流式输出、工具调用或交互审批活动，并立即解除静默超时监控。 */
@@ -288,7 +453,7 @@ export class SessionWaits {
 
   /** Closes the active reply segment with an `end_turn` marker before idling on background work. */
   emitWaitingTurnEnd(live: Live, turn: Turn, now: number): void {
-    if (turn.settledByWait) return
+    if (turn.settledByWait || !turn.hadOutput) return
     turn.settledByWait = true
     const id = this.core.nextId(live)
     turn.waitingTurnEndId = id
@@ -389,11 +554,13 @@ export class SessionWaits {
       const hadSegmentOutput = turn?.hadOutput === true
       const hadAutoCompact = turn?.autoCompact !== undefined
       if (turn) {
-        this.emitWaitingTurnEnd(live, turn, now)
+        if (hadSegmentOutput) this.emitWaitingTurnEnd(live, turn, now)
         if (turn.autoCompact) turn.autoCompact = undefined
+        this.disarmModelWait(turn)
       }
       this.core.update(live, {
         waitingBackground: true,
+        modelWait: null,
         turnStartedAt: null,
         turnStartUsed: null,
         updatedAt: now,
@@ -469,10 +636,14 @@ export class SessionWaits {
     }
     this.core.update(live, {
       waitingBackground: false,
+      modelWait: null,
       turnStartedAt: activeTurn ? now : null,
       turnStartUsed: activeTurn ? knownUsed(live.thread.session.usage) : null,
       updatedAt: now,
     })
+    if (activeTurn && live.turn) {
+      this.noteModelActivity(live, live.turn)
+    }
     if (!activeTurn) {
       for (const desc of this.core.descendants(live.id, 'subagent')) {
         const child = this.core.live.get(desc.id)

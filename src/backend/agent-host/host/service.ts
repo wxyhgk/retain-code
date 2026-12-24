@@ -37,11 +37,13 @@ export class HostService {
       | 'control'
       | 'externalMcp'
       | 'fileAccess'
+      | 'lightTasks'
       | 'market'
       | 'mcpLibrary'
       | 'mcpRouter'
       | 'memory'
       | 'plugins'
+      | 'providers'
       | 'remote'
       | 'routines'
       | 'settings'
@@ -123,6 +125,7 @@ export class HostService {
         projectOf: (caller) => this.core.projects.find(caller.project)?.path ?? null,
         botOf: (caller) =>
           this.parts.bots.bots.botIdOfMainSession(caller.sessionId) ??
+          this.parts.bots.bots.botIdOfChat(caller.sessionId) ??
           this.core.sessions.botIdOfSession(caller.sessionId),
         requiresConfirmation: (caller) => this.core.sessions.isExternalBotSession(caller.sessionId),
         directGlobal: (caller) =>
@@ -305,9 +308,16 @@ export class HostService {
           return this.core.sessions.startFromTool(callerId, params)
         },
         carried: (callerId, agentId) => this.core.sessions.carriedOptions(callerId, agentId),
-        agentOptions: (agentId) => this.parts.agents.agentOptions.get(agentId),
-        optionsStale: (agentId) => this.core.agents.hasStaleConfigOptions(agentId),
-        readOptions: (agentId) => this.core.agents.readFirstOptions(agentId),
+        agentOptions: (agentId) => this.parts.lightTasks.toolAgentOptions(agentId),
+        hasRawOptions: (agentId) => this.parts.agents.agentOptions.get(agentId) !== null,
+        optionsStale: (agentId) =>
+          this.parts.providers.agentProviders?.isOfficialDisabled(agentId)
+            ? Promise.resolve(false)
+            : this.core.agents.hasStaleConfigOptions(agentId),
+        readOptions: (agentId) =>
+          this.parts.providers.agentProviders?.isOfficialDisabled(agentId)
+            ? Promise.resolve()
+            : this.core.agents.readFirstOptions(agentId),
         choices: (sessionId) => this.core.sessions.toolChoices(sessionId),
         held: (sessionId) => this.core.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now) =>

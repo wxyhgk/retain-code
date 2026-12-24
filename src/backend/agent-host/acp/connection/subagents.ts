@@ -245,7 +245,8 @@ export class AcpSubagents {
                 void this.agySwarm?.refresh(this.agyRootOf(parentId))
               },
               swarmMemberFor: (childId, parentId, agentName) => {
-                const snap = this.agySwarm?.snapshotOf(this.agyRootOf(parentId))
+                const rootId = this.agyRootOf(parentId)
+                const snap = this.agySwarm?.snapshotOf(rootId)
                 if (!snap) return null
                 const matched =
                   snap.members.find(
@@ -255,13 +256,18 @@ export class AcpSubagents {
                     ? snap.members.find((m) => m.role !== 'coordinator' && m.name === agentName)
                     : undefined)
                 if (!matched) return null
+                const diskState = this.agySwarm?.diskMemberStateOf(
+                  rootId,
+                  matched.conversationId || childId,
+                  matched.name,
+                )
                 return {
                   name: matched.name,
                   role: inferSwarmWorkerRole(matched.name, matched.role),
                   model: matched.model,
                   workspaceMode: matched.workspaceMode,
-                  killed: matched.state === 'killed',
-                  state: matched.state,
+                  killed: matched.state === 'killed' || diskState === 'killed',
+                  state: diskState ?? matched.state,
                 }
               },
               log: (level, message) => this.deps.hooks.log(level, message),
@@ -298,7 +304,16 @@ export class AcpSubagents {
               patches: [{ op: 'session.update', changes: { swarm: snapshot } }],
               effects: [],
             })
-            this.subagents?.syncSwarmSnapshot(coordinatorId, snapshot)
+            this.subagents?.syncSwarmSnapshot(
+              coordinatorId,
+              snapshot,
+              this.agySwarm?.diskMemberStatesOf(coordinatorId) ?? undefined,
+            )
+          },
+          onMemberDiskWake: (_coordinatorId, conversationIds) => {
+            for (const convId of conversationIds) {
+              this.subagents?.noteSwarmMemberDiskWake(convId)
+            }
           },
           log: (level, message) => this.deps.hooks.log(level, message),
           debounceMs: this.deps.hooks.agySwarmDebounceMs,

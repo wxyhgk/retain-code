@@ -24,7 +24,6 @@ import { agentEntryBefore } from '../artifacts/entries'
 import { latestTurnReply } from '../turns/carried-context'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
-import { sanitizedTitle } from '../small-model/session-titles'
 import type { ToolChoices, ToolMode, ToolSession } from '../session-tools'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { SshSessionMode } from '../ssh/policy'
@@ -43,6 +42,7 @@ import { chosenConfig, isSyntheticOnlyConfig, modeOptionId } from './option-valu
 import { isExternalBotSource } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { effectiveRecordTitle } from './titles'
 
 export class ToolSessions {
   constructor(
@@ -91,9 +91,16 @@ export class ToolSessions {
     return {
       id: record.id,
       ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
-      title: record.customTitle ?? sanitizedTitle(live?.thread.session.title ?? record.title),
+      title:
+        record.customTitle ??
+        effectiveRecordTitle(record, live?.thread.session.title ?? record.title),
       agentId: record.agentId,
       status: live?.thread.session.status ?? 'closed',
+      ...(live?.thread.session.status === 'running' &&
+      !live.thread.session.waitingBackground &&
+      live.thread.session.modelWait
+        ? { modelWait: live.thread.session.modelWait }
+        : {}),
       ...(error ? { error } : {}),
       ...(worktreeGone ? { worktreeGone: true as const } : {}),
       ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),
@@ -627,7 +634,10 @@ export class ToolSessions {
     if (!record) return t('session.untitled')
     return (
       record.customTitle ??
-      sanitizedTitle(this.core.live.get(sessionId)?.thread.session.title ?? record.title) ??
+      effectiveRecordTitle(
+        record,
+        this.core.live.get(sessionId)?.thread.session.title ?? record.title,
+      ) ??
       t('session.untitled')
     )
   }

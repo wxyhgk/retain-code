@@ -30,6 +30,7 @@ export type {
   ToolSessionOrigin,
   ToolStopResult,
 } from './session-tools/deps'
+export type { BotDispatchBridgeResult } from './session-tools/deps'
 export { combineReportTexts, reportText, sliceReply } from './session-tools/results'
 export { canStop, startLimit, toolAgentStatus, type StartCandidate } from './session-tools/rules'
 

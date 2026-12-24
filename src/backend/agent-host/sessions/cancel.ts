@@ -122,6 +122,8 @@ export class SessionCancel {
     turn.cancelTrace = cancelTrace
     this.parts.failures.abortAgyPoisonRetryWait(turn)
     this.parts.waits.disarmSilentStall(turn)
+    this.parts.waits.disarmModelWait(turn)
+    if (live.thread.session.modelWait) this.parts.waits.setModelWait(live, null)
     // Exclude user-cancelled turns from the persisted running snapshot immediately.
     this.parts.recovery.syncRunningSnapshot()
     if (!live.connection || turn.promptDispatched === false) {
@@ -214,6 +216,7 @@ export class SessionCancel {
       if (turn.fallback) clearTimeout(turn.fallback)
       turn.fallback = null
       turn.cancelRequested = false
+      this.parts.recovery.syncRunningSnapshot()
       throw agentError(error)
     }
     if (turn.ended) return
@@ -238,6 +241,7 @@ export class SessionCancel {
       })
     }
     this.parts.activity.showStillRunning(live)
+    this.parts.recovery.syncRunningSnapshot()
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
   }
 

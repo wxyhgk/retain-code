@@ -4,6 +4,7 @@ import {
   resolveFleetUpdatesNavigation,
 } from '@shared/fleet-harness-updates'
 import { useSettingsHostStore } from '@renderer/stores/host-scope'
+import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import {
   openSettings,
   openSettingsItem,
@@ -11,6 +12,7 @@ import {
   useViewStore,
   type SettingsPart,
 } from '@renderer/stores/view'
+import { settingsPlace } from '@shared/settings-catalog'
 import { windowHost } from '@renderer/stores/window-host'
 
 /** The sections that belong to a host, which the host picker switches. */
@@ -46,11 +48,25 @@ useViewStore.subscribe((state, previous) => {
 
 /** Opens the host's sections in Settings: the one shown if it is the host's, else Agents. */
 export function openHostSettings(hostId: string | null): void {
-  if (!useViewStore.getState().settings.open) picked = true
-  useSettingsHostStore.setState({ hostId })
-  const { open, section } = useViewStore.getState().settings
-  if (open && section === null) return
-  openSettings(section && HOST_SECTIONS.has(section) ? section : 'agents')
+  const { settings } = useViewStore.getState()
+  const section =
+    settings.section && HOST_SECTIONS.has(settings.section) ? settings.section : 'agents'
+  const place = settingsPlace(section, null)
+  // The home page shows the chosen host by itself, and holds nothing unsaved.
+  const home = settings.open && settings.section === null
+  const leavesSettings =
+    settings.open &&
+    !home &&
+    (useSettingsHostStore.getState().hostId !== hostId ||
+      settings.section !== place.section ||
+      settings.item !== place.item)
+  const apply = (): void => {
+    if (!settings.open) picked = true
+    useSettingsHostStore.setState({ hostId })
+    if (!home) openSettings(section)
+  }
+  if (leavesSettings) guardSettingsNavigation(apply)
+  else apply()
 }
 
 /** Opens one of the host's sections at an item's own page, as a link from its thread does. */
@@ -59,9 +75,21 @@ export function openHostSettingsItem(
   section: SettingsPart,
   item: string | null,
 ): void {
-  if (!useViewStore.getState().settings.open) picked = true
-  useSettingsHostStore.setState({ hostId })
-  openSettingsItem(section, item)
+  const currentSettings = useViewStore.getState().settings
+  const currentHostId = useSettingsHostStore.getState().hostId
+  const place = settingsPlace(section, item)
+  const leavesSettings =
+    currentSettings.open &&
+    (currentHostId !== hostId ||
+      currentSettings.section !== place.section ||
+      currentSettings.item !== place.item)
+  const apply = (): void => {
+    if (!useViewStore.getState().settings.open) picked = true
+    useSettingsHostStore.setState({ hostId })
+    openSettingsItem(section, item)
+  }
+  if (leavesSettings) guardSettingsNavigation(apply)
+  else apply()
 }
 
 /** Opens one of the host's sections, or an item's page there, at a row, which flashes. */
@@ -71,9 +99,21 @@ export function openHostSettingsRow(
   item: string | null,
   row: string,
 ): void {
-  if (!useViewStore.getState().settings.open) picked = true
-  useSettingsHostStore.setState({ hostId })
-  openSettingsRow(section, item, row)
+  const currentSettings = useViewStore.getState().settings
+  const currentHostId = useSettingsHostStore.getState().hostId
+  const place = settingsPlace(section, item)
+  const leavesSettings =
+    currentSettings.open &&
+    (currentHostId !== hostId ||
+      currentSettings.section !== place.section ||
+      currentSettings.item !== place.item)
+  const apply = (): void => {
+    if (!useViewStore.getState().settings.open) picked = true
+    useSettingsHostStore.setState({ hostId })
+    openSettingsRow(section, item, row)
+  }
+  if (leavesSettings) guardSettingsNavigation(apply)
+  else apply()
 }
 
 /** The row of an agent's page that holds its favorite models. */

@@ -46,7 +46,7 @@ export interface BotHandoffStarted {
 
 export class BotHandoffs {
   /** Hand-offs from the tools whose work is being started, before it has a request. */
-  private readonly startingHandoffs = new Set<string>()
+  readonly startingHandoffs = new Set<string>()
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'sessions'>,

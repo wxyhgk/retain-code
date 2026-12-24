@@ -162,6 +162,7 @@ export class HostExternalMcp {
         })
         .catch(() => {}),
     )
+    this.parts.browser.browserRoutes.removeSessions([connId])
     if (this.parts.browser.usesBrowser(connId)) {
       this.parts.browser.browserTurnEnded(connId)
       this.parts.browser.forgetBrowser(connId)

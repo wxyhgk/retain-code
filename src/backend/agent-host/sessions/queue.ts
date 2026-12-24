@@ -431,12 +431,16 @@ export class SessionQueue {
       this.parts.suggestions.stopSuggesting(live.id)
       this.core.update(live, {
         waitingBackground: false,
+        modelWait: null,
         turnStartedAt: now,
         turnStartUsed: knownUsed(live.thread.session.usage),
         updatedAt: now,
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
         ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
       })
+      if (live.turn && !live.turn.ended) {
+        this.parts.waits.noteModelActivity(live, live.turn, { deferTouch: true })
+      }
       if (live.userTurn)
         this.parts.decisions.settleWaitingDecisionsForPrompt(live, true, { notify: false })
       this.core.persist(live)
@@ -839,14 +843,20 @@ export class SessionQueue {
           ...(fromWaiting
             ? {
                 waitingBackground: false,
+                modelWait: null,
                 turnStartedAt: now,
                 turnStartUsed: knownUsed(live.thread.session.usage),
                 updatedAt: now,
               }
             : live.thread.session.waitingBackground
-              ? { waitingBackground: false }
-              : {}),
+              ? { waitingBackground: false, modelWait: null }
+              : live.thread.session.modelWait
+                ? { modelWait: null }
+                : {}),
         })
+        if (live.turn && !live.turn.ended) {
+          this.parts.waits.noteModelActivity(live, live.turn, { deferTouch: true })
+        }
         deliveredMeta?.onDelivered?.()
         if (item.approval || item.kettu) {
           live.userTurn = false

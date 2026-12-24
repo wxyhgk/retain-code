@@ -169,6 +169,7 @@ export class PreparedSessions {
       | 'release'
       | 'removal'
       | 'startOptions'
+      | 'startTool'
       | 'summaries'
       | 'titles'
       | 'turns'
@@ -261,6 +262,9 @@ export class PreparedSessions {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     }
     this.deps.agents.assertEnabled(params.agentId)
+    if (params.parentId !== undefined) {
+      this.parts.startTool.assertValidParentForChild(params.parentId, { allowNonUserOrigin: false })
+    }
     const resolved = this.parts.providers.resolveInitialProvider(
       params.agentId,
       params.provider,
@@ -383,7 +387,9 @@ export class PreparedSessions {
     let projectPath: string
     let worktree: WorktreeRecord | undefined
     if (params.parentId !== undefined) {
-      const parent = this.core.recordOf(params.parentId)
+      const parent = this.parts.startTool.assertValidParentForChild(params.parentId, {
+        allowNonUserOrigin: false,
+      })
       projectPath = parent.projectPath
       if (
         params.projectPath !== null &&
@@ -988,7 +994,16 @@ export class PreparedSessions {
         const parent =
           this.core.live.get(live.record.parentId)?.record ??
           this.core.records.get(live.record.parentId)
-        if (!parent) return null
+        if (
+          !parent ||
+          parent.parentId !== null ||
+          parent.origin === 'subagent' ||
+          (params.user && parent.origin !== 'user') ||
+          this.core.isArchived(parent) ||
+          this.parts.worktrees.isProjectArchived(parent)
+        ) {
+          return null
+        }
         const expected = parent.worktree?.path ?? null
         const actual = live.record.worktree?.path ?? null
         if (

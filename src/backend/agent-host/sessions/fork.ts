@@ -95,6 +95,7 @@ export class SessionFork {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
+      | 'upstreamTitles'
       | 'attach'
       | 'botSessions'
       | 'checkpoints'
@@ -500,6 +501,9 @@ export class SessionFork {
         }
         this.core.persist(live)
         this.core.touch(live.id)
+        if (!connection.isClosed && title !== null) {
+          this.parts.upstreamTitles.syncUpstreamTitle(live.id, title, { dedupe: true })
+        }
         return this.parts.summaries.summary(live.id)
       } catch (error) {
         if (!this.core.records.has(forkId)) {

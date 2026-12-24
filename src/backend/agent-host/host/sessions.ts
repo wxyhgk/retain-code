@@ -104,6 +104,7 @@ const FOLDER_HELD_HARNESSES: ReadonlySet<HarnessId> = new Set([
   'opencode',
   'kilo',
   'qwen',
+  'kiro',
 ])
 
 export class HostSessions {
@@ -286,9 +287,9 @@ export class HostSessions {
           harnessDigests: servers
             .filter((server) => server.files.some((file) => relative.has(file)))
             .map((server) => server.digest),
-          // OpenCode and Kilo Code have no way to turn one of a folder's servers off that Kettu
-          // checked.
-          turnsOff: harness !== 'opencode' && harness !== 'kilo',
+          // OpenCode, Kilo Code and Kiro CLI have no way to turn one of a folder's servers off
+          // that Kettu checked.
+          turnsOff: harness !== 'opencode' && harness !== 'kilo' && harness !== 'kiro',
         }
       },
       trustGeminiFolder: async (agentId, cwd) => {
@@ -834,6 +835,7 @@ export class HostSessions {
             return
           }
           this.parts.browser.browserTabs.removeSessions([sessionId])
+          this.parts.browser.browserRoutes.removeSessions([sessionId])
           this.parts.bots.bots.clearTemporaryGrantsForSession(sessionId)
           this.parts.ssh.sshTools.cleanupSession(sessionId)
           this.parts.routines.agentTimers.sessionsEnded([sessionId])
@@ -846,6 +848,7 @@ export class HostSessions {
         },
         ended: (sessionIds) => {
           this.parts.browser.browserTabs.removeSessions(sessionIds)
+          this.parts.browser.browserRoutes.removeSessions(sessionIds)
           for (const sid of sessionIds) {
             this.parts.bots.bots.clearTemporaryGrantsForSession(sid)
             this.parts.ssh.sshTools.cleanupSession(sid)
@@ -1112,6 +1115,26 @@ export class HostSessions {
           await sessions.page(sessionId, before, from, imagesFor(device), wantsDigest),
         )
       },
+      'sessions.pageWindow': async (
+        { sessionId, before, from, entryId, alignTurn },
+        { device },
+      ) => {
+        const wantsDigest = !device || device.toolDigests
+        return digestsFor(
+          device,
+          await sessions.pageWindow(
+            sessionId,
+            before,
+            {
+              ...(from === undefined ? {} : { from }),
+              ...(entryId === undefined ? {} : { entryId }),
+              ...(alignTurn === undefined ? {} : { alignTurn }),
+            },
+            imagesFor(device),
+            wantsDigest,
+          ),
+        )
+      },
       'sessions.entry': ({ sessionId, entryId }, { device }) =>
         sessions.entry(sessionId, entryId, imagesFor(device)),
       'sessions.requests': async ({ sessionId }, { device }) => ({
@@ -1333,6 +1356,7 @@ export class HostSessions {
           })
         for (const { status, state } of listed) {
           if (state !== 'ready') continue
+          if (status.officialDisabled === true || status.signIn === 'required') continue
           const missing =
             (agentId !== undefined ||
               status.harnessId === 'cursor' ||
@@ -1345,7 +1369,7 @@ export class HostSessions {
           }
         }
         const agents = listed.map(({ status, state }) => {
-          const cached = this.parts.agents.agentOptions.get(status.id)
+          const cached = this.parts.lightTasks.toolAgentOptions(status.id)
           const offer = offered(cached)
           const effortOptionId = offeredEffortOptionId(cached)
           const unranked = unrankedModesOf(cached)
@@ -1616,7 +1640,16 @@ export class HostSessions {
         this.parts.bots.bots.dropMemoryProposal(sessionId, entryId)
       },
       'sessions.answerBotTargetAccess': (
-        { sessionId, entryId, decision, projectMode, projectPaths, level, registerProject },
+        {
+          sessionId,
+          entryId,
+          decision,
+          projectMode,
+          projectPaths,
+          level,
+          registerProject,
+          unregisterProject,
+        },
         { device },
       ) =>
         sessions.answerBotTargetAccess(
@@ -1628,6 +1661,7 @@ export class HostSessions {
           fromDevice(device),
           level,
           registerProject,
+          unregisterProject,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) => {
         sessions.assertUserWritable(sessionId)

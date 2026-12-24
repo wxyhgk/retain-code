@@ -271,11 +271,14 @@ export class AgentRoster {
       const slot = this.core.slots.get(agentId)
       if (!slot || !entry) continue
       slot.account = entry.account
-      // Drop persisted limits for harnesses that do not read plan limits, and any window an
-      // earlier run kept under one of Claude Code's other names.
-      const keptRaw = this.parts.limits.hasLimits(agentId)
-        ? entry.limits.filter((limit) => planWindow(limit.window) === limit.window)
-        : []
+      // Drop persisted limits for harnesses that do not read plan limits, agents whose official
+      // source is disabled, and any window an earlier run kept under one of Claude Code's other
+      // names.
+      const officialDisabled = this.parts.limits.isOfficialDisabled(agentId)
+      const keptRaw =
+        !officialDisabled && this.parts.limits.hasLimits(agentId)
+          ? entry.limits.filter((limit) => planWindow(limit.window) === limit.window)
+          : []
       const kept = slot.def.id === 'codex' ? pruneStaleCodexSpendLimits(keptRaw) : keptRaw
       if (kept.length !== entry.limits.length) pruned = true
       slot.limits = new Map(kept.map((limit) => [limit.window, limit]))
@@ -284,10 +287,11 @@ export class AgentRoster {
         slot.limitsReadAt = Math.max(0, ...kept.map((limit) => limit.observedAt))
       }
       slot.balances = []
+      this.parts.limits.resetCodexCreditsTracking(slot)
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true
       slot.answeredSignIn = entry.signIn ?? null
-      slot.remembered = rememberedJson(slot)
+      slot.remembered = rememberedJson(slot, officialDisabled)
       if (slot.def.id === 'antigravity') this.parts.signIn.decideSignIn(slot)
       this.parts.status.emit(slot)
     }

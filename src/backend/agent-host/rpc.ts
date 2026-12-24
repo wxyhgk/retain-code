@@ -220,6 +220,7 @@ const ENTRY_LIST_METHODS: ReadonlySet<string> = new Set([
   'sessions.open',
   'sessions.snapshot',
   'sessions.page',
+  'sessions.pageWindow',
   'sessions.requests',
 ])
 
@@ -294,6 +295,8 @@ const FLUSH_BEFORE_REPLY_METHODS = new Set([
   'sessions.open',
   'sessions.snapshot',
   'sessions.older',
+  'sessions.page',
+  'sessions.pageWindow',
   'sessions.entry',
   'sessions.requests',
 ])
@@ -389,6 +392,20 @@ export class PortHub {
       if (!this.devices.has(portId) && !this.takes.has(portId)) return true
     }
     return false
+  }
+
+  /** All open full client ports (desktop windows and paired devices; excludes panel-only ports). */
+  interactivePorts(): string[] {
+    const out: string[] = []
+    for (const portId of this.ports.keys()) {
+      if (!this.takes.has(portId)) out.push(portId)
+    }
+    return out
+  }
+
+  /** Whether `portId` is an open full client port eligible to answer confirmation cards. */
+  isInteractivePort(portId: string): boolean {
+    return this.ports.has(portId) && !this.takes.has(portId)
   }
 
   /** The latest open port of `deviceId` that runs browser calls, or null when it has none. */

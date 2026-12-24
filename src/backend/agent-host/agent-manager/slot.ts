@@ -92,6 +92,11 @@ export class Slot {
    * account home were busy, so it should flush automatically once all of them become idle.
    */
   limitsDeferred = false
+  /**
+   * Whether an in-process ACP `/usage` read already returned no usable limits during the current
+   * busy period, keeping ACP `/usage` deferred until sessions become idle.
+   */
+  limitsDeferredAfterAcp = false
   /** Timestamp of the last deferred-limits diagnostic event; 0 when not currently deferred. */
   limitsDeferredLoggedAt = 0
   claudeAuthStatusRun: Promise<void> | null = null
@@ -112,6 +117,15 @@ export class Slot {
   resetsRun: Promise<void> | null = null
   resetsReadAt = 0
   resetsRetry: ReturnType<typeof setTimeout> | null = null
+  /** Last observed Codex credit coverage state from app-server or wham/usage. */
+  codexCreditsState: 'unknown' | 'available' | 'unavailable' = 'unknown'
+  codexCreditsObservedAt = 0
+  /** True once wham/usage explicitly reported allowed=true with credits covering an exhausted window. */
+  codexWhamAllowedObserved = false
+  /** Timestamp of the latest official Codex turn that succeeded while an included window was exhausted. */
+  codexExtraUsageConfirmedByTurnAt = 0
+  /** Cooldown timestamp for background quota refreshes triggered by live Codex turn outcomes. */
+  codexTurnRefreshAt = 0
   optionsRun: Promise<void> | null = null
   /** Queued background options re-read when an account/plan transition occurs mid-start or mid-read. */
   optionsRefreshPending = false

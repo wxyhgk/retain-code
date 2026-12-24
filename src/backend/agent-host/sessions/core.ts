@@ -25,7 +25,6 @@ import { isReservedCodexTitle } from '../codex/mapper'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { planModeOn } from '../turns/next-message'
-import { sanitizedTitle } from '../small-model/session-titles'
 import { modelOf } from '../session-updates'
 import type { JsonFileSaveOptions, SessionRecord, SessionsFile } from '../storage'
 import { changesStored } from '../threads/model'
@@ -37,6 +36,11 @@ import { workDir } from './records'
 import { SecretScrub } from './secret-scrub'
 import { CONTINUE_AFTER_RESET_MS, knownUsed } from './thread-entries'
 import type { SessionParts } from './parts'
+import { effectiveRecordTitle } from './titles'
+import {
+  isWorkflowStepSystemPromptTitle,
+  workflowStepFallbackTitle,
+} from '@shared/workflow-step-title'
 
 /** 判断补丁是否属于可按低频合批的纯流式文本/输出增量。 */
 function isStreamOnlyPatch(patch: Patch): boolean {
@@ -194,7 +198,7 @@ export class SessionCore {
 
   async load(): Promise<void> {
     const file = await this.deps.file.load()
-    const repairedCodexRootIds: string[] = []
+    const repairedTitleIds: string[] = []
     for (const record of file.sessions) {
       if (
         harnessOf(record.agentId) === 'codex' &&
@@ -205,7 +209,17 @@ export class SessionCore {
       ) {
         record.title = null
         delete record.titleSource
-        repairedCodexRootIds.push(record.id)
+        repairedTitleIds.push(record.id)
+      }
+      if (
+        record.origin === 'task' &&
+        record.task &&
+        record.customTitle === undefined &&
+        !record.task.titleLocked &&
+        isWorkflowStepSystemPromptTitle(record.title)
+      ) {
+        record.title = record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
+        repairedTitleIds.push(record.id)
       }
       this.records.set(record.id, record)
       if (record.scratch === true) {
@@ -214,7 +228,7 @@ export class SessionCore {
       this.indexRecordLinks(record)
       this.atLaunch.add(record.id)
     }
-    if (repairedCodexRootIds.length > 0) this.saveIndex(repairedCodexRootIds)
+    if (repairedTitleIds.length > 0) this.saveIndex(repairedTitleIds)
     this.parts.summaries.startRevisions(file.sessions)
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
     await this.parts.promptPrefixes.migrateAndSweepPromptPrefixes()
@@ -290,7 +304,10 @@ export class SessionCore {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return undefined
-    return record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title)
+    return (
+      record.customTitle ??
+      effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+    )
   }
 
   /**
@@ -737,6 +754,7 @@ export class SessionCore {
   }
 
   update(live: Live, changes: Partial<SessionView>): void {
+    const prevStatus = live.thread.session.status
     if (changes.error) live.errorSeen = this.parts.viewers.inFront(live.id)
     // 轮次执行期间若出现报错或进入等待审批，立即取消本轮结束保持已读的预约。
     if (changes.error || changes.status === 'awaiting_permission') {
@@ -749,8 +767,16 @@ export class SessionCore {
       !live.turn.ended
     ) {
       this.parts.waits.noteTurnStreamActivity(live.turn)
+      this.parts.waits.disarmModelWait(live.turn)
     }
     let next = changes
+    if (
+      changes.status === 'awaiting_permission' &&
+      live.thread.session.modelWait &&
+      !('modelWait' in changes)
+    ) {
+      next = { ...next, modelWait: null }
+    }
     if (
       changes.status === 'awaiting_permission' &&
       live.thread.session.waitingBackground &&
@@ -806,6 +832,15 @@ export class SessionCore {
       }
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
+    if (
+      prevStatus === 'awaiting_permission' &&
+      next.status === 'running' &&
+      !live.replaying &&
+      live.turn &&
+      !live.turn.ended
+    ) {
+      this.parts.waits.noteModelActivity(live, live.turn)
+    }
     if ('status' in next || 'background' in next || 'waitingBackground' in next) {
       this.parts.release.refreshRelease(live)
       this.parts.recovery.handleUpdateAutoResumeStatusChange(live)

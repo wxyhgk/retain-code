@@ -26,6 +26,7 @@ import { notFound } from '../../errors'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import { resolveToolAgentStatus } from '@shared/host-dispatch'
 
 /** How long remote host target discovery results stay warm for Bot main-session preambles. */
 const REMOTE_TARGETS_TTL_MS = 30_000
@@ -157,7 +158,9 @@ export class BotTargets {
         .map((a) => ({
           id: a.id,
           name: a.name,
-          ready: a.state === 'ready' || a.state === 'available',
+          ready:
+            (a.state === 'ready' || a.state === 'available') &&
+            resolveToolAgentStatus(a) === 'ready',
           mcp: a.kettuServer.runs && a.capabilities.mcpHttp !== false,
         })),
       load: { cpuPct: null, memPct: null, workingSessions: selfWorking },

@@ -1150,4 +1150,33 @@ export class BotManager {
   deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
     return this.parts.deliveries.deliveryAction(requestId, action)
   }
+
+  applyUnregisterProjects(params: {
+    botId: string
+    projectPaths: readonly string[]
+    cleanupGrants?: boolean
+  }): Promise<{
+    hostName: string
+    removedProjects: { path: string; name: string }[]
+    alreadyGone: string[]
+    removedGrantCount: number
+  }> {
+    return this.parts.targetAccess.applyUnregisterProjects(params)
+  }
+
+  inspectUnregisterProjects(params: {
+    botId: string
+    paths: readonly string[]
+    reason: string
+  }): Promise<
+    | { kind: 'denied'; reason: string }
+    | { kind: 'not_registered'; missingPaths: string[] }
+    | { kind: 'ask'; card: BotTargetAccessCardDraft; notRegistered: string[] }
+  > {
+    return this.parts.targetAccess.inspectUnregisterProjects(params)
+  }
+
+  markAllBotContextsDirty(): void {
+    this.parts.views.markAllBotContextsDirty()
+  }
 }

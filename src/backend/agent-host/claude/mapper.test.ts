@@ -89,44 +89,27 @@ describe('a request sent again', () => {
     ...extra,
   })
 
-  it('shows which retry it is and its wait, and adds no entry', () => {
-    const { thread, entries } = run([retry()])
-    expect(thread.session.retry).toEqual({ at: 1_000, attempt: 2, max: 10, waitMs: 4_000 })
+  it('tells which retry it is, its wait and its error, and adds no entry', () => {
+    const { effects, entries, patches } = run([retry()])
+    expect(effects).toEqual([
+      {
+        kind: 'modelRetry',
+        attempt: 2,
+        maxAttempts: 10,
+        error: 'overloaded',
+        nextRetryAt: expect.any(Number),
+        observedAt: expect.any(Number),
+      },
+    ])
     expect(entries).toEqual([])
-  })
-
-  it('ends once the model answers, and only once', () => {
-    const start = (id: string) => ({
-      type: 'stream_event',
-      parent_tool_use_id: null,
-      event: { type: 'message_start', message: { id } },
-    })
-    const { thread, patches } = run([retry(), start('m1'), start('m2')])
-    expect(thread.session.retry).toBeNull()
-    expect(patches.filter((patch) => JSON.stringify(patch).includes('"retry":null'))).toHaveLength(
-      1,
-    )
-  })
-
-  it('stays through messages that are no answer', () => {
-    expect(run([retry(), status('a')]).thread.session.retry).toMatchObject({ attempt: 2 })
+    expect(patches).toEqual([])
   })
 
   it('drops numbers that make no sense', () => {
-    const bad = retry({ attempt: 3, max_retries: 1, retry_delay_ms: -5 })
-    expect(run([bad]).thread.session.retry).toEqual({
-      at: 1_000,
-      attempt: 3,
-      max: null,
-      waitMs: null,
-    })
-    const none = retry({ attempt: 'x', max_retries: undefined, retry_delay_ms: null })
-    expect(run([none]).thread.session.retry).toEqual({
-      at: 1_000,
-      attempt: null,
-      max: null,
-      waitMs: null,
-    })
+    const bad = retry({ attempt: 'x', max_retries: -1, retry_delay_ms: -5, error: undefined })
+    expect(run([bad]).effects).toEqual([
+      { kind: 'modelRetry', error: 'HTTP 529', observedAt: expect.any(Number) },
+    ])
   })
 })
 

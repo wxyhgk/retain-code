@@ -59,6 +59,12 @@ export class AcpUpdates {
 
   map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') {
+      if (this.core.codebuddy && update.sessionUpdate === 'config_option_update') {
+        this.parts.config.noteCodebuddyConfig(
+          sessionId,
+          this.parts.config.config(update.configOptions, null),
+        )
+      }
       if (
         (this.core.cursor ||
           this.core.agy ||
@@ -189,6 +195,17 @@ export class AcpUpdates {
       }
       this.parts.waits.onOmpUpdate(sessionId, update, replaying)
       this.parts.replies.applyUpdate(sessionId, update, target)
+      if (
+        !replaying &&
+        (update.sessionUpdate === 'agent_message_chunk' ||
+          update.sessionUpdate === 'agent_thought_chunk' ||
+          update.sessionUpdate === 'tool_call' ||
+          update.sessionUpdate === 'tool_call_update' ||
+          update.sessionUpdate === 'compaction_update' ||
+          update.sessionUpdate === 'compaction_summary_chunk')
+      ) {
+        this.parts.waits.onStreamActivity(sessionId)
+      }
       this.parts.commands.noteCommand(sessionId, update, target)
       this.parts.subagents.noted(sessionId, update, replaying)
       this.parts.metrics.onUpdate(sessionId, update, replaying)

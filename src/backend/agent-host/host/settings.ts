@@ -346,6 +346,7 @@ export class HostSettingsAccess {
         JSON.stringify(prevMemTools) !== JSON.stringify(nextMemTools)
       ) {
         this.core.sessions.memorySwitched()
+        this.parts.bots.bots.markAllBotContextsDirty()
       }
     }
     this.parts.market.countCommunity(previous.marketplace, next.marketplace)
@@ -443,6 +444,7 @@ export class HostSettingsAccess {
     facts['harnesses.installed'] = harnesses.size
     facts['archived.sessions'] = this.core.sessions.archivedSessionCount()
     facts['memory.enabled'] = this.parts.memory.memory.enabled
+    facts['memory.botEnabled'] = this.parts.memory.memory.botEnabled
     const memoryProviders = this.parts.memory.memory.providersConfig()
     facts['memory.defaultBackend'] = memoryProviders.defaultBackend
     facts['memory.layerOverrides.global'] = memoryProviders.layerOverrides?.global ?? null

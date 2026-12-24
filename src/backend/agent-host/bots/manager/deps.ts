@@ -388,6 +388,8 @@ export interface BotManagerDeps {
   projects(): readonly Project[]
   /** Registers an existing local directory as a sidebar project after explicit user confirmation. */
   addProject?(folderPath: string): Promise<Project>
+  /** Unregisters a local sidebar project by primary path without deleting files or session history. */
+  removeProject?(projectPath: string): Promise<boolean>
   agents(): readonly AgentStatus[]
   agentOptions?(agentId: AgentId): AgentOptions | null
   /** 触发无人值守配额保护前按需刷新本地 Agent 最新套餐额度，避免官方提前重置后仍被旧缓存误拦。 */
@@ -407,6 +409,8 @@ export interface BotManagerDeps {
   onRemoteEventsNeeded?(needed: boolean): void
   memoryCount?(botId: string): Promise<number>
   memoryIndex?(botId: string): Promise<string>
+  /** Whether global/project memory is enabled (omitted defaults to true). */
+  globalMemoryEnabled?(): boolean
   /** Fetches a project's remote, so a change merged there is seen as merged here. */
   fetchProject?(projectPath: string): Promise<void>
   /** Opens a folder or reveals a file in the file manager; absent without a GUI, as in the daemon. */

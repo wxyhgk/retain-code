@@ -77,6 +77,7 @@ export class SessionSubagents {
       | 'pages'
       | 'permissions'
       | 'queue'
+      | 'recovery'
       | 'release'
       | 'rewind'
       | 'summaries'
@@ -206,6 +207,7 @@ export class SessionSubagents {
     this.core.update(child, changes)
     this.core.persist(child)
     this.core.touch(child.id)
+    this.parts.recovery.syncRunningSnapshot()
   }
 
   private applySubagentState(
@@ -963,6 +965,7 @@ export class SessionSubagents {
     })
     this.core.persist(child)
     this.core.touch(child.id)
+    this.parts.recovery.syncRunningSnapshot()
     if (options.notifyEnded && startedAt !== null) {
       this.deps.events.subagentEnded?.(child.id)
     }

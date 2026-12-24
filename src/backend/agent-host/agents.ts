@@ -538,4 +538,23 @@ export class AgentManager {
   openCodeSkillsChanged(): Promise<void> {
     return this.parts.apiKeys.openCodeSkillsChanged()
   }
+
+  noteCodexLimitRejected(agentId: AgentId, now = Date.now()): void {
+    this.parts.limits.noteCodexLimitRejected(agentId, now)
+  }
+
+  noteCodexTurnSucceeded(
+    agentId: AgentId,
+    details: { model?: ConfigOption; turnStartedAt: number; now?: number },
+  ): void {
+    this.parts.limits.noteCodexTurnSucceeded(agentId, details)
+  }
+
+  officialDisabledChanged(agentId: AgentId, disabled: boolean): void {
+    this.parts.limits.officialDisabledChanged(agentId, disabled)
+  }
+
+  refreshProviderStates(agentId?: AgentId): void {
+    this.parts.limits.refreshProviderStates(agentId)
+  }
 }

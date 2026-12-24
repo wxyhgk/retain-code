@@ -30,7 +30,10 @@ export class HostRemote {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'agents' | 'plugins' | 'settings' | 'workflows'>,
+    private readonly parts: Pick<
+      HostParts,
+      'agents' | 'lightTasks' | 'plugins' | 'settings' | 'workflows'
+    >,
   ) {}
 
   get dispatcher(): SessionDispatcher {
@@ -50,7 +53,7 @@ export class HostRemote {
       projects: () => this.core.projects.list(),
       agents: () => this.core.agents.statuses(),
       localWorkingSessions: () => this.core.sessions.countWorkingSessions(),
-      agentOptions: (agentId) => this.parts.agents.agentOptions.get(agentId),
+      agentOptions: (agentId) => this.parts.lightTasks.toolAgentOptions(agentId),
       roles: () => this.parts.plugins.roles.list(),
       bridge: (call) => this.hostBridgeCall(call),
       onEventsNeeded: (needed) => {

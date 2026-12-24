@@ -158,6 +158,9 @@ export class HostPlugins {
         hostId: () => os.hostname(),
         cachedLimits: (agentId) => this.core.agents.cachedUsageLimits(agentId),
       },
+      projects: {
+        add: (call, input) => this.parts.web.pluginProjectAdds.add(call, input),
+      },
     }),
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
@@ -167,12 +170,14 @@ export class HostPlugins {
         } else {
           this.parts.web.pluginWebSockets.closeAll(st.id)
           this._pluginFiles.clear(st.id)
+          this.parts.web.pluginProjectAdds.pluginStopped(st.id)
         }
       }
       for (const id of dropped) {
         if (active.has(id)) continue
         this.parts.web.pluginWebSockets.closeAll(id)
         this._pluginFiles.clear(id)
+        this.parts.web.pluginProjectAdds.pluginStopped(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -702,6 +707,11 @@ export class HostPlugins {
       'plugins.clearLogs': ({ pluginId }) => {
         this._pluginHost.clearLogs(pluginId)
       },
+      'plugins.pendingProjectAdds': () => ({
+        asks: this.parts.web.pluginProjectAdds.pendingAsks(),
+      }),
+      'plugins.answerProjectAdd': ({ requestId, allow }, { portId }) =>
+        this.parts.web.pluginProjectAdds.answer(requestId, allow, portId),
       'plugins.checkUpdates': async ({ pluginId }) => {
         const plugins = await this._plugins.checkUpdates(pluginId)
         await this._pluginScripts.whenReady()

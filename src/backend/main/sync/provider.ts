@@ -163,6 +163,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.sidebarAutoFollow',
   'appearance.closeSidePanelWithLastTab',
   'appearance.sidebarPins',
+  'appearance.projectSort',
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
   'appearance.sidebarHidden',

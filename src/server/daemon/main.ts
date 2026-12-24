@@ -3,7 +3,7 @@
 import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { parsePasswordSignIn } from '@shared/account-password'
@@ -86,13 +86,15 @@ import {
 import type { RunningServer, ServeOptions } from './serve'
 import { syncInitReport, syncStatusReport } from './sync-cli'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
+import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
 import {
+  inspectSystemdService,
   installService,
+  isServiceInstalled,
   restartService,
   runTool,
   serviceCommand,
   ServiceError,
-  serviceFile,
   uninstallService,
   type ServiceDeps,
 } from './service'
@@ -1081,68 +1083,138 @@ async function proxyCli(socket: string, data: string, command: ProxyCliCommand):
 async function run(
   command: Exclude<Command, { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' }>,
 ) {
-  const data = dataPath({
-    platform: process.platform,
-    home: os.homedir(),
-    env: process.env,
-    cwd: process.cwd(),
-  })
-  const socket = controlSocketPath(data)
-  if (!socket) {
-    throw new Failure(`The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`)
-  }
-  const logDir = logFolderPath({
-    platform: process.platform,
-    home: os.homedir(),
-    env: process.env,
-    cwd: process.cwd(),
-  })
+  const home = os.homedir()
+  const cwd = process.cwd()
+  const uid = process.getuid?.() ?? os.userInfo().uid
   const service: ServiceDeps = {
     platform: process.platform,
-    home: os.homedir(),
+    home,
     env: process.env,
-    uid: process.getuid?.() ?? os.userInfo().uid,
+    uid,
     username: systemUser(),
     run: runTool,
   }
 
-  switch (command.kind) {
-    case 'run':
-    case 'serve': {
-      openProcessLog({
-        dir: logDir,
-        name: 'daemon',
-        // A service's output goes to the journal or launchd's file; the log file has it already.
-        echo: process.stdout.isTTY === true,
-        prune: true,
-      })
-      logProcessFailures({ rejections: false })
-      const options = {
-        dataPath: data,
-        controlSocket: socket,
-        version,
-        bundleDir: __dirname,
-        env: process.env,
-        debug: command.debug,
-      }
-      // No other command needs the daemon's own code, which is most of it.
-      const daemon =
-        command.kind === 'run'
-          ? await (await import('./daemon')).startDaemon(options)
-          : await serve(socket, { ...options, listen: command.listen })
-      await new Promise<void>((resolve) => {
-        const stop = (): void => void daemon.stop().then(resolve)
-        process.on('SIGTERM', stop)
-        process.on('SIGINT', stop)
-        process.on('SIGHUP', stop)
-      })
-      return 0
+  if (command.kind === 'run' || command.kind === 'serve') {
+    const data = dataPath({ platform: process.platform, home, env: process.env, cwd })
+    const socket = controlSocketPath(data)
+    if (!socket) {
+      throw new Failure(
+        `The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`,
+      )
     }
+    const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
+    openProcessLog({
+      dir: logDir,
+      name: 'daemon',
+      // A service's output goes to the journal or launchd's file; the log file has it already.
+      echo: process.stdout.isTTY === true,
+      prune: true,
+    })
+    logProcessFailures({ rejections: false })
+    const options = {
+      dataPath: data,
+      controlSocket: socket,
+      logDir,
+      version,
+      bundleDir: __dirname,
+      env: process.env,
+      debug: command.debug,
+    }
+    // No other command needs the daemon's own code, which is most of it.
+    const daemon =
+      command.kind === 'run'
+        ? await (await import('./daemon')).startDaemon(options)
+        : await serve(socket, { ...options, listen: command.listen })
+    await new Promise<void>((resolve) => {
+      const stop = (): void => void daemon.stop().then(resolve)
+      process.on('SIGTERM', stop)
+      process.on('SIGINT', stop)
+      process.on('SIGHUP', stop)
+    })
+    return 0
+  }
 
+  if (command.kind === 'service-install') {
+    const installTarget = await resolveServiceInstallTarget({
+      platform: process.platform,
+      home,
+      env: process.env,
+      cwd,
+      service,
+    })
+    const installData = installTarget.dataPath
+    const installSocket = installTarget.controlSocket
+    if (!installSocket) {
+      throw new Failure(
+        `The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`,
+      )
+    }
+    const running = await statusOf(installSocket)
+    if (running && !running.service) {
+      throw new Failure(
+        `A ${PRODUCT_NAME} daemon runs in the foreground on this data folder (pid ${running.pid}); ` +
+          'stop it before installing the service',
+      )
+    }
+    await prepareDataFolder(installData)
+    const script = await realpath(process.argv[1]!)
+    const installed = await installService(
+      service,
+      serviceCommand(process.execPath, script, process.env, SERVICE_ENV),
+      installData,
+    )
+    const started = await until(async () => {
+      const status = await statusOf(installSocket)
+      return status && !status.stopping && status.pid !== running?.pid && status.version === version
+        ? status
+        : null
+    }, START_WAIT_MS)
+    const logs = installed.log ?? 'journalctl --user -u kettu'
+    if (!started) {
+      const current = await statusOf(installSocket)
+      if (current && !current.stopping) {
+        throw new Failure(
+          `Installed ${installed.file}, but the previous daemon (${current.version}, pid ${current.pid}) is still running; see ${logs}`,
+        )
+      }
+      throw new Failure(`Installed ${installed.file}, but the daemon did not start; see ${logs}`)
+    }
+    out(
+      `Installed ${installed.file}\nThe daemon is running (pid ${started.pid}); its log: ${logs}\n`,
+    )
+    if (installed.warning) {
+      process.stderr.write(`kettu: ${installed.warning}\n`)
+      return 1
+    }
+    return 0
+  }
+
+  const target = await resolveCliDaemonTarget({
+    platform: process.platform,
+    home,
+    env: process.env,
+    cwd,
+    uid,
+    probeControl: statusOf,
+    inspectService: () => inspectSystemdService(service),
+  })
+  const data = target.dataPath
+  const socket = target.controlSocket
+  if (!socket) {
+    throw new Failure(`The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`)
+  }
+  const logDir = target.logDir
+
+  switch (command.kind) {
     case 'status': {
-      const status = await statusOf(socket)
+      const status = target.running !== undefined ? target.running : await statusOf(socket)
       const signedIn = await statusAccount(data)
-      out(status ? runningReport(status, signedIn) : stoppedReport(data, signedIn))
+      out(
+        status
+          ? runningReport(status, signedIn)
+          : stoppedReport(data, signedIn, target.activeSystemdService),
+      )
       return status ? 0 : 3
     }
 
@@ -1257,52 +1329,8 @@ async function run(
     case 'verbose':
       return verbose(socket, command.on)
 
-    case 'service-install': {
-      const running = await statusOf(socket)
-      if (running && !running.service) {
-        throw new Failure(
-          `A ${PRODUCT_NAME} daemon runs in the foreground on this data folder (pid ${running.pid}); ` +
-            'stop it before installing the service',
-        )
-      }
-      await prepareDataFolder(data)
-      const script = await realpath(process.argv[1]!)
-      const installed = await installService(
-        service,
-        serviceCommand(process.execPath, script, process.env, SERVICE_ENV),
-        data,
-      )
-      const started = await until(async () => {
-        const status = await statusOf(socket)
-        return status &&
-          !status.stopping &&
-          status.pid !== running?.pid &&
-          status.version === version
-          ? status
-          : null
-      }, START_WAIT_MS)
-      const logs = installed.log ?? 'journalctl --user -u kettu'
-      if (!started) {
-        const current = await statusOf(socket)
-        if (current && !current.stopping) {
-          throw new Failure(
-            `Installed ${installed.file}, but the previous daemon (${current.version}, pid ${current.pid}) is still running; see ${logs}`,
-          )
-        }
-        throw new Failure(`Installed ${installed.file}, but the daemon did not start; see ${logs}`)
-      }
-      out(
-        `Installed ${installed.file}\nThe daemon is running (pid ${started.pid}); its log: ${logs}\n`,
-      )
-      if (installed.warning) {
-        process.stderr.write(`kettu: ${installed.warning}\n`)
-        return 1
-      }
-      return 0
-    }
-
     case 'restart': {
-      const running = await statusOf(socket)
+      const running = target.running !== undefined ? target.running : await statusOf(socket)
       if (running && !running.service) {
         throw new Failure(
           `A ${PRODUCT_NAME} daemon runs in the foreground on this data folder (pid ${running.pid}); ` +
@@ -1357,14 +1385,11 @@ async function run(
     }
 
     case 'update': {
-      const running = await statusOf(socket)
+      const running = target.running !== undefined ? target.running : await statusOf(socket)
       // Kettu's releases would replace this daemon with Kettu's, so they are only for an owner who
       // names the place to take them from; the daemon itself takes this app's.
       if (!process.env[RELEASES_ENV]) return updateOwn(socket, running, command.force)
-      const serviceInstalled = await access(serviceFile(service)).then(
-        () => true,
-        () => false,
-      )
+      const serviceInstalled = await isServiceInstalled(service)
       const settings = await readSettings(data)
       const releases = resolveReleaseSources(process.env[RELEASES_ENV], {
         cloudEnabled: settings.cloud.enabled,

@@ -279,6 +279,7 @@ export class HostLifecycle {
       await this.parts.remote.dispatcher.flush()
       this.parts.web.pluginWebSockets.dispose()
       this.parts.plugins.pluginFiles.dispose()
+      this.parts.web.pluginProjectAdds.dispose()
       const reopenItems = this.parts.fileAccess.fileAccessTools.pendingReopenItems()
       if (reopenItems.length > 0) {
         await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
@@ -354,6 +355,7 @@ export class HostLifecycle {
       ])
       this.stopStorageWatch()
       this.core.hub.closeAll()
+      this.parts.browser.browserRoutes.clear()
       this.failBrowserCalls()
       this.options.send({ type: 'host:stopped' })
     })()

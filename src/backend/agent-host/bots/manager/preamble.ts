@@ -100,7 +100,10 @@ function channelChatLines(bot: Bot, chat: BotChat, level: BotGrantLevel): string
 
 export class BotPreamble {
   constructor(
-    private readonly deps: Pick<BotManagerDeps, 'memoryIndex' | 'preambleRemoteTimeoutMs'>,
+    private readonly deps: Pick<
+      BotManagerDeps,
+      'globalMemoryEnabled' | 'memoryIndex' | 'preambleRemoteTimeoutMs'
+    >,
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
@@ -191,7 +194,11 @@ export class BotPreamble {
       "To start work only once earlier work is done, such as a review of a change still being made, pass that work's request id as start_session's after: it waits in the queue without taking a slot, and fails if that work is not done.",
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
-      memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
+      memory
+        ? this.deps.globalMemoryEnabled?.() === false
+          ? `\n## Bot memory (layer: bot)\n${memory}`
+          : `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}`
+        : '',
       (() => {
         const seeded = chatSessionId ? this.parts.siblings.briefOf(chatSessionId) : undefined
         if (!seeded) return ''

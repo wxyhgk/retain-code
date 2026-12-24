@@ -14,12 +14,10 @@ import { versionAtLeast } from '../../../common/node/versions'
 import { AntigravityLoginManager } from '../antigravity/antigravity-login'
 import {
   AGY_ISOLATION_MIN_VERSION,
-  antigravityTokenFile,
   antigravityUsageProbeHome,
   isAgyTransientNetworkError,
   probeAntigravityFolder,
   readAgyLogIdentity,
-  readAgyTokenSummary,
   readDefaultAgyObservedIdentity,
   supportsAgyIsolation,
 } from '../antigravity/antigravity-token'
@@ -54,6 +52,9 @@ import {
   antigravityQuotaGroupsShrank,
 } from '../vendor-usage/antigravity'
 import { validAgyModelChoices } from '../acp/agy-model'
+import type { AgyObservedIdentity } from '../antigravity/antigravity-token'
+import { readAgyHomeTokenSummary } from '../antigravity/antigravity-token'
+import { antigravityTierMultiple } from '../vendor-usage/antigravity'
 
 /** Rate limit for repeated diagnostic events while Antigravity plan limit reads remain deferred. */
 const DEFERRED_LIMITS_LOG_INTERVAL_MS = 15 * 60_000
@@ -149,15 +150,28 @@ export class AntigravityAccounts {
     // default accounts prefer in-process ACP `/usage` on agy 1.5.31+ while busy, or defer.
     if (this.antigravityUsageBusy(slot)) {
       if (antigravityLimitsRead(method) === 'none') return
+      if (!force && this.antigravityHasNoPlan(slot, method)) return
+      let triedAcp = false
       if ((!force || !probePlan) && this.canReadAntigravityOverAcp(slot)) {
+        triedAcp = true
         const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
-        if (liveLimits && liveLimits.length > 0) {
-          this.parts.limits.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
-          return
+        if (liveLimits) {
+          if (liveLimits.length > 0) {
+            this.parts.limits.applyVendorUsage(
+              slot,
+              { limits: liveLimits, balances: [] },
+              Date.now(),
+            )
+            return
+          }
+          if (!force) {
+            this.noteAntigravityEmptyLiveLimits(slot)
+            return
+          }
         }
       }
       if (!force) {
-        this.deferAntigravityLimits(slot)
+        this.deferAntigravityLimits(slot, triedAcp)
         return
       }
     }
@@ -176,6 +190,7 @@ export class AntigravityAccounts {
       const read = antigravityLimitsRead(method)
       if (read === 'none') return
       if (read === 'unknown') {
+        if (!force) return
         throw new HostError('agent_error', t('agent.antigravityNoPlan', { agent: slot.name }))
       }
     }
@@ -197,7 +212,7 @@ export class AntigravityAccounts {
     await mkdir(this.deps.reportsDir, { recursive: true })
     let isolatedTokenHome: string | null = ownHome
     if (!ownHome && this.antigravityUsesIsolatedProbe(slot)) {
-      const tokenSummary = await readAgyTokenSummary(antigravityTokenFile(home, this.deps.platform))
+      const tokenSummary = await readAgyHomeTokenSummary(home, this.deps.platform)
       if (tokenSummary.usable) {
         isolatedTokenHome = home
       } else {
@@ -207,14 +222,24 @@ export class AntigravityAccounts {
     // Re-check busy status right before spawning `agy usage --json` (including if a default-account
     // file token became unavailable above and fell back to the shared home).
     if (!force && this.antigravityUsageBusy(slot)) {
+      let triedAcp = false
       if (this.canReadAntigravityOverAcp(slot)) {
+        triedAcp = true
         const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
-        if (liveLimits && liveLimits.length > 0) {
-          this.parts.limits.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
+        if (liveLimits) {
+          if (liveLimits.length > 0) {
+            this.parts.limits.applyVendorUsage(
+              slot,
+              { limits: liveLimits, balances: [] },
+              Date.now(),
+            )
+            return
+          }
+          this.noteAntigravityEmptyLiveLimits(slot)
           return
         }
       }
-      this.deferAntigravityLimits(slot)
+      this.deferAntigravityLimits(slot, triedAcp)
       return
     }
     const now = Date.now()
@@ -256,7 +281,7 @@ export class AntigravityAccounts {
       : this.shouldAutoReprobeStaleAntigravityCatalog(slot)
     const shouldProbePlan =
       afterSync.accountSwitched ||
-      (slot.agyPlanNeedsRefresh && !slot.account?.label) ||
+      slot.agyPlanNeedsRefresh ||
       (probePlan && !signInProbed) ||
       quotaChanged ||
       catalogStale
@@ -347,9 +372,7 @@ export class AntigravityAccounts {
     }
     if (kind === 'prompt') {
       if (options.ownHome) {
-        const summary = await readAgyTokenSummary(
-          antigravityTokenFile(options.ownHome, this.deps.platform),
-        )
+        const summary = await readAgyHomeTokenSummary(options.ownHome, this.deps.platform)
         if (!summary.usable) {
           slot.agyTokenPresent = false
           this.parts.signIn.authRequired(slot.id)
@@ -439,7 +462,7 @@ export class AntigravityAccounts {
    * - Keyring-backed default accounts share the user's home directory, so they defer while
    *   active ACP turns/activity are running on that home.
    */
-  private antigravityUsageBusy(slot: Slot): boolean {
+  antigravityUsageBusy(slot: Slot): boolean {
     if (slot.def.id !== 'antigravity') return false
     if (this.antigravityUsesIsolatedProbe(slot)) return false
     return this.antigravityBusy(slot)
@@ -482,9 +505,45 @@ export class AntigravityAccounts {
     return versionAtLeast(version, ANTIGRAVITY_ACP_USAGE_VERSION)
   }
 
-  /** Whether reading Antigravity limits right now must be deferred due to busy sessions. */
+  /**
+   * Whether an Antigravity slot is already known to have no Google subscription plan (for example
+   * a gateway, API key, cloud project, or a default account whose ACP session answer named no
+   * tier).
+   */
+  antigravityHasNoPlan(slot: Slot, method: string | null = slot.signInMethod): boolean {
+    if (slot.def.id !== 'antigravity') return false
+    if (throughGateway(slot)) return true
+    const read = antigravityLimitsRead(method)
+    if (read === 'none') return true
+    if (read === 'read') return false
+    return !this.core.ownHome(slot) && slot.signInAnswered && slot.signIn !== 'required'
+  }
+
+  /**
+   * Records an in-process ACP `/usage` response that succeeded without a quota section (such as a
+   * third-party gateway) so cooldown applies instead of deferring into a skip-cooldown retry loop.
+   */
+  private noteAntigravityEmptyLiveLimits(slot: Slot): void {
+    slot.limitsReadAt = Date.now()
+    this.clearAntigravityLimitsDeferred(slot)
+    if (
+      slot.signInAnswered &&
+      slot.answeredSignIn === null &&
+      slot.limits.size === 0 &&
+      slot.account?.kind !== 'account'
+    ) {
+      slot.limitsUnsupported = true
+    }
+  }
+
+  /**
+   * Whether reading Antigravity limits right now must stay deferred due to busy sessions:
+   * either ACP `/usage` is unavailable, or an earlier busy-period ACP `/usage` read already
+   * returned no usable limits and deferred until sessions become idle.
+   */
   shouldDeferAntigravityUsage(slot: Slot): boolean {
-    return this.antigravityUsageBusy(slot) && !this.canReadAntigravityOverAcp(slot)
+    if (!this.antigravityUsageBusy(slot)) return false
+    return !this.canReadAntigravityOverAcp(slot) || slot.limitsDeferredAfterAcp
   }
 
   /** Ends the sign-in windows and forgets the reads that waited for an idle agent, at quit. */
@@ -496,11 +555,13 @@ export class AntigravityAccounts {
 
   clearAntigravityLimitsDeferred(slot: Slot): void {
     slot.limitsDeferred = false
+    slot.limitsDeferredAfterAcp = false
     slot.limitsDeferredLoggedAt = 0
   }
 
-  deferAntigravityLimits(slot: Slot): void {
+  deferAntigravityLimits(slot: Slot, afterAcp = false): void {
     slot.agyWasBusy = true
+    if (afterAcp) slot.limitsDeferredAfterAcp = true
     const now = Date.now()
     if (!slot.limitsDeferred) {
       slot.limitsDeferred = true
@@ -557,6 +618,7 @@ export class AntigravityAccounts {
         const expired = this.parts.limits.hasExpiredLimits(peer, now)
         if (
           throughGateway(peer) ||
+          this.antigravityHasNoPlan(peer) ||
           peer.limitsUnsupported ||
           peer.signIn === 'required' ||
           this.parts.limits.isLimitsInBackoff(peer, now, expired)
@@ -566,7 +628,7 @@ export class AntigravityAccounts {
         }
         const shortDebounceMs = Math.min(this.core.timings.limitsMs, EXPIRED_LIMITS_DEBOUNCE_MS)
         const skipCooldown =
-          peer.limitsDeferred ||
+          (peer.limitsDeferred && !this.antigravityUsageBusy(peer)) ||
           (pending.becameIdle &&
             this.canReadAntigravityInBackground(peer) &&
             now - peer.limitsReadAt >= shortDebounceMs)
@@ -748,9 +810,25 @@ export class AntigravityAccounts {
     let changed = false
     let accountSwitched = false
 
+    const tokenTier = (meta: {
+      tierDisplayName?: string
+      userTier?: string
+    }): string | undefined => {
+      if (!meta.tierDisplayName && !meta.userTier) return undefined
+      return (
+        antigravityTierMultiple({
+          antigravity: {
+            tier: {
+              ...(meta.userTier ? { id: meta.userTier } : {}),
+              ...(meta.tierDisplayName ? { name: meta.tierDisplayName } : {}),
+            },
+          },
+        }) ?? undefined
+      )
+    }
+
     if (ownHome) {
-      const tokenPath = antigravityTokenFile(ownHome, this.deps.platform)
-      const summary = await readAgyTokenSummary(tokenPath)
+      const summary = await readAgyHomeTokenSummary(ownHome, this.deps.platform)
       let email = summary.email
       if (!email) {
         const logInfo = await readAgyLogIdentity(ownHome, this.deps.platform).catch(() => ({
@@ -784,6 +862,8 @@ export class AntigravityAccounts {
         // Live `auth/status` is authoritative when the process supports it; avoid clearing its
         // account or toggling sign-in state based on absent local token files.
       } else if (summary.usable) {
+        const label = summary.tierDisplayName ?? ''
+        const tier = tokenTier(summary)
         if (slot.signIn !== 'signed-in') {
           slot.signIn = 'signed-in'
           changed = true
@@ -791,7 +871,7 @@ export class AntigravityAccounts {
         const switched = Boolean(beforeEmail && email && beforeEmail !== email)
         if (switched && email) {
           accountSwitched = true
-          slot.account = { kind: 'account', label: '', email }
+          slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
           slot.limits.clear()
           slot.limitsReadAt = 0
           this.parts.limits.clearLimitsError(slot)
@@ -803,12 +883,25 @@ export class AntigravityAccounts {
           method = this.parts.signIn.decideSignIn(slot)
           changed = true
         } else if (slot.account) {
-          if (email && slot.account.email !== email) {
-            slot.account = { ...slot.account, email }
+          const nextEmail = email && slot.account.email !== email ? email : slot.account.email
+          const fillLabel = slot.account.kind === 'account' && !slot.account.label && Boolean(label)
+          const nextLabel = fillLabel ? label : slot.account.label
+          const nextTier = fillLabel && !slot.account.tier && tier ? tier : slot.account.tier
+          if (
+            nextEmail !== slot.account.email ||
+            nextLabel !== slot.account.label ||
+            nextTier !== slot.account.tier
+          ) {
+            slot.account = {
+              ...slot.account,
+              email: nextEmail,
+              label: nextLabel,
+              ...(nextTier ? { tier: nextTier } : {}),
+            }
             changed = true
           }
         } else if (!hasExplicitApiKey) {
-          slot.account = { kind: 'account', label: '', email }
+          slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
           changed = true
         }
       } else if (!hasExplicitApiKey) {
@@ -825,12 +918,14 @@ export class AntigravityAccounts {
       // Default Antigravity agent: read-only local log/file lookup so external `agy` switches
       // refresh cached identity (and detect file-backed token storage) without triggering OS
       // keychain prompts or overriding live `auth/status` identity.
-      const observed = await readDefaultAgyObservedIdentity(home, this.deps.platform).catch(() => ({
-        email: null,
-        usesFileStorage: null,
-        sourceKey: null,
-        tokenUsable: false,
-      }))
+      const observed = await readDefaultAgyObservedIdentity(home, this.deps.platform).catch(
+        (): AgyObservedIdentity => ({
+          email: null,
+          usesFileStorage: null,
+          sourceKey: null,
+          tokenUsable: false,
+        }),
+      )
       if (slot.agyStateEpoch !== epoch) return { method: slot.signInMethod, accountSwitched: false }
       slot.agyUsesFileStorage = observed.usesFileStorage === true && observed.tokenUsable === true
       if (!slot.runtime?.init.capabilities.authStatus) {
@@ -845,10 +940,17 @@ export class AntigravityAccounts {
           }
           const isApiKey = slot.account?.kind === 'api_key' || method === 'gemini-api-key'
           if (slot.signIn !== 'required' && !isApiKey) {
+            const label = observed.tierDisplayName ?? ''
+            const tier = tokenTier(observed)
             const switched = Boolean(beforeEmail && beforeEmail !== observed.email)
             if (switched) {
               accountSwitched = true
-              slot.account = { kind: 'account', label: '', email: observed.email }
+              slot.account = {
+                kind: 'account',
+                label,
+                email: observed.email,
+                ...(tier ? { tier } : {}),
+              }
               slot.limits.clear()
               slot.limitsReadAt = 0
               this.parts.limits.clearLimitsError(slot)
@@ -860,12 +962,31 @@ export class AntigravityAccounts {
               method = this.parts.signIn.decideSignIn(slot)
               changed = true
             } else if (slot.account?.kind === 'account') {
-              if (slot.account.email !== observed.email) {
-                slot.account = { ...slot.account, email: observed.email }
+              const nextEmail =
+                slot.account.email !== observed.email ? observed.email : slot.account.email
+              const fillLabel = !slot.account.label && Boolean(label)
+              const nextLabel = fillLabel ? label : slot.account.label
+              const nextTier = fillLabel && !slot.account.tier && tier ? tier : slot.account.tier
+              if (
+                nextEmail !== slot.account.email ||
+                nextLabel !== slot.account.label ||
+                nextTier !== slot.account.tier
+              ) {
+                slot.account = {
+                  ...slot.account,
+                  email: nextEmail,
+                  label: nextLabel,
+                  ...(nextTier ? { tier: nextTier } : {}),
+                }
                 changed = true
               }
             } else if (!slot.account && slot.signIn === 'signed-in') {
-              slot.account = { kind: 'account', label: '', email: observed.email }
+              slot.account = {
+                kind: 'account',
+                label,
+                email: observed.email,
+                ...(tier ? { tier } : {}),
+              }
               changed = true
             }
           }
@@ -959,7 +1080,7 @@ export class AntigravityAccounts {
     await this.releaseAfterAntigravitySwitch(slot)
     this.resetAntigravityAccountCache(slot, 'signed-in')
     await this.syncAntigravityIdentity(slot)
-    if (!slot.account?.label || !slot.account?.email) {
+    if (slot.agyPlanNeedsRefresh || !slot.account?.label || !slot.account?.email) {
       await this.probeAntigravityPlan(slot, { allowShrink: true })
     }
     this.parts.status.emit(slot)

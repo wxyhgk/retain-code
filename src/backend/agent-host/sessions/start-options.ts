@@ -132,6 +132,16 @@ export class SessionStartOptions {
         value === undefined ||
         (option?.value === value && !offerMissing && !resend?.has(targetId))
       ) {
+        if (!restore && option?.category === 'model' && value !== undefined && value === asked) {
+          const syncedProvider = this.parts.providers.syncProviderModelFromConfig(live, config)
+          if (syncedProvider) {
+            this.core.update(live, { provider: syncedProvider })
+            if (live.saved) {
+              this.core.persist(live)
+              this.core.touch(live.id)
+            }
+          }
+        }
         // An explicit choice that matches the agent's own default (e.g. switching permission mode
         // back from Full access to default) still needs to update the remembered value.
         if (
@@ -199,8 +209,29 @@ export class SessionStartOptions {
         }
         // Gone meanwhile: what the agent answered no longer belongs to a session.
         if (stop?.()) break
-        if (held) held = next
-        else this.core.update(live, { config: next })
+        const syncedProvider =
+          option.category === 'model'
+            ? this.parts.providers.syncProviderModelFromConfig(live, next)
+            : null
+        if (held) {
+          held = next
+          if (syncedProvider) {
+            this.core.update(live, { provider: syncedProvider })
+            if (live.saved) {
+              this.core.persist(live)
+              this.core.touch(live.id)
+            }
+          }
+        } else {
+          this.core.update(live, {
+            config: next,
+            ...(syncedProvider ? { provider: syncedProvider } : {}),
+          })
+          if (syncedProvider && live.saved) {
+            this.core.persist(live)
+            this.core.touch(live.id)
+          }
+        }
         if (canRemember(id) && !mapped && value === asked) {
           this.deps.options?.chose(agentId, option, value, next)
         } else if (!restore) this.deps.options?.seen(agentId, next)

@@ -41,6 +41,9 @@ import {
   worktreeText,
 } from './results'
 import { summaryToToolSession, toolStatus } from './rules'
+import { modelWaitHeaderText, formatContextUsage, contextUsageOf } from './results'
+import type { SessionUsage } from '@shared/thread'
+import type { SessionContextUsage } from './rules'
 
 export class SessionReads {
   constructor(
@@ -56,8 +59,9 @@ export class SessionReads {
       | 'list'
       | 'listAll'
       | 'mode'
+      | 'usages'
     >,
-    private readonly parts: Pick<SessionToolParts, 'bots' | 'targets'>,
+    private readonly parts: Pick<SessionToolParts, 'botMainStarts' | 'bots' | 'targets'>,
   ) {}
 
   async list(caller: Caller, o: Args): Promise<CallToolResult> {
@@ -198,6 +202,7 @@ export class SessionReads {
     let current: ToolMode | null
     let choices: ToolChoices
     let remoteMeta: { hostId: string | null; hostName: string } | undefined
+    let selfContextUsage: SessionContextUsage | null | undefined
 
     if (remoteHost && remoteHost.hostId) {
       const rawTargetId = id(o, true)!
@@ -232,23 +237,39 @@ export class SessionReads {
       if (botId && session.id !== caller.sessionId) {
         await this.parts.bots.guardBot(caller, botId, session, null, 'read')
       }
+      const isSelf = !caller.external && session.id === caller.sessionId
       whole = await this.deps.lastReply(session.id)
       current = await this.deps.mode(session.id)
       choices = await this.deps.choices(session.id)
+      if (isSelf) {
+        let usage: SessionUsage | null = null
+        if (this.deps.usages) {
+          const items = await this.deps.usages([session.id]).catch(() => [])
+          usage = items.find((item) => item.sessionId === session.id)?.usage ?? null
+        }
+        selfContextUsage = contextUsageOf(usage)
+      }
     }
 
     const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
     const cut = slice !== null && slice.nextOffset !== null
     const hostSuffix = remoteMeta ? `, host: ${remoteMeta.hostName}` : ''
+    const contextSuffix =
+      selfContextUsage !== undefined ? `, context: ${formatContextUsage(selfContextUsage)}` : ''
     const errorSuffix = session.error ? ` Failure reason: ${session.error}` : ''
     const worktreeSuffix =
       session.worktreeGone && !session.error?.toLowerCase().includes('worktree')
         ? ' Worktree and branch were removed.'
         : ''
+    const now = this.parts.botMainStarts.now()
+    const waitSuffix =
+      session.status === 'running' && session.modelWait
+        ? modelWaitHeaderText(session.modelWait, now)
+        : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
-      `${toolStatus(session.status)}${session.archived ? ', archived' : ''}` +
-      `${modeText(current)}${choicesText(choices)}${worktreeText(session)}, updated ${iso(session.updatedAt)}.` +
+      `${toolStatus(session.status)}${waitSuffix}${session.archived ? ', archived' : ''}` +
+      `${modeText(current)}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
       `${errorSuffix}${worktreeSuffix}`
     let text = header
     if (slice !== null) {
@@ -279,7 +300,9 @@ export class SessionReads {
         current,
         choices,
         remoteMeta,
+        now,
       ),
+      ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null
         ? {
             reply_offset: slice.offset,

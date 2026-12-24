@@ -94,6 +94,7 @@ export class HostProviders {
     this._providers = this._providerLibrary
     this._agentProvidersStore = agentProvidersFile(options.userDataPath, log)
     this._providerLibrary.onChange(() => {
+      this.core.agents?.refreshProviderStates()
       // The keys the threads hide follow the library, set, cleared or pushed from main.
       const library = this._providerLibrary
       threadSecrets.setSource(
@@ -172,7 +173,8 @@ export class HostProviders {
       }),
       bridge: this._protocolBridge,
       log: (level, message) => this.core.diagnostics.log(level, message),
-      onChange: (agentId) => {
+      onChange: (agentId, config) => {
+        this.core.agents.officialDisabledChanged(agentId, config.officialDisabled === true)
         this.core.hub.broadcast({ type: 'agentProviders.changed', agentId })
         this.parts.routines.routines?.limitsChanged(agentId)
       },

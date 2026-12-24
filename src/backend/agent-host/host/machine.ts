@@ -36,6 +36,7 @@ export class HostMachine {
     private readonly core: HostCore,
     private readonly parts: Pick<
       HostParts,
+      | 'lightTasks'
       | 'activity'
       | 'agents'
       | 'git'
@@ -157,6 +158,7 @@ export class HostMachine {
       envKeyIsSet: (agentId, variable) => this.parts.secrets.hasAgentEnvKey(agentId, variable),
       isOfficialDisabled: (agentId) =>
         this.parts.providers.agentProviders?.isOfficialDisabled(agentId) ?? false,
+      hasUsableBoundProvider: (agentId) => this.parts.lightTasks.hasUsableBoundProviderFor(agentId),
     })
     this._worktrees = new WorktreeManager({
       git: createWorktreeGit({

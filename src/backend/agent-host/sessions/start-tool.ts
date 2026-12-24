@@ -369,13 +369,39 @@ export class SessionStartTool {
   }
 
   /**
+   * Validates that `parentId` can parent a new child session, enforcing the same single-level
+   * session-tree depth (`parentId === null`) and archive boundaries as manual delegation.
+   */
+  assertValidParentForChild(
+    parentId: string,
+    options: { allowNonUserOrigin: boolean },
+  ): SessionRecord {
+    const parent = this.core.recordOf(parentId)
+    if (this.core.live.get(parentId)?.prepared) throw notFound(t('session.notFound'))
+    if (parent.parentId !== null || parent.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subSessionNested'))
+    }
+    if (!options.allowNonUserOrigin && parent.origin !== 'user') {
+      throw new HostError('restricted', t('session.subSessionNotUser'))
+    }
+    if (this.core.isArchived(parent)) {
+      throw new HostError('restricted', t('session.archived'))
+    }
+    if (this.parts.worktrees.isProjectArchived(parent)) {
+      throw new HostError('restricted', t('session.projectArchived'))
+    }
+    return parent
+  }
+
+  /**
    * Why a session cannot manually delegate tasks to another agent, or null when allowed.
-   * Mirrors `start_session` nesting and archive boundaries: only non-archived top-level user
-   * sessions can spawn delegated child sessions.
+   * Nesting depth is determined solely by the session tree (`parentId === null`): top-level user
+   * sessions launched via `start_session` carry `startedBy` provenance metadata and remain
+   * eligible to delegate, while child sessions (`parentId !== null`) cannot nest further.
    */
   private delegateUnavailableReason(record: SessionRecord): DelegateUnavailableReason | null {
     if (record.origin !== 'user') return 'not_user_session'
-    if (record.startedBy !== undefined || record.parentId !== null) return 'nested_session'
+    if (record.parentId !== null) return 'nested_session'
     if (this.core.isArchived(record)) return 'archived'
     if (this.parts.worktrees.isProjectArchived(record)) return 'project_archived'
     return null

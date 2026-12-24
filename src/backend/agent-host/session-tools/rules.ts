@@ -5,6 +5,8 @@ import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import type { StartedSessionLimits } from '@shared/started-sessions'
 import type { AgentId, SessionStatus } from '@shared/thread'
 import type { ToolSession } from './deps'
+import type { AgentToolProviderReadiness } from '@shared/host-dispatch'
+import { resolveToolAgentStatus } from '@shared/host-dispatch'
 
 /** The tool's view of a status; a session waiting to sign in reads as failed, which needs the user. */
 export type ToolSessionStatus =
@@ -41,22 +43,11 @@ export const AGENT_STATUSES: ToolAgentStatus[] = [
 ]
 
 /** The agent's status for the tools, or null for one New session never offers: turned off or hidden. */
-export function toolAgentStatus(status: AgentStatus): ToolAgentStatus | null {
-  if (status.registered === false || status.disabled || status.hidden) return null
-  switch (status.state) {
-    case 'not-installed':
-    case 'node-missing':
-    case 'node-outdated':
-      return 'not_installed'
-    case 'installing':
-      return 'installing'
-    case 'failed':
-      return 'failed'
-  }
-  if (status.uninstalled || (status.package && !status.package.installed && !status.cli)) {
-    return 'not_installed'
-  }
-  return status.signIn === 'required' ? 'needs_sign_in' : 'ready'
+export function toolAgentStatus(
+  status: AgentStatus,
+  providerState?: AgentToolProviderReadiness,
+): ToolAgentStatus | null {
+  return resolveToolAgentStatus(status, providerState)
 }
 
 /** The caller, or a session it started. One level only: a started session's own child is out. */
@@ -155,11 +146,13 @@ export interface StartCandidate {
 export type StartLimitInfo =
   { kind: 'working'; limit: number } | { kind: 'unarchived'; limit: number; count: number }
 
-export interface IdleChildContextUsage {
+export interface SessionContextUsage {
   used: number
   size: number | null
   percent: number | null
 }
+
+export type IdleChildContextUsage = SessionContextUsage
 
 export interface IdleChildSummary {
   id: string
@@ -167,7 +160,7 @@ export interface IdleChildSummary {
   agent: AgentId
   status: ToolSessionStatus
   updated_at: string
-  context_usage: IdleChildContextUsage | null
+  context_usage: SessionContextUsage | null
 }
 
 /** Checks whether a starter exceeded optional child session limits (null means unlimited). */
@@ -216,6 +209,7 @@ export function summaryToToolSession(
     title: summary.title,
     agentId: summary.agentId,
     status: summary.status,
+    ...(summary.status === 'running' && summary.modelWait ? { modelWait: summary.modelWait } : {}),
     ...(error ? { error } : {}),
     ...(worktreeGone ? { worktreeGone: true } : {}),
     ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),

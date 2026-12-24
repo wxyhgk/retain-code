@@ -6,9 +6,12 @@ import type { Harness } from './harness'
 import type { Slot } from './slot'
 
 // A signed-out account is not kept: whether it is still signed out shows once the agent runs.
-export function rememberedEntry(slot: Slot): AgentsFile['agents'][AgentId] | null {
+export function rememberedEntry(
+  slot: Slot,
+  officialDisabled = false,
+): AgentsFile['agents'][AgentId] | null {
   const account = slot.account?.kind === 'none' ? null : slot.account
-  const limits = [...slot.limits.values()]
+  const limits = officialDisabled ? [] : [...slot.limits.values()]
   const init = slot.initRecord
   const signIn = slot.answeredSignIn
   return account || limits.length > 0 || init || slot.apiKey || signIn
@@ -22,8 +25,8 @@ export function rememberedEntry(slot: Slot): AgentsFile['agents'][AgentId] | nul
     : null
 }
 
-export function rememberedJson(slot: Slot): string {
-  return JSON.stringify(rememberedEntry(slot))
+export function rememberedJson(slot: Slot, officialDisabled = false): string {
+  return JSON.stringify(rememberedEntry(slot, officialDisabled))
 }
 
 export function updateJson(h: Harness): string {

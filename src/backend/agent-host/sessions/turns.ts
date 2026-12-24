@@ -87,6 +87,7 @@ import {
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import { inferredAntigravityQuotaLimit } from '@shared/plan-limits'
+import { isCodexLimitRejectionError } from '../codex/account'
 
 /** Bot 汇报/唤醒回合命中静默超时后允许自动执行的最多安全唤醒重试次数。 */
 const MAX_BOT_REPORT_SILENT_STALL_RETRIES = 1
@@ -438,6 +439,9 @@ export class SessionTurns {
       promptDispatched: byAgent,
       fallback: null,
       silentStall: null,
+      lastActivityAt: now,
+      modelWaitTimer: null,
+      modelWaitDueAt: 0,
       requested: false,
       byAgent,
       priorLimit,
@@ -507,9 +511,11 @@ export class SessionTurns {
       // Always clear explicitly so replicas that held a suggestion or drop notice drop it.
       suggestion: null,
       cacheDrop: null,
+      modelWait: null,
       ...(clearedInterrupted ? { interrupted: null } : {}),
       ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
     })
+    if (byAgent) this.parts.waits.armModelWait(live, turn)
     this.core.persist(live)
     if (clearedInterrupted) this.core.writeIndexNow()
     this.parts.recovery.syncRunningSnapshot()
@@ -784,6 +790,8 @@ export class SessionTurns {
           return
         }
         turn.promptDispatched = true
+        turn.lastActivityAt = this.core.now()
+        this.parts.waits.armModelWait(live, turn)
         const entryId = turn.entryId
         const sent = (ref: string): void => {
           if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return
@@ -1199,6 +1207,7 @@ export class SessionTurns {
     turn.fallback = null
     this.parts.failures.abortAgyPoisonRetryWait(turn)
     this.parts.waits.disarmSilentStall(turn)
+    this.parts.waits.disarmModelWait(turn)
     if (live.turn === turn) live.turn = null
     this.parts.recovery.releaseUpdateAutoResumeSlot(live.id)
     live.sendNext = false
@@ -1216,7 +1225,12 @@ export class SessionTurns {
     }
     this.closeOpenEntries(live)
     live.interruptibleWaits.clear()
-    if (live.thread.session.waitingBackground) this.core.update(live, { waitingBackground: false })
+    if (live.thread.session.waitingBackground || live.thread.session.modelWait) {
+      this.core.update(live, {
+        ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
+        ...(live.thread.session.modelWait ? { modelWait: null } : {}),
+      })
+    }
     // Re-schedule unload for finished subagents that were kept live while the parent turn waited.
     for (const desc of this.core.descendants(live.id, 'subagent')) {
       const child = this.core.live.get(desc.id)
@@ -1399,6 +1413,18 @@ export class SessionTurns {
       updatedAt: now,
     }
     const turnTokens = models.length > 0 ? sumModelTokens(models, tokens) : tokens
+    if (
+      stopReason === 'end_turn' &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      !live.record.provider &&
+      (turn.hadOutput || (turnTokens?.total ?? 0) > 0)
+    ) {
+      this.deps.agents.noteCodexTurnSucceeded?.(live.record.agentId, {
+        model: this.modelOptionOf(live.thread.session.config, live.record.model),
+        turnStartedAt: turn.startedAt,
+        now,
+      })
+    }
     if (turnTokens) {
       const usage = live.thread.session.usage
       const pending = usage?.pending === true
@@ -1830,6 +1856,14 @@ export class SessionTurns {
       !(error instanceof BotReportStallError) &&
       !isNonLimitTurnError(failureText) &&
       !(rawError !== undefined && isNonLimitTurnError(rawError))
+    if (
+      allowLimit &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      !live.record.provider &&
+      isCodexLimitRejectionError(error, mapped)
+    ) {
+      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
+    }
     const nextLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
     const autoBackup =
       nextLastTurn.reason === 'limit' &&

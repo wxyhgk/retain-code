@@ -6,13 +6,13 @@ import { isWorkingSessionStatus } from '@shared/bots'
 import type { BackgroundWork, BusyCounts } from '@shared/host-control'
 import type { AgentId, SessionStatus } from '@shared/thread'
 import { t } from '../i18n'
-import { sanitizedTitle } from '../small-model/session-titles'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { CONNECTED, WORKING_STATUSES } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { effectiveRecordTitle } from './titles'
 
 /** Notes when each of `ids` began to wait, and forgets the requests that no longer do. */
 function stampWaiting(live: Live, ids: readonly string[], now: number): void {
@@ -46,7 +46,7 @@ export class SessionActivityState {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
-      'botAccess' | 'recovery' | 'reports' | 'sideChat' | 'stop' | 'switching'
+      'botAccess' | 'recovery' | 'release' | 'reports' | 'sideChat' | 'stop' | 'switching'
     >,
   ) {}
 
@@ -334,20 +334,9 @@ export class SessionActivityState {
     for (const record of this.core.descendants(live.id, 'subagent')) {
       const child = this.core.live.get(record.id)
       if (!child) continue
-      const childStatus = child.thread.session.status
-      if (child.permissions.size > 0 || childStatus === 'awaiting_permission') {
-        out.push({ child, waiting: true })
-        continue
-      }
-      if (live.backgroundListed && !live.background) continue
-      if (
-        child.childRunning ||
-        child.background ||
-        childStatus === 'running' ||
-        childStatus === 'starting'
-      ) {
-        out.push({ child, waiting: false })
-      }
+      const state = this.parts.release.subagentActivity(child, live)
+      if (state === null) continue
+      out.push({ child, waiting: state === 'waiting' })
     }
     return out
   }
@@ -449,7 +438,8 @@ export class SessionActivityState {
       sessionId: live.id,
       agentId: live.record.agentId,
       title:
-        live.record.customTitle ?? sanitizedTitle(live.thread.session.title ?? live.record.title),
+        live.record.customTitle ??
+        effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
       turn,
       waiting,
       commands: background?.commands ?? [],

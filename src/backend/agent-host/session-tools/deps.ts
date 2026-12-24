@@ -16,6 +16,7 @@ import type { AgentId, FromSession, SessionStatus } from '@shared/thread'
 import type { HistoryPage } from '../turns/carried-context'
 import type { SessionDispatcher } from '../lifecycle/session-dispatcher'
 import type { ModeRank, StartedScope } from '../turns/started-mode'
+import type { TurnWaitState } from '@shared/agent-host'
 
 /** A session's permission mode as the tools show it. */
 export interface ToolMode {
@@ -39,6 +40,8 @@ export interface ToolSession {
   title: string | null
   agentId: AgentId
   status: SessionStatus
+  /** Live model-wait / stream-retry progress when the running turn is waiting on the model. */
+  modelWait?: TurnWaitState | null
   /** 会话失败或工作树被删除时的具体错误原因。 */
   error?: string | null
   /** 会话关联的工作树及分支已被删除，无法继续在原工作树执行。 */
@@ -144,6 +147,12 @@ export interface SessionToolsDeps {
   carried(callerId: string, agentId: AgentId): Record<string, string | boolean>
   /** The agent's cached options, which list its models and their efforts; null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /**
+   * Whether the agent's raw native options cache has been populated; defaults to
+   * `agentOptions(agentId) !== null`. Used to avoid skipping official option probes when
+   * custom provider models are already merged into `agentOptions`.
+   */
+  hasRawOptions?(agentId: AgentId): boolean
   /** Whether the agent's cached options are stale due to an external config change. */
   optionsStale?(agentId: AgentId): Promise<boolean>
   /** Reads the agent's options in a hidden session, as New session does for a new agent. */
@@ -194,7 +203,7 @@ export interface SessionToolsDeps {
   ): number
   /** The sessions the caller started, for the limits. */
   started(callerId: string): ToolSession[]
-  /** Live or stored context usage for sessions, for idle child summaries on limit refusal. */
+  /** Live or stored context usage for sessions, for own get_session and idle child summaries. */
   usages?(sessionIds: readonly string[]): Promise<SessionUsageItem[]>
   /** The limits the host's settings set now. */
   limits(): StartedSessionLimits

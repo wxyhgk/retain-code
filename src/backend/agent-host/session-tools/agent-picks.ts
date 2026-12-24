@@ -32,6 +32,7 @@ import {
 import type { SessionToolsDeps } from './deps'
 import { invalid, SessionToolError } from './errors'
 import { toolAgentStatus } from './rules'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 
 export class AgentPicks {
   constructor(
@@ -40,6 +41,7 @@ export class AgentPicks {
       | 'agentOptions'
       | 'agents'
       | 'defaultMode'
+      | 'hasRawOptions'
       | 'info'
       | 'inheritanceScope'
       | 'offersFullAccess'
@@ -57,8 +59,14 @@ export class AgentPicks {
     carried: Record<string, string | boolean>,
     pick: StartPick,
   ): Promise<Record<string, string | boolean>> {
-    const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
-    if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const name = agentStatus?.name ?? agentId
+    const skipOfficialProbe =
+      agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+    const hasCached = this.deps.hasRawOptions
+      ? this.deps.hasRawOptions(agentId)
+      : this.deps.agentOptions(agentId) !== null
+    if (!skipOfficialProbe && (!hasCached || (await this.deps.optionsStale?.(agentId)))) {
       try {
         await this.deps.readOptions(agentId)
       } catch (error) {
@@ -205,9 +213,15 @@ export class AgentPicks {
     { kind: 'ranked'; mode: string } | { kind: 'unranked'; optionId: string; value: string }
   > {
     const harness = harnessOf(agentId)
-    const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const name = agentStatus?.name ?? agentId
     if (!this.isRankedTarget(harness)) {
-      if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
+      const skipOfficialProbe =
+        agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+      const hasCached = this.deps.hasRawOptions
+        ? this.deps.hasRawOptions(agentId)
+        : this.deps.agentOptions(agentId) !== null
+      if (!skipOfficialProbe && (!hasCached || (await this.deps.optionsStale?.(agentId)))) {
         await this.deps.readOptions(agentId).catch(() => {})
       }
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
@@ -288,18 +302,27 @@ export class AgentPicks {
     const set: string[] = []
     const left: string[] = []
     if (suggests.model === undefined && suggests.effort === undefined) return { pick, set, left }
-    if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const skipOfficialProbe =
+      agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+    const hasCached = this.deps.hasRawOptions
+      ? this.deps.hasRawOptions(agentId)
+      : this.deps.agentOptions(agentId) !== null
+    if (!skipOfficialProbe && (!hasCached || (await this.deps.optionsStale?.(agentId)))) {
       await this.deps.readOptions(agentId).catch(() => {})
     }
     const offer = offered(this.deps.agentOptions(agentId))
     let chosen: OfferedModel | undefined
     if (pick.model === undefined && suggests.model !== undefined) {
       const wanted = suggests.model.toLowerCase()
-      chosen = offer.models?.find(
-        (model) =>
+      chosen = offer.models?.find((model) => {
+        const bare = decodeProviderModelChoice(model.id)?.modelId
+        return (
           model.id === suggests.model ||
-          [model.id, model.name].some((v) => v.toLowerCase() === wanted),
-      )
+          bare === suggests.model ||
+          [model.id, model.name, ...(bare ? [bare] : [])].some((v) => v.toLowerCase() === wanted)
+        )
+      })
       if (chosen) {
         wished.model = chosen.id
         set.push(`the model ${chosen.name}`)

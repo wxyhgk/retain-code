@@ -16,7 +16,7 @@ import {
   type SessionTarget,
 } from '../../connection'
 import { base64Size, fileBaseName } from '../../turns/replayed-content'
-import { addTokenTotals, isStopReason } from '../../session-updates'
+import { addTokenTotals, isStopReason, sanitizeModelRetryError } from '../../session-updates'
 import { parseAntigravityAcpUsage } from '../../vendor-usage/antigravity'
 import { compactsAgy, sentCompact } from '../agy-compact'
 import { isAgyPoisonedModelError } from '../agy-model'
@@ -185,6 +185,18 @@ export class AcpTurns {
       return { stopReason: 'cancelled', tokens: null, models: [] }
     }
     await this.parts.agyModels.ensureAgyModelBeforePrompt(sessionId)
+    if (
+      this.core.codebuddy &&
+      !(await this.parts.config.ensureCodebuddyModelBeforePrompt(sessionId))
+    ) {
+      this.logCancelTiming(sessionId, {
+        stopReason: 'cancelled',
+        failed: false,
+        pendingSwitch: false,
+        cancelledWhileWaitingConfig: true,
+      })
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
     this.cancelTraces.delete(sessionId)
     const planning =
       this.core.agy && plansAgy(this.core.version) && this.core.targets.has(sessionId)
@@ -286,6 +298,15 @@ export class AcpTurns {
                 'warn',
                 `agy session ${sessionId}: transient 404 (${attemptError.message}), retrying in ${delay}ms`,
               )
+              const observedAt = Date.now()
+              this.core.deliverModelRetry(sessionId, {
+                kind: 'modelRetry',
+                attempt: agyRetry.attempts,
+                maxAttempts: agyRetry.maxConsecutive,
+                error: sanitizeModelRetryError(attemptError.message),
+                nextRetryAt: observedAt + delay,
+                observedAt,
+              })
               this.parts.waits.onAgySteered(sessionId)
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
@@ -328,6 +349,15 @@ export class AcpTurns {
                 'warn',
                 `agy session ${sessionId}: transient 404 (${trailingNotice.message}), retrying in ${delay}ms`,
               )
+              const observedAt = Date.now()
+              this.core.deliverModelRetry(sessionId, {
+                kind: 'modelRetry',
+                attempt: agyRetry.attempts,
+                maxAttempts: agyRetry.maxConsecutive,
+                error: sanitizeModelRetryError(trailingNotice.message),
+                nextRetryAt: observedAt + delay,
+                observedAt,
+              })
               this.parts.waits.onAgySteered(sessionId)
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
@@ -506,11 +536,13 @@ export class AcpTurns {
       const before = this.parts.waits.agyGenerationOf(sessionId)
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
       if (outcome === 'injected') {
+        const isCompact = sentCompact(prompt)
         this.parts.replies.dropTurnNotice(sessionId)
         this.parts.replies.notFoundRetryProgressed(sessionId)
-        this.parts.waits.onAgySteered(sessionId, before)
+        this.parts.waits.onAgySteered(sessionId, before, { compact: isCompact })
+        this.parts.waits.onStreamActivity(sessionId)
         const state = this.parts.replies.peekAgySuggestion(sessionId)
-        if (sentCompact(prompt)) {
+        if (isCompact) {
           this.parts.replies.notePendingCompact(sessionId)
           if (state) state.isCompact = true
         } else {

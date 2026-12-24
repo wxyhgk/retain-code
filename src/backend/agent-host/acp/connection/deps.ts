@@ -64,6 +64,10 @@ export interface AcpOptions {
   agySwarmDebounceMs?: number
   /** 可选的 agy Swarm 磁盘轮询兜底毫秒数，便于单元测试注入。 */
   agySwarmPollMs?: number
+  /** Optional poll interval (ms) for reconciling exited agy background commands; 0 disables. */
+  agyCommandReconcileMs?: number
+  /** Optional poll interval (ms) for watching agy acp-server logs for model stream retries; 0 disables. */
+  agyStreamRetryPollMs?: number
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
   protocol?: 'auto' | 1 | 2
 }

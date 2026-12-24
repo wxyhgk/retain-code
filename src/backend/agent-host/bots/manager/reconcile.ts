@@ -20,6 +20,7 @@ export class BotReconcile {
       BotParts,
       | 'folderReports'
       | 'handoffState'
+      | 'handoffs'
       | 'queue'
       | 'reports'
       | 'resumes'
@@ -225,6 +226,7 @@ export class BotReconcile {
       .filter(
         (h) =>
           (!options.botId || h.botId === options.botId) &&
+          !this.parts.handoffs.startingHandoffs.has(h.id) &&
           h.phase === 'waiting_requests' &&
           !this.parts.handoffState.hasActiveHandoffRequests(h) &&
           !this.parts.reports.hasPendingMainReportForHandoff(h.botId, h),
@@ -232,6 +234,15 @@ export class BotReconcile {
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const handoff of staleHandoffs) {
       if (this.core.disposed) return
+      if (
+        this.parts.handoffs.startingHandoffs.has(handoff.id) ||
+        !this.parts.handoffState.handoffs.has(handoff.id) ||
+        handoff.phase !== 'waiting_requests' ||
+        this.parts.handoffState.hasActiveHandoffRequests(handoff) ||
+        this.parts.reports.hasPendingMainReportForHandoff(handoff.botId, handoff)
+      ) {
+        continue
+      }
       await this.parts.handoffState.settleHandoffFromRequests(handoff)
     }
   }

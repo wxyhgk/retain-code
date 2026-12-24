@@ -335,6 +335,7 @@ export class LimitReads {
         slot.limits.size > 0 || slot.balances.length > 0 || slot.limitsError !== null
       slot.limits.clear()
       slot.balances = []
+      this.parts.limits.resetCodexCreditsTracking(slot)
       this.parts.limits.clearLimitsError(slot)
       if (hadLimits) this.parts.status.emit(slot)
       return
@@ -347,6 +348,7 @@ export class LimitReads {
       this.parts.limits.clearLimitsError(slot)
       slot.limits.clear()
       slot.balances = []
+      this.parts.limits.resetCodexCreditsTracking(slot)
       this.parts.status.emit(slot)
       return
     }
@@ -356,6 +358,7 @@ export class LimitReads {
     } catch (error) {
       throw this.parts.limits.limitsError(slot, error)
     }
+    if (this.parts.limits.isOfficialDisabled(slot.id)) return
     const now = Date.now()
     slot.limitsReadAt = now
     this.parts.limits.clearLimitsError(slot)
@@ -368,6 +371,7 @@ export class LimitReads {
         : mergedRaw
     slot.limits.clear()
     for (const limit of merged) slot.limits.set(limit.window, limit)
+    this.parts.limits.syncCodexExhaustionReset(slot)
     this.parts.status.emit(slot)
     // The windows do not wait for the reset credits, which arrive in a status of their own.
     // 当 app-server 未返回任何窗口与余额（例如旧版 Codex CLI 企业版账号）时，等待一次 wham/usage 兜底。
@@ -413,6 +417,7 @@ export class LimitReads {
   private async resetsRead(slot: Slot, retried: boolean): Promise<void> {
     if (slot.resetsRetry) clearTimeout(slot.resetsRetry)
     slot.resetsRetry = null
+    if (this.parts.limits.isOfficialDisabled(slot.id)) return
     const place = this.codexPlace(slot)
     let resets = place ? slot.resets : null
     let error: ResetsError | null = null
@@ -434,6 +439,7 @@ export class LimitReads {
         this.deps.diagnostics.log('warn', `${slot.name}: the reset credits read failed: ${message}`)
       }
     }
+    if (this.parts.limits.isOfficialDisabled(slot.id)) return
     // The expiries are tried again sooner than the next regular read, once.
     if (!retried && !this.core.stopped && (error === 'details' || error === 'failed')) {
       slot.resetsRetry = setTimeout(() => {
@@ -450,14 +456,30 @@ export class LimitReads {
       !codexWithoutChatGptAuth(slot) &&
       slot.account?.kind === 'account'
     ) {
+      const observedAt = place?.now ?? Date.now()
+      if (whamUsage.creditsUnavailable) {
+        slot.codexCreditsState = 'unavailable'
+        slot.codexCreditsObservedAt = observedAt
+        slot.codexExtraUsageConfirmedByTurnAt = 0
+      } else if (whamUsage.creditsAvailable) {
+        slot.codexCreditsState = 'available'
+        slot.codexCreditsObservedAt = observedAt
+      }
+      if (!whamUsage.planBlocked && whamUsage.limits.some((item) => item.extraUsage === true)) {
+        slot.codexWhamAllowedObserved = true
+      }
       const beforeLimits = [...slot.limits.values()]
       const beforeBalances = slot.balances
-      const merged = mergeCodexWhamSupplement(beforeLimits, beforeBalances, whamUsage)
+      const merged = mergeCodexWhamSupplement(beforeLimits, beforeBalances, whamUsage, {
+        preserveExtraUsageWhenCreditsAvailable:
+          !slot.codexWhamAllowedObserved || slot.codexExtraUsageConfirmedByTurnAt > observedAt,
+      })
       if (JSON.stringify(beforeLimits) !== JSON.stringify(merged.limits)) {
         slot.limits.clear()
         for (const limit of merged.limits) slot.limits.set(limit.window, limit)
         usageChanged = true
       }
+      this.parts.limits.syncCodexExhaustionReset(slot)
       if (JSON.stringify(beforeBalances) !== JSON.stringify(merged.balances)) {
         slot.balances = merged.balances
         usageChanged = true

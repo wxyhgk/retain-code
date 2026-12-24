@@ -22,6 +22,7 @@ import type { AcpDeps } from './deps'
 import type { AcpParts } from './parts'
 import { agyInlineMediaBudgetErrorText } from '../agy-media-budget'
 import { runWithCursorWorkspaceTrust } from '../cursor-trust'
+import type { ModelRetryEffect } from '../agy-stream-retry'
 
 /** The words for what the session router reports with a `data.reason`; the agent's own otherwise. */
 function routerText(error: RequestError): string {
@@ -85,7 +86,7 @@ export class AcpCore {
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks' | 'transport'>,
-    private readonly parts: Pick<AcpParts, 'commands' | 'stores'>,
+    private readonly parts: Pick<AcpParts, 'commands' | 'stores' | 'subagents' | 'waits'>,
   ) {}
 
   /** 判断当前连接是否属于 Antigravity（含多账号实例），其工具调用与能力探测有专属适配。 */
@@ -177,6 +178,34 @@ export class AcpCore {
 
   async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
+  }
+
+  agyHomeDir(): string | null {
+    const platform = this.deps.hooks.platform ?? (process.platform as Platform)
+    return (
+      this.deps.hooks.home ??
+      (this.deps.hooks.env
+        ? (getEnv(this.deps.hooks.env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ??
+          null)
+        : null)
+    )
+  }
+
+  hasConcurrentAgySession(sessionId: string, pid: number): boolean {
+    if (this.parts.subagents.hasRunning(sessionId)) return true
+    for (const otherId of this.prompting.keys()) {
+      if (otherId === sessionId) continue
+      if (this.parts.waits.agyWaiting(otherId)) continue
+      if (this.parts.commands.sessionProcessRoot(otherId)?.pid === pid) return true
+    }
+    return false
+  }
+
+  deliverModelRetry(sessionId: string, effect: ModelRetryEffect): void {
+    if (this.parts.subagents.isMuted(sessionId) || this.isClosed) return
+    const target = this.targets.get(sessionId)
+    if (!target || target.context().replaying) return
+    target.apply({ patches: [], effects: [effect] })
   }
 
   private async verifyAgyAuthError(

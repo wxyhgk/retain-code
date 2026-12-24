@@ -17,6 +17,7 @@ import { WebPreviewService } from '../browser/web-preview'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { PluginProjectAddService } from '../plugin-runtime/projects-api'
 
 export class HostWeb {
   /** The transport behind plugin scripts' `network.fetch`, through the agents' current proxy. */
@@ -26,6 +27,20 @@ export class HostWeb {
   /** The same two for bodies read as bytes: link card images and `network.download`. */
   private _pluginBinaryTransport!: BinaryHttpTransport
   private _pluginCustomBinaryTransport!: BinaryHttpTransport
+  /** User-confirmed project additions requested by plugins via `projects.add`. */
+  readonly pluginProjectAdds = new PluginProjectAddService({
+    platform: () => this.options.platform,
+    userDataPath: () => this.options.userDataPath,
+    hostName: () => this.parts.settings.localHostName(),
+    projects: () => this.core.projects.list(),
+    addProject: (canonicalPath, options) => this.core.projects.add(canonicalPath, options),
+    pluginInfo: (pluginId) =>
+      this.parts.plugins.plugins.infoOf(pluginId, this.core.settings.locale),
+    interactivePorts: () => this.core.hub.interactivePorts(),
+    isInteractivePort: (portId) => this.core.hub.isInteractivePort(portId),
+    broadcast: (event) => this.core.hub.broadcast(event),
+    log: (level, message) => writeLog(level, 'plugins', message),
+  })
   /** Safe image validator/proxy shared by plugin link cards and default web link previews. */
   private _cardImages!: CardImageProxy
   /** Automatic Open Graph / meta preview service for ordinary public web links. */
@@ -36,7 +51,7 @@ export class HostWeb {
   constructor(
     private readonly options: HostOptions,
     private readonly core: HostCore,
-    private readonly parts: Pick<HostParts, 'plugins'>,
+    private readonly parts: Pick<HostParts, 'plugins' | 'settings'>,
   ) {}
 
   get pluginTransport(): HttpTransport {

@@ -528,6 +528,7 @@ export class BotHandoffState {
     const ordered = [...this.handoffs.values()].sort((a, b) => a.createdAt - b.createdAt)
     let dirty = false
     for (const handoff of ordered) {
+      if (this.parts.handoffs.startingHandoffs.has(handoff.id)) continue
       const bot = this.core.bots.get(handoff.botId)
       if (!bot) {
         await this.settleHandoff(handoff, 'failed', 'The target Bot no longer exists.', false)

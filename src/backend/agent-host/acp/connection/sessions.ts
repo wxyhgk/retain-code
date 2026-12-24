@@ -163,11 +163,7 @@ export class AcpSessions {
       this.openedAgy(response.sessionId, cwd, options)
       this.parts.metrics.onNewSession(response.sessionId)
     }
-    const hasNativeModelOption = (response.configOptions ?? []).some(
-      (option) =>
-        option.category === 'model' &&
-        (option.type !== 'select' || (option.options?.length ?? 0) > 0),
-    )
+    const hasNativeModelOption = this.parts.config.hasNativeModelOption(response.configOptions)
     const ensuredConfig = await this.parts.agyModels.ensureAgyModelForSession(
       response.sessionId,
       this.parts.config.config(response.configOptions, response.modes, response._meta),
@@ -183,22 +179,24 @@ export class AcpSessions {
       ensuredConfig,
       full,
     )
-    return {
-      sessionId: response.sessionId,
-      config: await this.parts.config.openedHermes(
+    const config = await this.parts.config.openedHermes(
+      response.sessionId,
+      await this.parts.config.openedGemini(
         response.sessionId,
-        await this.parts.config.openedGemini(
+        await this.parts.omp.openedOmp(
           response.sessionId,
-          await this.parts.omp.openedOmp(
-            response.sessionId,
-            cwd,
-            await this.parts.grok.openedGrok(response.sessionId, openedConfig, options),
-            options,
-          ),
+          cwd,
+          await this.parts.grok.openedGrok(response.sessionId, openedConfig, options),
           options,
         ),
-        hasNativeModelOption,
+        options,
       ),
+      hasNativeModelOption,
+    )
+    this.parts.config.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
+    return {
+      sessionId: response.sessionId,
+      config,
     }
   }
 
@@ -216,7 +214,8 @@ export class AcpSessions {
       await this.parts.stores.agySessionArgsMeta(sessionId),
       grokMeta,
     )
-    // The replay shows its sub-agents again, below.
+    // The replay shows its sub-agents again, below; drop stale background commands from any prior run.
+    this.parts.commands.clearSessionCommands(sessionId)
     this.parts.subagents.resetForLoad(sessionId)
     if (this.core.agy && options.afterCleanIdleRelease === true) {
       this.parts.replies.markCleanResume(sessionId)
@@ -266,30 +265,30 @@ export class AcpSessions {
     if (this.parts.subagents.hasSwarmSnapshot(sessionId)) {
       await this.parts.subagents.refreshSwarm(sessionId)
     }
-    const hasNativeModelOption = (response.configOptions ?? []).some(
-      (option) => option.category === 'model',
-    )
+    const hasNativeModelOption = this.parts.config.hasNativeModelOption(response.configOptions)
     const ensuredConfig = await this.parts.agyModels.ensureAgyModelForSession(
       sessionId,
       this.parts.config.config(response.configOptions, response.modes, response._meta),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     const openedConfig = this.parts.access.opened(sessionId, cwd, options, ensuredConfig)
-    return {
-      config: await this.parts.config.openedHermes(
+    const config = await this.parts.config.openedHermes(
+      sessionId,
+      await this.parts.config.openedGemini(
         sessionId,
-        await this.parts.config.openedGemini(
+        await this.parts.omp.openedOmp(
           sessionId,
-          await this.parts.omp.openedOmp(
-            sessionId,
-            cwd,
-            await this.parts.grok.openedGrok(sessionId, openedConfig, options),
-            options,
-          ),
+          cwd,
+          await this.parts.grok.openedGrok(sessionId, openedConfig, options),
           options,
         ),
-        hasNativeModelOption,
+        options,
       ),
+      hasNativeModelOption,
+    )
+    this.parts.config.noteCodebuddyUnsyncedModel(sessionId, config, options)
+    return {
+      config,
       ...(modelFallback ? { modelFallback } : {}),
     }
   }
@@ -321,9 +320,7 @@ export class AcpSessions {
     } finally {
       this.parts.replies.finishAgySuggestion(sessionId, this.core.targets.get(sessionId), 'replay')
     }
-    const hasNativeModelOption = (response.configOptions ?? []).some(
-      (option) => option.category === 'model',
-    )
+    const hasNativeModelOption = this.parts.config.hasNativeModelOption(response.configOptions)
     return {
       config: await this.parts.config.openedHermes(
         sessionId,
@@ -420,14 +417,13 @@ export class AcpSessions {
     this.parts.permissions.allowWithoutAsking(sessionId, options)
     this.openedAgy(sessionId, cwd, options)
     this.parts.metrics.onExistingSession(sessionId)
-    // Its process started again, without the sub-agents it ran.
+    // Its process started again, without the sub-agents or background commands it ran.
+    this.parts.commands.clearSessionCommands(sessionId)
     this.parts.subagents.clearLoadedSubagentsOf(sessionId)
     await this.parts.subagents.reconcileRestarted(sessionId)
     void this.parts.subagents.refreshSwarm(sessionId)
     const previousAccess = this.core.agy ? this.parts.access.agyAccessOf(sessionId) : undefined
-    const hasNativeModelOption = (response.configOptions ?? []).some(
-      (option) => option.category === 'model',
-    )
+    const hasNativeModelOption = this.parts.config.hasNativeModelOption(response.configOptions)
     const resumedConfig = this.parts.config.config(
       response.configOptions,
       response.modes,
@@ -450,21 +446,23 @@ export class AcpSessions {
       },
     )
     const openedConfig = this.parts.access.opened(sessionId, cwd, options, ensuredConfig, full)
-    return {
-      config: await this.parts.config.openedHermes(
+    const config = await this.parts.config.openedHermes(
+      sessionId,
+      await this.parts.config.openedGemini(
         sessionId,
-        await this.parts.config.openedGemini(
+        await this.parts.omp.openedOmp(
           sessionId,
-          await this.parts.omp.openedOmp(
-            sessionId,
-            cwd,
-            await this.parts.grok.openedGrok(sessionId, openedConfig, options),
-            options,
-          ),
+          cwd,
+          await this.parts.grok.openedGrok(sessionId, openedConfig, options),
           options,
         ),
-        hasNativeModelOption,
+        options,
       ),
+      hasNativeModelOption,
+    )
+    this.parts.config.noteCodebuddyUnsyncedModel(sessionId, config, options)
+    return {
+      config,
       ...(modelFallback ? { modelFallback } : {}),
     }
   }
@@ -668,9 +666,7 @@ export class AcpSessions {
     const sourceModel = this.core.agy
       ? agyModelOptionOf(this.parts.agyModels.agyKnownConfig(sessionId))?.value
       : undefined
-    const hasNativeModelOption = (response.configOptions ?? []).some(
-      (option) => option.category === 'model',
-    )
+    const hasNativeModelOption = this.parts.config.hasNativeModelOption(response.configOptions)
     let baseConfig = await this.parts.agyModels.ensureAgyModelForSession(
       response.sessionId,
       this.parts.config.config(response.configOptions, response.modes, response._meta),
@@ -693,22 +689,24 @@ export class AcpSessions {
       this.core.agy && !options.hidden
         ? this.parts.access.opened(response.sessionId, cwd, options, baseConfig, full)
         : baseConfig
-    return {
-      sessionId: response.sessionId,
-      config: await this.parts.config.openedHermes(
+    const config = await this.parts.config.openedHermes(
+      response.sessionId,
+      await this.parts.config.openedGemini(
         response.sessionId,
-        await this.parts.config.openedGemini(
+        await this.parts.omp.openedOmp(
           response.sessionId,
-          await this.parts.omp.openedOmp(
-            response.sessionId,
-            cwd,
-            await this.parts.grok.openedGrok(response.sessionId, forkedConfig, options),
-            options,
-          ),
+          cwd,
+          await this.parts.grok.openedGrok(response.sessionId, forkedConfig, options),
           options,
         ),
-        hasNativeModelOption,
+        options,
       ),
+      hasNativeModelOption,
+    )
+    this.parts.config.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
+    return {
+      sessionId: response.sessionId,
+      config,
     }
   }
 

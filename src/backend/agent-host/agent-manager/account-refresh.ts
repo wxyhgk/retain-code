@@ -128,7 +128,7 @@ export class AccountRefresh {
       if (slot.def.id === 'antigravity') {
         const sync = await this.parts.antigravity.syncAntigravityIdentity(slot)
         let planProbed = false
-        if (sync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
+        if (sync.accountSwitched || slot.agyPlanNeedsRefresh) {
           await this.parts.antigravity.releaseAfterAntigravitySwitch(slot)
           await this.parts.antigravity.probeAntigravityPlan(slot, {
             allowShrink: sync.accountSwitched,
@@ -233,6 +233,10 @@ export class AccountRefresh {
       }
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
         this.clearUnverifiableRequiredAfterSignIn(slot)
+      }
+      if (slot.def.id === 'devin' && (force || afterSignIn)) {
+        slot.genericOptionsProbedAt = 0
+        slot.genericOptionsProbedFingerprint = null
       }
       if (
         this.parts.options.usesGenericOptionsFreshness(slot) &&

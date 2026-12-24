@@ -218,7 +218,7 @@ export class StepLaunch {
           ...(stepPermission ? { permission: { ...stepPermission } } : {}),
           prompt: stepPrompt(task, round, where),
           fallbackPrompt: localStructuredStepPrompt(task, round, where),
-          title: round.generatedTitle ?? null,
+          title: round.generatedTitle ?? this.parts.reads.stepFallbackTitle(task, round),
           task: this.parts.reads.buildStepTaskRef(task, round),
           ...(step.role === undefined ? {} : { role: step.role }),
         })

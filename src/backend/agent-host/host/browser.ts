@@ -25,6 +25,8 @@ import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import type { BrowserRoute } from '../browser/device-browser'
+import { shouldBindBrowserRoute, SessionBrowserRoutes } from '../browser/device-browser'
 
 /** Refuses a port that is not a desktop app's: only one runs browser calls for the host. */
 function browserApp(ctx: RequestContext): void {
@@ -40,6 +42,8 @@ export class HostBrowser {
   private _deviceBrowser!: DeviceBrowserCalls
   /** The running turns that use each session's page, whose end ends the page's agent state. */
   private readonly _browserTurns = new BrowserTurns()
+  /** Sticky bound browser routes per page session, preventing cross-device hijack. */
+  readonly browserRoutes = new SessionBrowserRoutes()
   /** Each session's open browser tabs reported by main or paired desktop apps. */
   private readonly _browserTabs = new SessionBrowserTabs()
   /** The site each session's page last showed, from its calls' answers, which an asked step names. */
@@ -85,14 +89,11 @@ export class HostBrowser {
     caller = request.sessionId,
   ): Promise<BrowserCallAnswer> {
     const page = request.sessionId
-    const target = browserTarget(
-      this.core.sessions.browserSender(page),
-      this.core.hub,
-      this.options.hasMainBrowser === true,
-    )
+    const target = this.resolveBrowserTarget(page)
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
+    const routeForCall = this.routeForBrowserTarget(target)
     const left = this._browserTurns.used(caller, page, target)
     if (left) this.tellTurnEnded(page, left)
     const asking = request.tool === 'browser_ask_user'
@@ -130,6 +131,9 @@ export class HostBrowser {
         if (leftAsks <= 0) this.browserAsksInFlight.delete(page)
         else this.browserAsksInFlight.set(page, leftAsks)
       }
+    }
+    if (routeForCall && shouldBindBrowserRoute(answer)) {
+      this.browserRoutes.bind(page, routeForCall)
     }
     if ('result' in answer) {
       const site = siteOf(answer.result.value.url)
@@ -206,6 +210,16 @@ export class HostBrowser {
     this.core.sessions.controlAskSettled(sessionId, outcome)
   }
 
+  /** `host:browser-bound`: main explicitly bound local browser targets for these sessions. */
+  browserBound(sessionIds: readonly string[]): void {
+    if (this.options.hasMainBrowser !== true) return
+    for (const sessionId of sessionIds) {
+      const page = this.core.sessions.browserSession(sessionId)
+      if (!page) continue
+      this.browserRoutes.bind(page, { kind: 'main' })
+    }
+  }
+
   /** `host:browser-tabs`: main reported the open browser tabs for one session. */
   browserTabsChanged(sessionId: string, tabs: SessionBrowserTab[]): void {
     this.reportBrowserTabs(MAIN_BROWSER_SOURCE, sessionId, tabs)
@@ -219,6 +233,7 @@ export class HostBrowser {
       const page = this.core.sessions.browserSession(sessionId)
       if (!page) continue
       filtered[page] = tabs
+      this.bindBrowserRouteFromSource(page, MAIN_BROWSER_SOURCE)
     }
     for (const { sessionId, tabs } of this._browserTabs.syncSource(
       MAIN_BROWSER_SOURCE,
@@ -229,12 +244,46 @@ export class HostBrowser {
     }
   }
 
-  browserTabSource(sessionId: string): string | null {
-    const target = browserTarget(
-      this.core.sessions.browserSender(sessionId),
+  private resolveBrowserTarget(sessionId: string): BrowserTarget {
+    const page = this.core.sessions.browserSession(sessionId) ?? sessionId
+    return browserTarget(
+      this.core.sessions.browserSender(page),
+      this.core.hub,
+      this.options.hasMainBrowser === true,
+      this.browserRoutes.get(page),
+    )
+  }
+
+  private routeForBrowserTarget(
+    target: Exclude<BrowserTarget, { kind: 'gone' }>,
+  ): BrowserRoute | null {
+    if (target.kind === 'main') {
+      return this.options.hasMainBrowser === true ? { kind: 'main' } : null
+    }
+    const device = this.core.hub.deviceOf(target.portId)
+    if (!device?.browser) return null
+    return { kind: 'device', deviceId: device.id, portId: target.portId }
+  }
+
+  private bindBrowserRouteFromSource(page: string, source: string): void {
+    let route: BrowserRoute | null = null
+    if (source === MAIN_BROWSER_SOURCE) {
+      if (this.options.hasMainBrowser === true) route = { kind: 'main' }
+    } else {
+      const device = this.core.hub.deviceOf(source)
+      if (device?.browser) route = { kind: 'device', deviceId: device.id, portId: source }
+    }
+    if (!route) return
+    this.browserRoutes.bindIfUnbound(
+      page,
+      route,
       this.core.hub,
       this.options.hasMainBrowser === true,
     )
+  }
+
+  browserTabSource(sessionId: string): string | null {
+    const target = this.resolveBrowserTarget(sessionId)
     if (target.kind === 'main') return MAIN_BROWSER_SOURCE
     if (target.kind === 'device') return target.portId
     return null
@@ -244,6 +293,9 @@ export class HostBrowser {
     const page = this.core.sessions.browserSession(sessionId)
     if (tabs.length > 0 && !page) return
     const targetId = page ?? sessionId
+    if (tabs.length > 0 && page) {
+      this.bindBrowserRouteFromSource(page, source)
+    }
     const next = this._browserTabs.report(source, targetId, tabs, (id) => this.browserTabSource(id))
     if (next !== null) this.emitBrowserTabs(targetId, next)
   }
@@ -307,11 +359,8 @@ export class HostBrowser {
       'browser.origin': ({ sessionId, requestId, origin }, ctx) => {
         browserApp(ctx)
         // Only the app the session's calls go to asks for its page.
-        const target = browserTarget(
-          sessions.browserSender(sessionId),
-          this.core.hub,
-          this.options.hasMainBrowser === true,
-        )
+        const page = sessions.browserSession(sessionId) ?? sessionId
+        const target = this.browserTurns.targetOf(page) ?? this.resolveBrowserTarget(page)
         if (target.kind !== 'device' || target.portId !== ctx.portId) {
           throw new HostError('forbidden', 'This port does not drive the session’s browser')
         }
@@ -353,10 +402,11 @@ export class HostBrowser {
         if ((this.browserAsksInFlight.get(sessionId) ?? 0) === 0) {
           this.browserAskAnsweredPending.add(sessionId)
         }
-        const target = this._browserTurns.targetOf(sessionId)
-        if (!target || target.kind === 'main') {
+        const page = sessions.browserSession(sessionId) ?? sessionId
+        const target = this._browserTurns.targetOf(page) ?? this.resolveBrowserTarget(page)
+        if (target.kind === 'main') {
           this.options.send({ type: 'host:browser-ask-answer', sessionId, outcome })
-        } else {
+        } else if (target.kind === 'device') {
           this.core.hub.send([target.portId], { type: 'browser.askAnswered', sessionId, outcome })
         }
       },

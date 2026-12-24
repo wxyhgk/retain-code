@@ -159,8 +159,10 @@ export class AgentProviders {
         }
         return accounts === provider.accounts ? provider : { ...provider, accounts }
       })
+      const officialDisabled = this.parts.limits.isOfficialDisabled(slot.id)
       slot.providers = providers.map((provider) => ({
         ...provider,
+        ...(officialDisabled ? { usage: null } : {}),
         loginCommand: formatCommand(
           {
             command: display.command,
@@ -174,13 +176,20 @@ export class AgentProviders {
       slot.providersError = null
       const now = Date.now()
       slot.providersReadAt = now
-      const hasUsageError = providers.some((provider) => provider.usage?.state === 'error')
+      const hasUsageError =
+        !officialDisabled && providers.some((provider) => provider.usage?.state === 'error')
       slot.providersNextReadAt = hasUsageError ? 0 : now + this.core.timings.limitsMs
       slot.limits.clear()
-      for (const provider of providers) {
-        for (const limit of provider.usage?.limits ?? []) {
-          const window = `${provider.id}:${limit.window}`
-          slot.limits.set(window, { ...limit, window, label: `${provider.name} · ${limit.label}` })
+      if (!officialDisabled) {
+        for (const provider of providers) {
+          for (const limit of provider.usage?.limits ?? []) {
+            const window = `${provider.id}:${limit.window}`
+            slot.limits.set(window, {
+              ...limit,
+              window,
+              label: `${provider.name} · ${limit.label}`,
+            })
+          }
         }
       }
       const connected = providers
@@ -221,7 +230,10 @@ export class AgentProviders {
    * own page or a terminal.
    */
   private async readBalance(slot: Slot): Promise<void> {
+    if (this.parts.limits.isOfficialDisabled(slot.id)) return
     await this.parts.detection.detectAll()
+    // It may have been turned off while the agents were looked for.
+    if (this.parts.limits.isOfficialDisabled(slot.id)) return
     const env = {
       ...this.deps.env.agentEnv(slot.id),
       DSH_HOME: this.parts.harnessSettings.dshFolder(slot),
@@ -247,6 +259,7 @@ export class AgentProviders {
       const token = await readDshAccountToken(env)
       if (token) read = await readAccountBalance({ token, now, fetch: agentNet })
     }
+    if (this.parts.limits.isOfficialDisabled(slot.id)) return
     const previous = slot.balanceRoute === route ? slot.balance : null
     // A failed read keeps the last balance of the same route, marked as old by its time; an
     // expired sign-in keeps none, since only signing in again shows it.

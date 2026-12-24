@@ -264,6 +264,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   envKeyIsSet?(agentId: AgentId, variable: string): boolean
   /** True when the agent's official/native source is disabled so background plan limit polls skip it. */
   isOfficialDisabled?(agentId: AgentId): boolean
+  /** True when the agent has at least one routable bound Model API provider. */
+  hasUsableBoundProvider?(agentId: AgentId): boolean
 }
 
 /** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */

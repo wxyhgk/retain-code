@@ -4,7 +4,6 @@
 
 import path from 'node:path'
 import {
-  requestRetry,
   type BackgroundTaskView,
   type PlanItem,
   type SlashCommand,
@@ -37,6 +36,7 @@ import {
   sessionMessageEntryId,
   toLf,
   toolEffects,
+  sanitizeModelRetryError,
   toolEntryId,
   withoutAhead,
   type MapperContext,
@@ -264,8 +264,6 @@ export class ClaudeMapper {
    * also when Claude Code's process started or a compaction ended, which no request waits on.
    */
   private lastSentAt: number | null = null
-  /** Whether the session shows a request sent again that the model has not answered yet. */
-  private retrying = false
   /** The main thread's request streaming now, timed for its speed. */
   private timing: RequestTiming | null = null
   /** Artifact writes whose arguments stream now, by `<lane>:<block index>`. */
@@ -292,19 +290,7 @@ export class ClaudeMapper {
 
   /** What one live message adds to the sessions it belongs to; null for one Kettu does not know. */
   live(message: SdkMessage): Delivery[] | null {
-    const { type } = message
-    const answered = type === 'stream_event' || type === 'assistant' || type === 'user'
-    if (!this.retrying || !answered) return this.mapped(message)
-    this.retrying = false
-    const settled: Delivery = {
-      sessionId: this.sessionId,
-      map: () => {
-        const out = output()
-        out.patches.push({ op: 'session.update', changes: { retry: null } })
-        return out
-      },
-    }
-    return [settled, ...(this.mapped(message) ?? [])]
+    return this.mapped(message)
   }
 
   private mapped(message: SdkMessage): Delivery[] | null {
@@ -1167,25 +1153,54 @@ export class ClaudeMapper {
   private system(message: SystemMessage): Delivery[] | null {
     const parent = this.sessionId
     switch (message.subtype) {
-      case 'api_retry':
+      case 'api_retry': {
         // The request goes out again, so it is timed from the retry.
-        this.lastSentAt = Date.now()
-        this.retrying = true
+        const now = Date.now()
+        this.lastSentAt = now
+        const attempt =
+          typeof message.attempt === 'number' &&
+          Number.isInteger(message.attempt) &&
+          message.attempt > 0
+            ? message.attempt
+            : undefined
+        const maxAttempts =
+          typeof message.max_retries === 'number' &&
+          Number.isInteger(message.max_retries) &&
+          message.max_retries > 0
+            ? message.max_retries
+            : undefined
+        const rawError =
+          typeof message.error === 'string'
+            ? message.error
+            : typeof message.error_status === 'number'
+              ? `HTTP ${message.error_status}`
+              : undefined
+        const error = rawError ? sanitizeModelRetryError(rawError) || undefined : undefined
+        const retryDelayMs =
+          typeof message.retry_delay_ms === 'number' &&
+          Number.isFinite(message.retry_delay_ms) &&
+          message.retry_delay_ms > 0
+            ? Math.round(message.retry_delay_ms)
+            : undefined
         return [
           {
             sessionId: parent,
-            map: (ctx) => {
-              const out = output()
-              const retry = requestRetry(ctx.now, {
-                attempt: message.attempt,
-                max: message.max_retries,
-                waitMs: message.retry_delay_ms,
-              })
-              out.patches.push({ op: 'session.update', changes: { retry } })
-              return out
-            },
+            map: () => ({
+              patches: [],
+              effects: [
+                {
+                  kind: 'modelRetry',
+                  ...(attempt !== undefined ? { attempt } : {}),
+                  ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+                  ...(error !== undefined ? { error } : {}),
+                  ...(retryDelayMs !== undefined ? { nextRetryAt: now + retryDelayMs } : {}),
+                  observedAt: now,
+                },
+              ],
+            }),
           },
         ]
+      }
       case 'init':
         // A process that just started sends its first request now, not when the turn began.
         this.lastSentAt = Date.now()

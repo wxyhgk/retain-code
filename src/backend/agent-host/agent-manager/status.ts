@@ -39,6 +39,7 @@ import { handsOverPage } from './sign-in'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { folderEnvOf } from '../catalog'
 
 /** The commands a status offers to sign in with, which run in a terminal of Kettu's. */
 function authCommandsIn(status: AgentStatus): string[] {
@@ -77,7 +78,7 @@ function programOf(def: AgentDefinition): AgentStatus['program'] {
 }
 
 /** A state detection gives a harness that cannot run, for the reason it found. */
-function unavailable(state: AgentState): boolean {
+export function unavailable(state: AgentState): boolean {
   return state === 'not-installed' || state === 'node-missing' || state === 'node-outdated'
 }
 
@@ -151,6 +152,7 @@ export class AgentStatuses {
   status(agentId: AgentId): AgentStatus {
     const slot = this.core.slot(agentId)
     const { h } = slot
+    const officialDisabled = this.parts.limits.isOfficialDisabled(slot.id)
     // Signed in with an API key or a cloud project, an Antigravity agent has no plan to read.
     const consoleSignIn =
       slot.def.id === 'antigravity' &&
@@ -164,8 +166,9 @@ export class AgentStatuses {
     const active = this.parts.roster.running(slot) ? slot.launchConfig : null
     // The sign-in runs in a terminal without the folder, so its command carries the one in use.
     const signInFolder = (active ?? config)?.chosen
-    const folderEnv: Record<string, string> =
-      signInFolder && slot.def.configVariable ? { [slot.def.configVariable]: signInFolder } : {}
+    const folderEnv: Record<string, string> = signInFolder
+      ? folderEnvOf(slot.def, signInFolder)
+      : {}
     const folderArgs = this.parts.roster.folderArgs(slot)
     if (folderArgs.length > 0) Object.assign(folderEnv, slot.def.addedEnv)
     // An added agent that signs in only with its key offers none of the agent's own methods.
@@ -234,6 +237,31 @@ export class AgentStatuses {
       authMethods.splice(0, authMethods.length, ...(terminal ? [terminal] : []), ...kept)
     }
     const terminalShell = this.parts.signIn.terminalShellKind()
+    if (
+      slot.def.terminalLogins &&
+      this.core.has(agentId) &&
+      !signsInWithKeyOnly(agentId) &&
+      h.detection?.state === 'available'
+    ) {
+      const logins: AgentAuthMethod[] = slot.def.terminalLogins
+        .filter((login) => !authMethods.some((item) => item.id === login.id))
+        .map((login) => ({
+          id: login.id,
+          name: t(login.name),
+          description: t(login.description),
+          type: 'terminal',
+          command: formatCommand(
+            {
+              command: display.command,
+              args: [...login.args],
+              env: { ...display.env, ...folderEnv },
+            },
+            platform,
+            terminalShell,
+          ),
+        }))
+      authMethods.unshift(...logins)
+    }
     if (
       slot.def.id === 'claude-code' &&
       this.core.has(agentId) &&
@@ -614,14 +642,20 @@ export class AgentStatuses {
       account: slot.account,
       ...(slot.def.id === 'opencode'
         ? {
-            providers: slot.providers,
-            providersError: slot.providersError,
+            providers: officialDisabled
+              ? slot.providers.map((provider) =>
+                  provider.usage !== null ? { ...provider, usage: null } : provider,
+                )
+              : slot.providers,
+            providersError: officialDisabled ? null : slot.providersError,
           }
         : {}),
       ...(slot.def.id === 'pi' ? { modelProviders: slot.modelProviders } : {}),
-      ...(slot.def.id === 'deepseek' ? { balance: slot.balance } : {}),
-      ...(slot.balances.length ? { balances: slot.balances } : {}),
+      ...(slot.def.id === 'deepseek' ? { balance: officialDisabled ? null : slot.balance } : {}),
+      ...(!officialDisabled && slot.balances.length ? { balances: slot.balances } : {}),
       ...(limitsReason ? { limitsReason } : {}),
+      ...(officialDisabled ? { officialDisabled: true } : {}),
+      ...(this.parts.limits.hasUsableBoundProvider(slot.id) ? { hasUsableProvider: true } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
       ...(slot.def.id === 'antigravity' && isolation ? { isolation } : {}),
       ...(slot.added && (slot.def.id === 'claude-code' || slot.def.id === 'codex')
@@ -640,13 +674,13 @@ export class AgentStatuses {
             },
           }
         : {}),
-      limits: [...slot.limits.values()],
-      ...(slot.limitsError ? { limitsError: slot.limitsError } : {}),
-      ...(slot.limitsError && slot.limitsErrorAction
+      limits: officialDisabled ? [] : [...slot.limits.values()],
+      ...(!officialDisabled && slot.limitsError ? { limitsError: slot.limitsError } : {}),
+      ...(!officialDisabled && slot.limitsError && slot.limitsErrorAction
         ? { limitsErrorAction: slot.limitsErrorAction }
         : {}),
-      ...(slot.resets ? { resets: slot.resets } : {}),
-      ...(slot.resetsError ? { resetsError: slot.resetsError } : {}),
+      ...(!officialDisabled && slot.resets ? { resets: slot.resets } : {}),
+      ...(!officialDisabled && slot.resetsError ? { resetsError: slot.resetsError } : {}),
       detail: slot.detail ?? h.adapterNote,
       reason:
         unavailable(slot.state) && detection?.state !== 'available' ? detection?.reason : null,
@@ -777,7 +811,7 @@ export class AgentStatuses {
         agent.lastStatus = json
         this.deps.status(status)
       }
-      const remembered = rememberedJson(agent)
+      const remembered = rememberedJson(agent, this.parts.limits.isOfficialDisabled(agent.id))
       if (remembered !== agent.remembered) {
         agent.remembered = remembered
         this.remember()
@@ -847,7 +881,7 @@ export class AgentStatuses {
     if (!this.deps.remember) return
     const agents: AgentsFile['agents'] = {}
     for (const [agentId, slot] of this.core.slots) {
-      const entry = rememberedEntry(slot)
+      const entry = rememberedEntry(slot, this.parts.limits.isOfficialDisabled(agentId))
       if (entry) agents[agentId] = entry
     }
     this.deps.remember({ version: 1, agents })

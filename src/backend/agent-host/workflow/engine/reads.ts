@@ -15,6 +15,7 @@ import { stepOf } from '../graph'
 import type { RoundRecord, TaskRecord } from '../model'
 import { summaryOf, viewOf } from '../views'
 import type { TaskCore } from './core'
+import { workflowStepFallbackTitle } from '@shared/workflow-step-title'
 
 export class TaskReads {
   constructor(private readonly core: TaskCore) {}
@@ -83,6 +84,7 @@ export class TaskReads {
       stepId: round.stepId,
       roundId: round.id,
       stepIndex: normalizedIdx,
+      ...(step?.name.trim() ? { stepName: step.name.trim() } : {}),
       stepPrefix: step ? stepPrefixOf(task.workflow, step.id, task.language) : round.stepId,
       round: round.n,
       workflowShortName: workflowShortName(task.workflow, task.language),
@@ -91,6 +93,19 @@ export class TaskReads {
       generatedTitle: round.generatedTitle ?? null,
       ...(round.titleLocked ? { titleLocked: true } : {}),
     }
+  }
+
+  /** Human-readable fallback title for a workflow step session from task/workflow and step name. */
+  stepFallbackTitle(task: TaskRecord, round: RoundRecord): string | null {
+    const step = stepOf(task.workflow, round.stepId)
+    return workflowStepFallbackTitle({
+      taskTitle: task.title,
+      workflowName: task.workflowName,
+      workflowShortName: workflowShortName(task.workflow, task.language),
+      stepName: step?.name ?? null,
+      stepPrefix: step ? stepPrefixOf(task.workflow, step.id, task.language) : round.stepId,
+      stepId: round.stepId,
+    })
   }
 
   /** How long the workflow's tasks that ended done took: their count and the middle one. */

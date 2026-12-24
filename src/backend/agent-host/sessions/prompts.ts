@@ -430,7 +430,13 @@ export class SessionPrompts {
     }
     this.core.emit(live, [{ op: 'entry.add', entry }], options)
     this.keepOrigin(live, entry)
-    this.parts.titles.prompted(live, content, language, isRealUserPrompt && !hadRealUserMessage)
+    this.parts.titles.prompted(
+      live,
+      content,
+      language,
+      isRealUserPrompt && !hadRealUserMessage,
+      kettu,
+    )
     return entryId
   }
 

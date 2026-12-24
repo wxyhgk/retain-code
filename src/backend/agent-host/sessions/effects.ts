@@ -30,6 +30,7 @@ import { compacted } from './thread-entries'
 import { isIgnoredCodexTitle } from './titles'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import type { TurnWaitState } from '@shared/thread'
 
 /** 计入回合真实流式/工具活动的条目类型（排除用户消息、被动通知卡片与会话元信息）。 */
 const TURN_STREAM_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
@@ -60,6 +61,49 @@ function usageProgressed(before: SessionView['usage'], after: SessionView['usage
     after.tokens?.output !== before.tokens?.output ||
     after.cache?.lastRequestAt !== before.cache?.lastRequestAt
   )
+}
+
+/** Whether two optional `TurnWaitState` snapshots carry identical visible fields. */
+export function sameTurnWait(
+  a: TurnWaitState | null | undefined,
+  b: TurnWaitState | null | undefined,
+): boolean {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  return (
+    a.since === b.since &&
+    a.attempt === b.attempt &&
+    a.maxAttempts === b.maxAttempts &&
+    a.error === b.error &&
+    a.nextRetryAt === b.nextRetryAt
+  )
+}
+
+const MODEL_WAIT_ENTRY_LOOKBACK = 64
+
+/**
+ * Whether the thread tail currently holds an active tool call, in-progress compaction, or
+ * blocking user-interaction card that explains silence without waiting on the model.
+ */
+export function hasBlockingThreadEntryForModelWait(thread: ThreadState): boolean {
+  const { order, byId } = thread
+  for (let i = order.length - 1; i >= Math.max(0, order.length - MODEL_WAIT_ENTRY_LOOKBACK); i--) {
+    const entry = byId[order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'tool') {
+      if (entry.status === 'pending' || entry.status === 'in_progress') return true
+      continue
+    }
+    if (entry.kind === 'compaction' && entry.status === 'in_progress') return true
+    if (entry.kind === 'control_ask' && entry.outcome === null) return true
+    if (entry.kind === 'genui' && entry.status === 'waiting') return true
+    if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting') return true
+    if (entry.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
+      return true
+    }
+    if (entry.kind === 'user' || entry.kind === 'turn_end') break
+  }
+  return false
 }
 
 /**
@@ -145,6 +189,7 @@ export class SessionEffects {
       | 'interSession'
       | 'permissions'
       | 'promptPrefixes'
+      | 'providers'
       | 'queue'
       | 'recovery'
       | 'release'
@@ -286,6 +331,9 @@ export class SessionEffects {
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage)))
     ) {
       this.parts.waits.noteTurnStreamActivity(live.turn)
+      if (this.parts.waits.noteModelActivity(live, live.turn, { deferTouch: true })) {
+        summaryRelevant = true
+      }
     }
     if (hadUsagePatch) live.usageVersion++
     if (observedRawCommands !== null) {
@@ -301,6 +349,14 @@ export class SessionEffects {
         this.recordCachedCommands(live.record.agentId, observedRawCommands, folderKey)
       }
     }
+    const modelAfter = live.replaying
+      ? null
+      : (live.thread.session.config.find((option) => option.category === 'model')?.value ?? null)
+    const modelChanged =
+      !live.replaying && modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+    const syncedProvider = modelChanged
+      ? this.parts.providers.syncProviderModelFromConfig(live, live.thread.session.config)
+      : null
     if (hadConfigPatch && live.saved) this.core.persist(live)
     if (hadConfigPatch && live.record.origin !== 'subagent' && !live.pendingModelSwitch) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
@@ -316,16 +372,15 @@ export class SessionEffects {
         { title: tool.title },
       )
     }
-    if (!live.replaying) {
-      const modelAfter =
-        live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
-      if (modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore) {
-        live.contextOverflowCompactTried = false
-        live.contextOverflowNoticeShown = false
-        this.core.update(live, {
-          context: { key: '', breakdown: null, loading: false, error: null },
-        })
-      }
+    if (modelChanged) {
+      live.contextOverflowCompactTried = false
+      live.contextOverflowNoticeShown = false
+      this.core.update(live, {
+        context: { key: '', breakdown: null, loading: false, error: null },
+        ...(syncedProvider ? { provider: syncedProvider } : {}),
+      })
+      if (syncedProvider && live.saved && !hadConfigPatch) this.core.persist(live)
+      summaryRelevant = true
     }
     // A compacted context lost what went ahead of a prompt, so the next prompt sends it again.
     if (!live.replaying && output.patches.some((patch) => compacted(live.thread, patch))) {
@@ -520,9 +575,22 @@ export class SessionEffects {
       case 'waitingBackground':
         this.parts.waits.setWaitingBackground(live, effect.waiting)
         break
+      case 'modelRetry':
+        this.parts.waits.recordModelRetry(live, effect)
+        break
       case 'interruptibleWait':
-        if (effect.active) live.interruptibleWaits.add(effect.id)
-        else live.interruptibleWaits.delete(effect.id)
+        if (effect.active) {
+          live.interruptibleWaits.add(effect.id)
+          if (live.turn && !live.turn.ended) {
+            this.parts.waits.disarmModelWait(live.turn)
+            this.parts.waits.setModelWait(live, null)
+          }
+        } else {
+          live.interruptibleWaits.delete(effect.id)
+          if (live.interruptibleWaits.size === 0 && live.turn && !live.turn.ended) {
+            this.parts.waits.noteModelActivity(live, live.turn)
+          }
+        }
         break
       case 'tasks':
         this.core.update(live, { background: effect.tasks })
@@ -675,7 +743,7 @@ export class SessionEffects {
   firstUserText(live: Live): string | null {
     for (const id of live.thread.order) {
       const entry = live.thread.byId[id]
-      if (entry?.kind === 'user') return fallbackTitle(entry.content)
+      if (entry?.kind === 'user' && !entry.kettu) return fallbackTitle(entry.content)
     }
     return null
   }

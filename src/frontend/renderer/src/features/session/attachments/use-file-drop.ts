@@ -6,14 +6,15 @@ const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Fi
 
 /**
  * Files and folders dropped anywhere on a column go to the composer of `draft`, a session's or New
- * session's; null takes no drop. `take` gets the files instead, for a place whose composer may not
- * show. Drag events fire on each element the pointer crosses, so a count of entries tells when it
- * has left.
+ * session's; null takes no drop. `options.take` gets the files instead, for a place whose composer
+ * may not show. When `options.disabled` is true, file drops are refused without showing the drop
+ * overlay (and default navigation on web is still prevented). Drag events fire on each element the
+ * pointer crosses, so a count of entries tells when it has left.
  */
 export function useFileDrop(
   draft: string | null,
   starting: boolean,
-  take?: (files: File[]) => void,
+  options?: { disabled?: boolean; onRejected?: () => void; take?: (files: File[]) => void },
 ) {
   const [over, setOver] = useState(false)
   const depth = useRef(0)
@@ -22,6 +23,29 @@ export function useFileDrop(
     setOver(false)
   }
   if (!draft) return { over: false, handlers: {} }
+  if (options?.disabled) {
+    return {
+      over: false,
+      handlers: {
+        onDragEnter: (event: DragEvent) => {
+          if (!carriesFiles(event)) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'none'
+        },
+        onDragOver: (event: DragEvent) => {
+          if (!carriesFiles(event)) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'none'
+        },
+        onDrop: (event: DragEvent) => {
+          if (!carriesFiles(event)) return
+          event.preventDefault()
+          leave()
+          options.onRejected?.()
+        },
+      },
+    }
+  }
   return {
     over,
     handlers: {
@@ -47,7 +71,7 @@ export function useFileDrop(
         leave()
         if (starting) return
         const files = [...event.dataTransfer.files]
-        if (take) take(files)
+        if (options?.take) options.take(files)
         else emitAppEvent({ kind: 'drop-attachments', draft, files })
       },
     },

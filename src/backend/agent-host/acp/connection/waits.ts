@@ -10,10 +10,13 @@ import { OmpBackgroundWait } from '../omp-background-wait'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import { AgyStreamRetryWatcher } from '../agy-stream-retry'
 
 export class AcpWaits {
   /** Detects when agy finished replying and is idle waiting on background work. */
-  private agyWait: AgyBackgroundWait | null = null
+  agyWait: AgyBackgroundWait | null = null
+  /** Watches active agy prompts' acp-server logs for upstream stream timeout/retry events. */
+  private agyStreamRetry: AgyStreamRetryWatcher | null = null
   /** Detects when OMP finished replying and is held open waiting on async background jobs. */
   private ompWait: OmpBackgroundWait | null = null
 
@@ -63,6 +66,7 @@ export class AcpWaits {
                     : commands.setWaiting(false, now)
                 if (waiting) this.parts.commands.bindBackgroundCommands(sessionId, commands)
                 if (changed) this.parts.commands.showCommands(target, commands)
+                this.parts.commands.syncAgyCommandReconciler(sessionId, commands)
               }
               target.apply({
                 patches: [],
@@ -78,6 +82,28 @@ export class AcpWaits {
     if (this.agyWait) {
       const wait = this.agyWait
       void this.core.connection.closed.then(() => wait.stop())
+    }
+  }
+
+  /** Notices when agy sends a stream that broke off to its model again. */
+  startAgyStreamRetry(): void {
+    this.agyStreamRetry?.stop()
+    this.agyStreamRetry = this.core.agy
+      ? new AgyStreamRetryWatcher({
+          home: () => this.core.agyHomeDir(),
+          platform: this.deps.hooks.platform,
+          processOf: (sessionId) => this.parts.commands.sessionProcessRoot(sessionId),
+          appDataDirOf: (sessionId) => this.parts.stores.agyAppDataDirOf(sessionId),
+          isWaitingBackground: (sessionId) => this.agyWaiting(sessionId),
+          hasConcurrentSession: (sessionId, pid) =>
+            this.core.hasConcurrentAgySession(sessionId, pid),
+          emit: (sessionId, effect) => this.core.deliverModelRetry(sessionId, effect),
+          pollMs: this.deps.hooks.agyStreamRetryPollMs,
+        })
+      : null
+    if (this.agyStreamRetry) {
+      const retryWatcher = this.agyStreamRetry
+      void this.core.connection.closed.then(() => retryWatcher.stop())
     }
   }
 
@@ -172,11 +198,13 @@ export class AcpWaits {
       sessionId,
       this.core.targets.get(sessionId)?.context().thread.session.usage?.used ?? null,
     )
+    this.agyStreamRetry?.onPromptStart(sessionId)
     this.ompWait?.onPromptStart(sessionId)
   }
 
   onPromptEnd(sessionId: string): void {
     this.agyWait?.onPromptEnd(sessionId)
+    this.agyStreamRetry?.onPromptEnd(sessionId)
     this.ompWait?.onPromptEnd(sessionId)
   }
 
@@ -188,8 +216,17 @@ export class AcpWaits {
     return this.ompWait?.generationOf(sessionId)
   }
 
-  onAgySteered(sessionId: string, beforeGeneration?: number): void {
-    this.agyWait?.onSteered(sessionId, beforeGeneration)
+  onAgySteered(
+    sessionId: string,
+    beforeGeneration?: number,
+    options?: { compact?: boolean },
+  ): void {
+    this.agyWait?.onSteered(sessionId, beforeGeneration, options)
+  }
+
+  /** Notes that agy's model answers, or was given a message, so no broken stream is waited on. */
+  onStreamActivity(sessionId: string): void {
+    this.agyStreamRetry?.onActivity(sessionId)
   }
 
   onOmpSteered(sessionId: string, beforeGeneration?: number): void {
@@ -211,11 +248,13 @@ export class AcpWaits {
   /** Forgets a session Kettu let go of. */
   forget(sessionId: string): void {
     this.agyWait?.forget(sessionId)
+    this.agyStreamRetry?.forget(sessionId)
     this.ompWait?.forget(sessionId)
   }
 
   close(): void {
     this.agyWait?.stop()
+    this.agyStreamRetry?.stop()
     this.ompWait?.stop()
   }
 }

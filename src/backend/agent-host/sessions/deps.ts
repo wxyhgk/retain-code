@@ -122,6 +122,11 @@ export interface SessionTimings {
    * 判定为静默卡死的保守超时时长（毫秒）。
    */
   botReportSilentStallMs: number
+  /**
+   * Silence duration (ms) with no stream output, tool activity, or blocking waits before a
+   * running turn surfaces `modelWait` ("Waiting for model response"); 0 disables the silence timer.
+   */
+  modelWaitMs: number
   /** Undo grace window before a decision answer is dispatched to the session. */
   decisionUndoGraceMs: number
   /** Bounded backoff delays (ms) for retrying a native Antigravity turn after evicting a poisoned process. */
@@ -147,6 +152,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   diskFullCooldownMs: 60_000,
   runningHeartbeatMs: 30_000,
   botReportSilentStallMs: 300_000,
+  modelWaitMs: 30_000,
   decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
   agyPoisonRetryBackoffMs: [2_000, 5_000],
 }
@@ -302,6 +308,8 @@ export interface SessionRoles {
 /** Kettu's memory as sessions hand it to their agents and write what their agents propose. */
 export interface SessionMemoryDeps {
   readonly enabled: boolean
+  /** Whether Bot memory (`layer: "bot"`) is enabled independently of `enabled` (defaults to `enabled`). */
+  readonly botEnabled?: boolean
   /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
   index(
     project: string | null,
@@ -310,6 +318,8 @@ export interface SessionMemoryDeps {
   ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
   botIndex?(botId: string): Promise<string>
+  /** Tool guidance block for Bot sessions when global/project memory is off and Bot memory is on. */
+  botOnlyIndex?(tools: boolean | MemoryToolAccess): string
   save(
     scope: MemoryScope,
     id: string | null,

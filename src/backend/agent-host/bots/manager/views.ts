@@ -162,16 +162,14 @@ export class BotViews {
       if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) todayCount++
       if (lastActivityAt === null || req.updatedAt > lastActivityAt) lastActivityAt = req.updatedAt
       if (req.archivedAt !== null) continue
-      // 已被后续 retry_of 取代的旧尝试不再计入待处理计数，避免重试成功后侧栏残留无法清理的 needs_you 圆点。
+      // Only active items requiring user input or decision count toward needsYouCount;
+      // failed and approval_timeout items remain in Not done without driving the Needs you dot.
       if (!req.supersededBy) {
         if (req.status === 'waiting_user') {
           needsYouCount++
           if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
-        } else if (
-          req.status === 'approval_timeout' ||
-          (req.status === 'failed' && sameLocalDay(req.endedAt ?? req.updatedAt, now))
-        ) {
-          needsYouCount++
+        } else if (req.status === 'approval_timeout') {
+          if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
         } else if (
           req.status === 'running' &&
           req.targetHostId === null &&
@@ -300,6 +298,16 @@ export class BotViews {
       this.deps.sessions.markBotContextDirty?.(sessionId)
     }
     await this.emitBotChanged(bot)
+  }
+
+  /** Marks every open Bot chat dirty so its next turn refreshes hidden `<kettu-bot-context>`. */
+  markAllBotContextsDirty(): void {
+    if (!this.core.loaded) return
+    for (const bot of this.core.bots.values()) {
+      for (const sessionId of this.parts.chats.openChatSessions(bot)) {
+        this.deps.sessions.markBotContextDirty?.(sessionId)
+      }
+    }
   }
 
   emitRequest(request: BotRequest): void {

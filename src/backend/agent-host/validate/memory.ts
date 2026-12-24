@@ -165,6 +165,7 @@ export function memoryValidators(platform: Platform) {
       return { project: absolutePath(o, 'project', platform), id: memoryId(o) }
     },
     'memory.setEnabled': (params) => ({ enabled: flag(fields(params), 'enabled') }),
+    'memory.setBotEnabled': (params) => ({ enabled: flag(fields(params), 'enabled') }),
     'memory.setProviders': (params) => memoryProviders(params),
     'memory.backendStatus': (params) => ({ backendId: memoryBackendId(fields(params)) }),
     'memory.importScan': none,

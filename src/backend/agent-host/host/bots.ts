@@ -63,8 +63,10 @@ export class HostBots {
       | 'remote'
       | 'routines'
       | 'secrets'
+      | 'service'
       | 'settings'
       | 'ssh'
+      | 'workflows'
     >,
   ) {}
 
@@ -98,6 +100,8 @@ export class HostBots {
       delete: (botId) => this._bots.delete(botId),
       inspectTargetAccess: (params) => this._bots.inspectTargetAccess(params),
       inspectRegisterProject: (params) => this._bots.inspectRegisterProject(params),
+      inspectUnregisterProjects: (params) => this._bots.inspectUnregisterProjects(params),
+      applyUnregisterProjects: (params) => this._bots.applyUnregisterProjects(params),
       applyTargetAccessGrant: (params) => this._bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this._bots.accessWaitMs(this.core.sessions.botRefOf(sessionId), sessionId),
@@ -190,6 +194,14 @@ export class HostBots {
       settings: () => this.core.settings,
       projects: () => this.core.projects.list(),
       addProject: (folderPath) => this.core.projects.add(folderPath),
+      removeProject: async (projectPath) => {
+        const record = this.core.projects.findPrimary(projectPath)
+        if (!record) return false
+        await this.parts.workflows.autofix.removeProject(record.path, record.folders)
+        this.core.projects.remove(record)
+        this.options.send({ type: 'host:media-revoke', sessionId: null })
+        return true
+      },
       agents: () => this.core.agents.statuses(),
       agentOptions: (agentId) => this.parts.agents.agentOptions.get(agentId),
       refreshAgentLimits: (agentId) =>
@@ -406,7 +418,12 @@ export class HostBots {
         this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) =>
         (await this.parts.memory.memory.list({ layer: 'bot', botId }).catch(() => [])).length,
-      memoryIndex: (botId) => this.parts.memory.memory.botIndex(botId),
+      memoryIndex: (botId) =>
+        this.parts.memory.memory.botEnabled &&
+        !this.parts.service.artifactService.isMemoryGroupDisabled()
+          ? this.parts.memory.memory.botIndex(botId)
+          : Promise.resolve(''),
+      globalMemoryEnabled: () => this.parts.memory.memory.enabled,
       fetchProject: async (projectPath) => {
         await this.parts.git.git?.fetch(projectPath)
       },

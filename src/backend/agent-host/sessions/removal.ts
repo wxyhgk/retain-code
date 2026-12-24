@@ -54,6 +54,7 @@ export class SessionRemoval {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
+      | 'upstreamTitles'
       | 'activity'
       | 'attach'
       | 'botAccess'
@@ -221,6 +222,7 @@ export class SessionRemoval {
       record.archivedAt = this.core.now()
       this.core.syncRecordWaitingDecision(record)
       this.core.syncSessionBusy(record.id)
+      this.parts.recovery.syncRunningSnapshot()
       if (clearedPrefixIds.length > 0) this.core.saveIndex(clearedPrefixIds)
       // Broadcast updated `Project.lastActivityAt` before `session.summary` so lazy-archive clients
       // already hold the preserved activity timestamp before evicting the archived session.
@@ -820,6 +822,7 @@ export class SessionRemoval {
     this.parts.config.forget(sessionId)
     this.parts.pullRequests.forget(sessionId)
     this.parts.titles.forget(sessionId)
+    this.parts.upstreamTitles.forget(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.parts.reports.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })

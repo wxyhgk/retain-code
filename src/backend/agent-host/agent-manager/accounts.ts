@@ -71,10 +71,31 @@ export class AgentAccounts {
       },
       account: (account) => this.setAccount(slot, account),
       balances: (balances) => {
-        if (throughGateway(slot) || codexWithoutChatGptAuth(slot)) return
+        if (
+          throughGateway(slot) ||
+          codexWithoutChatGptAuth(slot) ||
+          this.parts.limits.isOfficialDisabled(agentId)
+        ) {
+          return
+        }
         if (JSON.stringify(slot.balances) === JSON.stringify(balances)) return
         slot.balances = balances
         this.parts.status.emit(slot)
+      },
+      codexCredits: (state, observedAt) => {
+        if (
+          slot.def.id !== 'codex' ||
+          throughGateway(slot) ||
+          codexWithoutChatGptAuth(slot) ||
+          this.parts.limits.isOfficialDisabled(agentId)
+        ) {
+          return
+        }
+        slot.codexCreditsState = state
+        slot.codexCreditsObservedAt = observedAt
+        if (state === 'unavailable') {
+          this.parts.limits.revokeCodexExtraUsage(slot, observedAt)
+        }
       },
       modelProviders: (providers) => {
         if (JSON.stringify(providers) === JSON.stringify(slot.modelProviders)) return
@@ -84,11 +105,20 @@ export class AgentAccounts {
       signInShown: (method) => {
         slot.answeredSignIn = method
         slot.signInAnswered = true
+        const decided = this.parts.signIn.decideSignIn(slot)
+        if (antigravityLimitsRead(decided) === 'read') {
+          if (slot.limitsUnsupported) {
+            slot.limitsUnsupported = false
+            slot.limitsReadAt = 0
+          }
+        } else if (this.parts.antigravity.antigravityHasNoPlan(slot, decided)) {
+          this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
+        }
         // No ACP session reports Google Antigravity's limits, so read them once a Google plan
         // sign-in is observed.
         if (
           !this.parts.limits.hasLimits(slot.id) ||
-          antigravityLimitsRead(this.parts.signIn.decideSignIn(slot)) !== 'read' ||
+          antigravityLimitsRead(decided) !== 'read' ||
           slot.limits.size > 0
         ) {
           return
@@ -127,7 +157,13 @@ export class AgentAccounts {
         ? {
             isBusy: () => this.parts.antigravity.antigravityBusy(slot),
             limitsObserved: (limits: PlanLimit[], now: number) => {
-              if (limits.length === 0 || throughGateway(slot)) return
+              if (
+                limits.length === 0 ||
+                throughGateway(slot) ||
+                this.parts.limits.isOfficialDisabled(agentId)
+              ) {
+                return
+              }
               const merged = limits.map((limit) => {
                 if (limit.models && limit.models.length > 0) return limit
                 const existing = slot.limits.get(limit.window)
@@ -206,6 +242,7 @@ export class AgentAccounts {
       if (slot.def.id === 'codex') {
         slot.resets = null
         slot.resetsError = null
+        this.parts.limits.resetCodexCreditsTracking(slot)
       }
     }
     if (named.kind === 'none') {
@@ -235,6 +272,7 @@ export class AgentAccounts {
       slot.resets = null
       slot.resetsError = null
       slot.resetsReadAt = 0
+      this.parts.limits.resetCodexCreditsTracking(slot)
     }
     this.parts.status.emit(slot)
     if (identityChanged) {

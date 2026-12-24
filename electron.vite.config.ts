@@ -78,9 +78,18 @@ function isMainVendorIcon(id: string): boolean {
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    // The entry is named, since electron-vite looks for it in src/main by default.
-    build: { rolldownOptions: { input: { index: resolve('src/backend/main/index.ts') } } },
     plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime()],
+    build: {
+      rolldownOptions: {
+        // The entry is named, since electron-vite looks for it in src/main by default.
+        input: { index: resolve('src/backend/main/index.ts') },
+        output: {
+          // Explicit .cjs keeps unpacked CommonJS chunks (notably the session router) immune to an
+          // ancestor package.json with "type": "module" outside app.asar.
+          chunkFileNames: 'chunks/[name]-[hash].cjs',
+        },
+      },
+    },
   },
   preload: {
     resolve: { alias: sharedAlias },

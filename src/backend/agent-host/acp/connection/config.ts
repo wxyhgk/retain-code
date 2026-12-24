@@ -36,6 +36,11 @@ import { withModeValue } from './access'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import {
+  codebuddyModelSelection,
+  type CodebuddyInitialModel,
+  isCodebuddyModelDependentOption,
+} from '../codebuddy-tools'
 
 export class AcpConfig {
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
@@ -50,6 +55,17 @@ export class AcpConfig {
   private readonly configQueues = new Map<string, Promise<void>>()
   /** 正在入口等待挂起配置或 agy 重启完成的 prompt 取消唤醒回调集合（按 sessionId 索引）。 */
   private readonly promptConfigWaiters = new Map<string, Set<() => void>>()
+
+  /**
+   * CodeBuddy sessions whose reported initial model has not yet been sent back explicitly.
+   * CodeBuddy CLI reports a resolved `currentModelId` on `session/new`, `load`, `resume`, and
+   * `fork` while leaving its runtime `requestOptions.model` and `options.model` empty until the
+   * client explicitly sets the model; without an explicit sync, prompts fall back to the CLI's
+   * default free model.
+   */
+  private readonly codebuddyUnsyncedModels = new Map<string, CodebuddyInitialModel>()
+  /** CodeBuddy sessions whose runtime model has already been explicitly synced in this attachment. */
+  private readonly codebuddySyncedModels = new Set<string>()
 
   constructor(
     private readonly deps: Pick<AcpDeps, 'hooks'>,
@@ -189,6 +205,19 @@ export class AcpConfig {
         }
         access.managedAuto = false
       }
+      if (
+        this.core.codebuddy &&
+        this.codebuddyUnsyncedModels.has(sessionId) &&
+        !this.isModelOption(sessionId, optionId) &&
+        isCodebuddyModelDependentOption(
+          optionId,
+          this.core.targets.get(sessionId)?.context().thread.session.config ??
+            this.sessionModelConfigs.get(sessionId) ??
+            [],
+        )
+      ) {
+        await this.syncCodebuddyModel(sessionId)
+      }
       const config = await this.requestConfig(sessionId, optionId, value)
       if (!access) {
         const pendingSync = this.parts.context.syncAgyWindowModel(sessionId, config, true)
@@ -232,7 +261,9 @@ export class AcpConfig {
     const isModelSwitch = typeof wireValue === 'string' && this.isModelOption(sessionId, optionId)
     if (isModelSwitch && this.legacyModelSessions.has(sessionId)) {
       try {
-        return await this.requestSessionModel(sessionId, optionId, wireValue)
+        const updated = await this.requestSessionModel(sessionId, optionId, wireValue)
+        if (this.core.codebuddy) this.markCodebuddyModelSynced(sessionId)
+        return updated
       } catch (error) {
         if (!(error instanceof AgentRequestError && error.code === -32601)) throw error
         // Agent did not accept legacy `session/set_model`; fall back to `session/set_config_option`.
@@ -252,12 +283,14 @@ export class AcpConfig {
     } catch (error) {
       if (
         isModelSwitch &&
-        (this.core.hermes || optionId === 'model') &&
+        (this.core.hermes || this.core.codebuddy || optionId === 'model') &&
         error instanceof AgentRequestError &&
         error.code === -32601
       ) {
         this.legacyModelSessions.add(sessionId)
-        return await this.requestSessionModel(sessionId, optionId, wireValue)
+        const updated = await this.requestSessionModel(sessionId, optionId, wireValue)
+        if (this.core.codebuddy) this.markCodebuddyModelSynced(sessionId)
+        return updated
       }
       if (
         this.core.agy &&
@@ -267,6 +300,9 @@ export class AcpConfig {
         this.parts.agyModels.markAgyPoisoned(sessionId)
       }
       throw error
+    }
+    if (this.core.codebuddy && isModelSwitch) {
+      this.markCodebuddyModelSynced(sessionId)
     }
     let mapped = this.config(response.configOptions, null)
     if (this.core.hermes) {
@@ -306,13 +342,91 @@ export class AcpConfig {
     return mapped
   }
 
+  hasNativeModelOption(configOptions: Parameters<typeof mapConfig>[0]): boolean {
+    return (configOptions ?? []).some(
+      (option) =>
+        option.category === 'model' &&
+        (option.type !== 'select' || (option.options?.length ?? 0) > 0),
+    )
+  }
+
   private isModelOption(sessionId: string, optionId: string): boolean {
     if (optionId === 'model') return true
+    if (this.codebuddyUnsyncedModels.get(sessionId)?.optionId === optionId) return true
     const known =
       this.core.targets.get(sessionId)?.context().thread.session.config ??
       this.sessionModelConfigs.get(sessionId) ??
       []
     return known.some((option) => option.id === optionId && option.category === 'model')
+  }
+
+  noteCodebuddyUnsyncedModel(
+    sessionId: string,
+    config: readonly ConfigOption[],
+    options: SessionOptions,
+  ): void {
+    if (!this.core.codebuddy) return
+    if (options.hidden === 'options' || options.hidden === 'limits') {
+      this.codebuddyUnsyncedModels.delete(sessionId)
+      this.codebuddySyncedModels.add(sessionId)
+      return
+    }
+    this.codebuddySyncedModels.delete(sessionId)
+    const selection = codebuddyModelSelection(config)
+    if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
+    else this.codebuddyUnsyncedModels.delete(sessionId)
+  }
+
+  /** Takes the model CodeBuddy reports for a session whose own was not sent back yet. */
+  noteCodebuddyConfig(sessionId: string, config: readonly ConfigOption[]): void {
+    if (this.codebuddySyncedModels.has(sessionId)) return
+    const selection = codebuddyModelSelection(config)
+    if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
+  }
+
+  private markCodebuddyModelSynced(sessionId: string): void {
+    this.codebuddySyncedModels.add(sessionId)
+    this.codebuddyUnsyncedModels.delete(sessionId)
+  }
+
+  private async syncCodebuddyModel(sessionId: string): Promise<ConfigOption[] | null> {
+    if (!this.core.codebuddy || this.core.isClosed) return null
+    const pending = this.codebuddyUnsyncedModels.get(sessionId)
+    if (!pending) return null
+    try {
+      return await this.requestConfig(sessionId, pending.optionId, pending.value)
+    } catch (error) {
+      if (this.core.isClosed) return null
+      if (error instanceof AgentRequestError && error.code === -32601) {
+        this.markCodebuddyModelSynced(sessionId)
+      }
+      this.deps.hooks.log(
+        'warn',
+        `CodeBuddy session ${sessionId} failed to sync initial model ${pending.value}: ${(error as Error).message}`,
+      )
+      return null
+    }
+  }
+
+  async ensureCodebuddyModelBeforePrompt(sessionId: string): Promise<boolean> {
+    if (!this.core.codebuddy || !this.codebuddyUnsyncedModels.has(sessionId)) return true
+    // Queue the initial model sync on the per-session config tail so prompt cancellation interrupts
+    // waiting via `waitForPendingConfig` and concurrent config calls stay strictly ordered.
+    void this.serializeConfig(sessionId, async () => {
+      const updated = await this.syncCodebuddyModel(sessionId)
+      if (!updated || updated.length === 0 || this.core.isClosed) return
+      const target = this.core.targets.get(sessionId)
+      if (!target) return
+      const current = target.context().thread.session.config
+      const merged = mergeConfig(current, updated)
+      if (JSON.stringify(current) !== JSON.stringify(merged)) {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { config: merged } }],
+          effects: [],
+        })
+      }
+    })
+    return this.waitForPendingConfig(sessionId)
   }
 
   /**
@@ -502,6 +616,8 @@ export class AcpConfig {
     this.sessionModelConfigs.delete(sessionId)
     this.configQueues.delete(sessionId)
     this.cancelPromptConfigWaiters(sessionId)
+    this.codebuddyUnsyncedModels.delete(sessionId)
+    this.codebuddySyncedModels.delete(sessionId)
   }
 
   close(): void {
@@ -510,6 +626,8 @@ export class AcpConfig {
     this.cursorBooleanSelects.clear()
     this.legacyModelSessions.clear()
     this.sessionModelConfigs.clear()
+    this.codebuddyUnsyncedModels.clear()
+    this.codebuddySyncedModels.clear()
     this.hermesConfigOption = null
   }
 }

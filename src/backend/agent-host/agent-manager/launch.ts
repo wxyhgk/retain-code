@@ -47,6 +47,7 @@ import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
 import type { Detection } from '../catalog'
 import { sameStringList, sameStringRecord } from './agent-error'
+import { versionAtLeast } from '../../../common/node/versions'
 
 // For diagnostics, which stay in English.
 export function describeExit(info: ExitInfo): string {
@@ -405,6 +406,7 @@ export class AgentLaunch {
     this.parts.status.emit(slot)
     diagnostics.event(agentId, 'start', formatCommand(spec.display, this.deps.platform))
     const folderConfigOff = await this.folderConfigOff(slot, env)
+    const folderConfigOffArgs = this.folderConfigOffArgs(slot, spec)
     const openCodeStartEnv = mergedStartEnv
     const openCodeStartSnapshot =
       slot.def.id === 'opencode'
@@ -431,7 +433,13 @@ export class AgentLaunch {
             chosen: this.core.chosenFolder(slot),
           })
         : null
-    const { launched, connection } = this.connect(slot, spec, env, folderConfigOff)
+    const { launched, connection } = this.connect(
+      slot,
+      spec,
+      env,
+      folderConfigOff,
+      folderConfigOffArgs,
+    )
     void launched.exited.then((info) => this.onExit(slot, launched, connection, info))
 
     const abort = new AbortController()
@@ -757,11 +765,23 @@ export class AgentLaunch {
     return off(dir, env, this.deps.platform)
   }
 
+  /**
+   * The launch arguments that turn the folder's own config off, unless the program is known to be
+   * older than the version that takes them, which would refuse to start with them.
+   */
+  private folderConfigOffArgs(slot: Slot, spec: LaunchSpec): string[] | null {
+    const off = slot.def.folderConfigOffArgs
+    if (!off) return null
+    const version = spec.version ?? slot.h.detection?.cli?.version ?? slot.h.binaryVersion
+    return version && !versionAtLeast(version, off.since) ? null : [...off.args]
+  }
+
   private connect(
     slot: Slot,
     spec: LaunchSpec,
     env: Env,
     folderConfigOff: Record<string, string> | null = null,
+    folderConfigOffArgs: string[] | null = null,
   ): { launched: AgentRun; connection: AgentConnection } {
     const driver = this.driver(slot)
     const home = this.core.ownHome(slot)
@@ -812,6 +832,7 @@ export class AgentLaunch {
         clineHostPath: this.deps.clineHostPath ?? null,
         ...(this.deps.claudeSettingsDir ? { claudeSettingsDir: this.deps.claudeSettingsDir } : {}),
         ...(folderConfigOff ? { folderConfigOff } : {}),
+        ...(folderConfigOffArgs ? { folderConfigOffArgs } : {}),
         piPermissionModes: () => piPermissionModesEnabled(this.deps.settings()),
       })
     } catch (error) {

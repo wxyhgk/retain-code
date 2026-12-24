@@ -101,6 +101,8 @@ export class BotInbound {
         if (req.status === 'waiting_user') {
           waiting++
           if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
+        } else if (req.status === 'approval_timeout') {
+          if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
         } else if (
           req.status === 'running' &&
           req.targetHostId === null &&
