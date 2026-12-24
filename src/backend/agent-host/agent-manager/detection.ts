@@ -30,6 +30,7 @@ import type { AgentManagerDeps } from './deps'
 import type { Harness } from './harness'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import type { CliProbeOptions } from '../install/installed-cli'
 
 /** Whether two effective per-agent proxy decisions produce the same runtime proxy env. */
 function sameEffectiveAgentProxy(a: EffectiveAgentProxy, b: EffectiveAgentProxy): boolean {
@@ -201,7 +202,8 @@ export class AgentDetection {
         manifestRule: this.parts.versions.rule(h),
         isExecutable,
         ...(this.deps.isDesktopApp ? { isDesktopApp: this.deps.isDesktopApp } : {}),
-        probeCli: (program, cliEnv, words) => this.askVersion(program, cliEnv, words),
+        probeCli: (program, cliEnv, words, options) =>
+          this.askVersion(program, cliEnv, words, options),
       })
       const adapter = detection.state === 'available' ? detection.adapter : null
       const running = adapter?.current ?? adapter?.fallback
@@ -298,6 +300,7 @@ export class AgentDetection {
     env: Env,
   ): Promise<{ method: ProgramMethod | null; global: GlobalInstall | null }> {
     const none = { method: null, global: null }
+    if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
@@ -349,10 +352,15 @@ export class AgentDetection {
   }
 
   /** A program's `--version` answer: the test's probe, or the cache the CLIs are asked through. */
-  askVersion(program: string, env: Env, words?: readonly string[]): Promise<CliVersion> {
+  askVersion(
+    program: string,
+    env: Env,
+    words?: readonly string[],
+    options?: CliProbeOptions,
+  ): Promise<CliVersion> {
     return this.deps.probeCli
-      ? this.deps.probeCli(program, env, words)
-      : this.cliVersions.probe(program, env, words)
+      ? this.deps.probeCli(program, env, words, options)
+      : this.cliVersions.probe(program, env, words, options)
   }
 
   /**

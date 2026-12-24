@@ -468,8 +468,12 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     // Start check() which refreshes to access-2 / refresh-2 and then waits on /api/v1/me.
     const checkPromise = account.check()
     await vi.waitFor(() => {
-      expect(refreshCount).toBe(1)
+      // Its request for the profile shows the refresh before it is done, access-2's expiry included.
+      expect(fetchMock.mock.calls.some(([url]) => new URL(url).pathname === '/api/v1/me')).toBe(
+        true,
+      )
     })
+    expect(refreshCount).toBe(1)
 
     // Expire access-2 and force another refresh to refresh-3 while /api/v1/me is still in flight.
     now += 3_700_000

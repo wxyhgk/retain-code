@@ -155,6 +155,29 @@ export class ApiKeys {
     if (slot.def.id === 'codex') await this.parts.accounts.syncCodexConfiguredAccount(slot)
   }
 
+  /**
+   * 内置或托管 Skills 变更后刷新 OpenCode 进程环境变量：空闲时立即回收以重新加载
+   * `OPENCODE_CONFIG_CONTENT` 中的最新技能目录，有活跃会话时延后至空闲回收。
+   */
+  async openCodeSkillsChanged(): Promise<void> {
+    for (const slot of this.core.slots.values()) {
+      if (slot.def.id !== 'opencode' || !slot.runtime) continue
+      const activeCount = (this.core.hooks.activeSessions ?? this.core.hooks.liveSessions)(slot.id)
+      if (activeCount === 0) {
+        if (this.core.hooks.liveSessions(slot.id) > 0 && this.core.hooks.dropPrepared) {
+          await this.core.hooks.dropPrepared(slot.id)
+        }
+        if (this.core.hooks.liveSessions(slot.id) === 0) {
+          await this.parts.processes.stopProcess(slot)
+        } else {
+          slot.openCodeRestartPending = true
+        }
+      } else {
+        slot.openCodeRestartPending = true
+      }
+    }
+  }
+
   private glmCredentialsPath(slot: Slot): string {
     return glmCredentialsFile(this.deps.env.agentEnv(slot.id), os.homedir(), this.deps.platform)
   }

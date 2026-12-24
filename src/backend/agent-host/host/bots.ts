@@ -382,6 +382,7 @@ export class HostBots {
           this.core.sessions.upsertBotRequestCard(sessionId, draft),
         pendingTargetAsks: (botId) => this.core.sessions.pendingBotTargetAsks(botId),
         botWorkChange: (sessionId) => this.core.sessions.botWorkChange(sessionId),
+        worktreeState: (sessionId) => this.core.sessions.worktreeState(sessionId),
         isBotWorktreeMerged: (sessionId) => this.core.sessions.isBotWorktreeMerged(sessionId),
         removeBotWorktree: (sessionId, why) => this.core.sessions.removeBotWorktree(sessionId, why),
         addHandoffEntry: (sessionId, params) =>

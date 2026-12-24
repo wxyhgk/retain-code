@@ -121,6 +121,8 @@ export class AgentSignIn {
     slot.grokIdentityCache = null
     slot.limits.clear()
     this.parts.antigravity.clearAntigravityLimitsDeferred(slot)
+    slot.agyOptionsAllowShrink = false
+    slot.agyStaleCatalogProbedSignature = null
     slot.balances = []
     slot.resets = null
     slot.resetsError = null
@@ -424,6 +426,8 @@ export class AgentSignIn {
       slot.agyTokenPresent = false
       slot.agyEmail = null
       slot.agyPlanNeedsRefresh = false
+      slot.agyOptionsAllowShrink = false
+      slot.agyStaleCatalogProbedSignature = null
       slot.signInFile = null
       slot.answeredSignIn = null
       slot.signInAnswered = false
@@ -460,6 +464,8 @@ export class AgentSignIn {
       slot.agyUsesFileStorage = false
       slot.agyEmail = null
       slot.agyPlanNeedsRefresh = false
+      slot.agyOptionsAllowShrink = false
+      slot.agyStaleCatalogProbedSignature = null
       slot.agyClearedIdentityKey = await this.parts.antigravity.captureAgyIdentityKey(slot)
     }
     this.parts.status.emit(slot)

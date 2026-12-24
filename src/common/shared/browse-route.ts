@@ -4,26 +4,8 @@
 
 import { classifyHost, normalizeHostName } from './network-host'
 
-/** Name suffixes that only a local network resolves (RFC 6762, RFC 8375 and common router DNS). */
-const LOCAL_SUFFIXES = [
-  '.local',
-  '.lan',
-  '.home',
-  '.home.arpa',
-  '.internal',
-  '.intranet',
-  '.localdomain',
-  '.private',
-] as const
-
 /** What a request to a host name goes to: the session's host, this computer, or neither. */
 export type BrowseRoute = { via: 'host'; host: string } | { via: 'here' } | { via: 'none' }
-
-/** Whether `name`, already lowercase without a trailing dot, is one only a local network resolves. */
-function isLocalName(name: string): boolean {
-  if (!name.includes('.')) return true
-  return LOCAL_SUFFIXES.some((suffix) => name.endsWith(suffix))
-}
 
 /**
  * Where a request for `raw`, a host as a page's URL or a SOCKS request names it, goes. A host
@@ -40,10 +22,9 @@ export function browseRoute(raw: string): BrowseRoute {
       return classified.canonicalIp
         ? { via: 'host', host: classified.canonicalIp }
         : { via: 'none' }
-    case 'hostname': {
-      const name = normalizeHostName(raw)
-      return isLocalName(name) ? { via: 'host', host: name } : { via: 'here' }
-    }
+    case 'private-hostname':
+      return { via: 'host', host: normalizeHostName(raw) }
+    case 'hostname':
     case 'public':
     case 'special':
     case 'cgnat':

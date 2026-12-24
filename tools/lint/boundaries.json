@@ -730,7 +730,6 @@
     "src/frontend/renderer/src/features/sidebar/sidebar-pages.ts",
     "src/frontend/renderer/src/features/sidebar/sortable-list.tsx",
     "src/frontend/renderer/src/features/sidebar/use-activity-sessions.ts",
-    "src/frontend/renderer/src/features/terminal/font-stack.ts",
     "src/frontend/renderer/src/features/terminal/local-fonts.ts",
     "src/frontend/renderer/src/features/updates/beta-verification-well.tsx",
     "src/frontend/renderer/src/features/updates/command-confirm-model.ts",

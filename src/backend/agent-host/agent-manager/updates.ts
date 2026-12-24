@@ -290,6 +290,8 @@ export class AgentUpdates {
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
   async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
+    // Custom launchers/wrappers must never be offered the harness's own self-update command.
+    if (h.detection?.cliCustomLauncher) return null
     const mine = this.parts.versions.userProgram(h)
     if (!mine) return null
     const installs = { ...h.def.installs }

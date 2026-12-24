@@ -24,6 +24,12 @@ import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
 import { hasEmptyAgyModelTable } from '../acp/agy-model'
+import { accountModelsMayHaveChanged } from './account-changes'
+import {
+  antigravityQuotaGroupsChanged,
+  antigravityQuotaGroupsShrank,
+  antigravityQuotaSignature,
+} from '../vendor-usage/antigravity'
 
 /**
  * The agent's models go through a gateway, which has no plan: a sign-in it keeps, such as Codex's
@@ -456,8 +462,15 @@ export class AgentLimits {
     )
   }
 
-  applyVendorUsage(slot: Slot, usage: VendorUsage, now: number): void {
+  applyVendorUsage(
+    slot: Slot,
+    usage: VendorUsage,
+    now: number,
+    options?: { skipOptionsRefresh?: boolean },
+  ): void {
     const wasRequired = slot.signIn === 'required'
+    const beforeAccount = slot.account
+    const beforeLimits = [...slot.limits.values()]
     // Keep previously valid balances when a read returns empty limits and empty balances.
     if (usage.balances.length > 0 || usage.limits.length > 0) {
       slot.balances = usage.balances
@@ -494,6 +507,32 @@ export class AgentLimits {
     )
     this.parts.status.emit(slot)
     if (wasRequired) this.core.hooks.signedIn(slot.id)
+    if (!options?.skipOptionsRefresh) {
+      const modelsChangedByAccount = accountModelsMayHaveChanged(slot, beforeAccount, slot.account)
+      if (slot.def.id === 'antigravity') {
+        const afterLimits = [...slot.limits.values()]
+        const quotaChanged = antigravityQuotaGroupsChanged(beforeLimits, afterLimits)
+        const quotaShrank = antigravityQuotaGroupsShrank(beforeLimits, afterLimits)
+        const catalogStale = this.parts.antigravity.shouldAutoReprobeStaleAntigravityCatalog(slot)
+        if (modelsChangedByAccount || quotaChanged || catalogStale) {
+          if (catalogStale) {
+            slot.agyStaleCatalogProbedSignature = antigravityQuotaSignature(afterLimits)
+          }
+          if (quotaShrank) slot.agyOptionsAllowShrink = true
+          if (slot.runtime || slot.starting) {
+            this.parts.options.scheduleOptionsRefresh(slot)
+          } else if (quotaChanged || catalogStale) {
+            void this.parts.antigravity.probeAntigravityPlan(slot, {
+              allowShrink: quotaShrank,
+              limitsSnapshot: afterLimits,
+              limitsAuthoritative: true,
+            })
+          }
+        }
+      } else if (modelsChangedByAccount) {
+        this.parts.options.scheduleOptionsRefresh(slot)
+      }
+    }
   }
 
   /**

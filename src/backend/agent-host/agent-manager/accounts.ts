@@ -241,7 +241,7 @@ export class AgentAccounts {
       void this.core.hooks.accountChanged(slot.id)
     }
     if (wasRequired && slot.signIn === 'signed-in') this.core.hooks.signedIn(slot.id)
-    if (modelsMayHaveChanged) {
+    if (modelsMayHaveChanged && !(slot.def.id === 'antigravity' && slot.agyProbingOptions)) {
       this.parts.options.scheduleOptionsRefresh(slot)
     }
     if (slot.def.id === 'claude-code' && account.kind === 'account') {

@@ -167,6 +167,7 @@ export interface AgentSessionHooks {
     observedAt: number
     configFingerprint: string | null
     hasModelOption?: boolean
+    config?: readonly ConfigOption[]
   } | null
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
   optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
@@ -177,6 +178,7 @@ export interface AgentSessionHooks {
     folder: string,
     modelLevels?: Record<string, ConfigOption | null>,
     modelSpeeds?: Record<string, ConfigOption | null>,
+    options?: { allowAgyShrink?: boolean },
   ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>

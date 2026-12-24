@@ -45,6 +45,7 @@ import { isExternalBotSource } from './records'
 import { newTitleState } from './titles'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import type { MemoryToolAccess } from '../memory/index-text'
 
 /**
  * Asks a Bot work session to save what it learned in the turn that finishes its work, so it costs
@@ -510,6 +511,7 @@ export class SessionAttach {
     const botContext = frozen
       ? frozen.botContext
       : await this.parts.botContext.botMainContextFor(sessionId, record)
+    const library = await this.libraryServers(sessionId, record, runtime, own, project.servers)
     const suggestMode = this.parts.suggestions.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
     const agySuggestRoute = this.parts.suggestions.pinnedAgySuggestRoute(
@@ -522,7 +524,8 @@ export class SessionAttach {
         ? frozen.systemPromptAppend
         : kettuAhead(
             reached
-              ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record) ?? null)
+              ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
+                  null)
               : null,
             memory?.text ?? null,
             role,
@@ -625,10 +628,7 @@ export class SessionAttach {
       ? this.enforcedPermissionModeOf(liveForPerms, record)
       : undefined
     return {
-      mcpServers: [
-        ...own,
-        ...(await this.libraryServers(sessionId, record, runtime, own, project.servers)),
-      ],
+      mcpServers: [...own, ...library],
       ...skills,
       ...(project.trusted ? { projectTrusted: true } : {}),
       ...(project.declared.length > 0 ? { projectServers: project.declared } : {}),
@@ -708,11 +708,16 @@ export class SessionAttach {
   ): Promise<SessionMemory | null> {
     const memory = this.deps.memory
     if (!memory?.enabled) return null
+    if (this.deps.mcp?.memoryDisabled?.() === true) return null
+    const memoryTools: boolean | MemoryToolAccess = tools
+      ? (this.deps.mcp?.memoryTools?.(sessionId) ?? true)
+      : false
+    const canWriteMemory = typeof memoryTools === 'boolean' ? memoryTools : memoryTools.write
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
     try {
       const text = await memory.index(
         project,
-        tools,
+        memoryTools,
         record.origin === 'bot_main' || Boolean(record.bot),
       )
       // The main chat gets its Bot's memory in its own context block.
@@ -724,7 +729,7 @@ export class SessionAttach {
         `<kettu-bot-memory bot="${name}">`,
         `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
         own,
-        ...(bot.role === 'work'
+        ...(bot.role === 'work' && canWriteMemory
           ? [botMemoryOnFinish(isExternalBotSource(bot.sourceKind), project !== null)]
           : []),
         '</kettu-bot-memory>',

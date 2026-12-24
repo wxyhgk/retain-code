@@ -2,6 +2,7 @@
 // session lifecycle, sub-sessions, and the session index. The work is done by the parts in
 // `sessions/`, one for each topic; this is what the rest of the host sees of them.
 
+import { isSuspiciousAgyModelShrink } from './acp/agy-model'
 import type {
   AgentStatus,
   ArchivedSessionsPage,
@@ -95,6 +96,7 @@ import type { ProjectMcpOverview } from '@shared/project-mcp-view'
 import type { PermissionScope } from '@shared/routines'
 import type { SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import {
+  harnessOf,
   type AgentId,
   type BotChangeOutcome,
   type BotChannelReplyEntry,
@@ -250,21 +252,34 @@ export class SessionManager {
           observedAt: entry.observedAt,
           configFingerprint: deps.options?.configFingerprint(agentId) ?? null,
           hasModelOption: hasModelOption(entry.config),
+          config: entry.config,
         }
       },
       optionsFingerprintSeen: (agentId, fingerprint) => {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
-      optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds) => {
+      optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.parts.create.isDegradedAgyConfig(agentId, config, { requireModelOption: true }))
           return
+        if (
+          harnessOf(agentId) === 'antigravity' &&
+          !options?.allowAgyShrink &&
+          deps.options &&
+          isSuspiciousAgyModelShrink(deps.options.get(agentId)?.config ?? [], config)
+        ) {
+          return
+        }
         deps.options?.started(
           agentId,
           config,
           pathKey(folder, deps.platform),
           modelLevels,
           modelSpeeds,
+          options,
         )
+        if (harnessOf(agentId) === 'antigravity' && hasModelOption(config)) {
+          this.parts.models.clearModelsRefreshed(agentId)
+        }
         this.parts.models.propagateFreshModels(agentId, folder, config, null)
       },
       dropPrepared: (agentId) => this.parts.prepared.dropPreparedFor(agentId),
@@ -1159,7 +1174,7 @@ export class SessionManager {
     bot: BotSessionRef
     /** Authoritative origin attribution for the work session's opening prompt. */
     from?: FromSession
-  }): Promise<{ sessionId: string; branch: string | null }> {
+  }): Promise<{ sessionId: string; branch: string | null; worktree: boolean }> {
     return this.parts.botSessions.createBotWorkSession(params)
   }
 
@@ -2693,5 +2708,9 @@ export class SessionManager {
 
   summaries(): SessionSummary[] {
     return this.parts.summaries.summaries()
+  }
+
+  worktreeState(sessionId: string): 'active' | 'removed' | 'none' | null {
+    return this.parts.botEntries.worktreeState(sessionId)
   }
 }

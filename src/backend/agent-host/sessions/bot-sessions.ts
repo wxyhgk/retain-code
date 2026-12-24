@@ -55,6 +55,7 @@ import { isConversationEntry } from './thread-entries'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import type { FromSession } from '@shared/thread'
+import { hasActiveWorktree } from './records'
 
 export class BotSessions {
   constructor(
@@ -309,7 +310,7 @@ export class BotSessions {
     bot: BotSessionRef
     /** Authoritative origin attribution for the work session's opening prompt. */
     from?: FromSession
-  }): Promise<{ sessionId: string; branch: string | null }> {
+  }): Promise<{ sessionId: string; branch: string | null; worktree: boolean }> {
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
@@ -432,7 +433,11 @@ export class BotSessions {
       }
       throw error
     }
-    return { sessionId: live.id, branch: live.record.branch }
+    return {
+      sessionId: live.id,
+      branch: live.record.branch,
+      worktree: hasActiveWorktree(live.record.worktree),
+    }
   }
 
   /** 返回会话当前阻止空闲释放或自动清理的持有原因（如 background/scheduled/turn）；无持有时返回 null。 */

@@ -22,6 +22,10 @@ import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
 import { hasEmptyAgyModelTable } from '../acp/agy-model'
+import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
+import { validAgyModelChoices, isSuspiciousAgyModelShrink } from '../acp/agy-model'
+import { throughGateway } from './limits'
+import type { PlanLimit } from '@shared/agent-host'
 
 const MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH = 2
 
@@ -377,7 +381,9 @@ export class AgentOptions {
         }
         return null
       }
-      const config = await this.readInHiddenSession(slot, runtime, log, folder)
+      const config = await this.readInHiddenSession(slot, runtime, log, folder, {
+        retryDegradedAgy: slot.def.id === 'antigravity',
+      })
       if (slot.def.id === 'opencode' && config && config.length > 0) {
         this.parts.externalConfig.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
       } else if (slot.def.id === 'codex' && config && config.length > 0) {
@@ -386,7 +392,14 @@ export class AgentOptions {
         this.parts.externalConfig.recordClaudeOptionsObserved(slot, folder, claudeCheck)
       } else if (this.usesGenericOptionsFreshness(slot)) {
         if (config && config.length > 0) {
-          await this.recordGenericOptionsObserved(slot, genericCheck, hasModelOption(config))
+          const healthyModels =
+            hasModelOption(config) &&
+            !(
+              slot.def.id === 'antigravity' &&
+              antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
+              validAgyModelChoices(config).length <= 1
+            )
+          await this.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
         } else if (genericCheck?.stale) {
           slot.genericOptionsProbedAt = Date.now()
           slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -548,7 +561,9 @@ export class AgentOptions {
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     let read: ConfigOption[] | null
     try {
-      read = await this.readInHiddenSession(slot, runtime, log, undefined)
+      read = await this.readInHiddenSession(slot, runtime, log, undefined, {
+        retryDegradedAgy: slot.def.id === 'antigravity',
+      })
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         this.parts.signIn.authRequired(agentId)
@@ -581,7 +596,14 @@ export class AgentOptions {
       this.parts.externalConfig.recordClaudeOptionsObserved(slot, undefined, claudeCheck)
     } else if (this.usesGenericOptionsFreshness(slot)) {
       if (read.length > 0) {
-        await this.recordGenericOptionsObserved(slot, genericCheck, hasModelOption(read))
+        const healthyModels =
+          hasModelOption(read) &&
+          !(
+            slot.def.id === 'antigravity' &&
+            antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
+            validAgyModelChoices(read).length <= 1
+          )
+        await this.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
       } else if (genericCheck?.stale) {
         slot.genericOptionsProbedAt = Date.now()
         slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -598,71 +620,181 @@ export class AgentOptions {
     runtime: AgentRuntime,
     log: (message: string) => void,
     folder: string | undefined,
+    options?: {
+      allowAgyShrink?: boolean
+      retryDegradedAgy?: boolean
+      limitsSnapshot?: readonly PlanLimit[]
+      limitsAuthoritative?: boolean
+    },
   ): Promise<ConfigOption[] | null> {
     const agentId = slot.id
+    const isAgy = slot.def.id === 'antigravity'
     const remove = (sessionId: string): Promise<void> =>
       runtime.connection.removeHidden(sessionId, (message) =>
         log(`could not remove the session its options were read in: ${message}`),
       )
     const dir = folder ?? this.deps.reportsDir
     if (!folder) await mkdir(dir, { recursive: true })
-    const opening = runtime.connection.newSession(dir, { hidden: 'options' })
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const setup = await Promise.race([
-      opening,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), this.core.timings.optionsMs)
-      }),
-    ]).finally(() => {
-      if (timer) clearTimeout(timer)
-    })
-    if (!setup) {
-      log(`gave no options within ${this.core.timings.optionsMs / 1000} s`)
-      // A late answer still opened a session, which goes like any other.
-      void opening.then(
-        (late) => remove(late.sessionId),
-        () => {},
-      )
-      return null
-    }
-    const degradedAgyConfig =
-      slot.def.id === 'antigravity' &&
-      (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
-        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+
+    const limitsBefore = options?.limitsSnapshot ?? [...slot.limits.values()]
+    const limitsAuthoritative = options?.limitsAuthoritative === true
+    const cachedConfig = isAgy ? (this.core.hooks.optionsMeta?.(agentId)?.config ?? []) : []
+    const beforePlan =
+      isAgy && slot.account?.kind === 'account'
+        ? { label: slot.account.label, tier: slot.account.tier ?? null }
+        : null
+    const beforeEmail =
+      isAgy && slot.account?.kind === 'account'
+        ? (slot.account.email ?? slot.agyEmail)
+        : slot.agyEmail
+    const epochBefore = slot.agyStateEpoch
+    const maxAttempts =
+      isAgy && options?.retryDegradedAgy === true && runtime.init.capabilities.closeSession ? 2 : 1
+
+    if (isAgy) slot.agyProbingOptions = true
     try {
-      if (degradedAgyConfig) {
-        log('hidden session returned an empty or missing model table; keeping cached options')
-      } else {
-        slot.agyOptionsRefreshPending = false
-        if (setup.config.length > 0) {
-          this.core.hooks.optionsSeen(
-            agentId,
-            setup.config,
-            dir,
-            setup.modelLevels,
-            setup.modelSpeeds,
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const opening = runtime.connection.newSession(dir, { hidden: 'options' })
+        let timer: ReturnType<typeof setTimeout> | null = null
+        const setup = await Promise.race([
+          opening,
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), this.core.timings.optionsMs)
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer)
+        })
+        if (!setup) {
+          log(`gave no options within ${this.core.timings.optionsMs / 1000} s`)
+          // A late answer still opened a session, which goes like any other.
+          void opening.then(
+            (late) => remove(late.sessionId),
+            () => {},
           )
+          return null
         }
+
+        const emptyAgyConfig =
+          isAgy &&
+          (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
+            runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+        const afterPlan =
+          isAgy && slot.account?.kind === 'account'
+            ? { label: slot.account.label, tier: slot.account.tier ?? null }
+            : null
+        const planTierChanged =
+          isAgy &&
+          beforePlan !== null &&
+          afterPlan !== null &&
+          beforePlan.label !== '' &&
+          afterPlan.label !== '' &&
+          (beforePlan.label !== afterPlan.label || beforePlan.tier !== afterPlan.tier)
+        const effectiveLimits =
+          slot.limits.size > 0
+            ? [...slot.limits.values()]
+            : limitsAuthoritative || !planTierChanged
+              ? limitsBefore
+              : []
+        const limitsExpectMultiple =
+          isAgy &&
+          (limitsAuthoritative || !planTierChanged) &&
+          antigravityLimitsExpectMultipleModels(effectiveLimits)
+        const allowShrink =
+          isAgy &&
+          (options?.allowAgyShrink === true ||
+            slot.agyOptionsAllowShrink ||
+            (planTierChanged && !limitsExpectMultiple))
+        const contradictsLimits =
+          isAgy &&
+          !emptyAgyConfig &&
+          limitsExpectMultiple &&
+          validAgyModelChoices(setup.config).length <= 1
+        const suspiciousShrink =
+          isAgy &&
+          !emptyAgyConfig &&
+          !allowShrink &&
+          isSuspiciousAgyModelShrink(cachedConfig, setup.config)
+        const willRetry =
+          (emptyAgyConfig || contradictsLimits || suspiciousShrink) &&
+          attempt + 1 < maxAttempts &&
+          !this.core.stopped &&
+          !runtime.connection.isClosed &&
+          !this.parts.antigravity.antigravityBusy(slot)
+
+        try {
+          if (willRetry) {
+            log(
+              emptyAgyConfig
+                ? 'hidden session returned an empty or missing model table; retrying once'
+                : 'hidden session returned a degraded single-model list; retrying once',
+            )
+          } else if (emptyAgyConfig) {
+            log('hidden session returned an empty or missing model table; keeping cached options')
+          } else if (suspiciousShrink) {
+            log('hidden session returned a degraded single-model subset; keeping cached options')
+          } else {
+            slot.agyOptionsRefreshPending = false
+            slot.agyOptionsAllowShrink = false
+            if (isAgy && !contradictsLimits) {
+              slot.agyStaleCatalogProbedSignature = null
+            }
+            if (setup.config.length > 0) {
+              this.core.hooks.optionsSeen(
+                agentId,
+                setup.config,
+                dir,
+                setup.modelLevels,
+                setup.modelSpeeds,
+                allowShrink ? { allowAgyShrink: true } : undefined,
+              )
+            }
+          }
+          if (!willRetry) this.parts.signIn.signedIn(agentId)
+        } finally {
+          const removing = remove(setup.sessionId)
+          slot.optionsRemoval = removing
+          try {
+            await removing
+          } finally {
+            slot.optionsRemoval = null
+          }
+        }
+
+        if (willRetry) continue
+
+        if (isAgy && slot.agyStateEpoch !== epochBefore && slot.signIn !== 'required') {
+          await this.parts.antigravity.syncAntigravityIdentity(slot)
+          if (
+            slot.limits.size === 0 &&
+            !slot.limitsRun &&
+            limitsBefore.length > 0 &&
+            beforeEmail !== null &&
+            slot.agyEmail === beforeEmail &&
+            !throughGateway(slot)
+          ) {
+            slot.limits = new Map(limitsBefore.map((item) => [item.window, item]))
+            this.parts.status.emit(slot)
+          }
+        }
+
+        if (emptyAgyConfig) {
+          if (!runtime.init.capabilities.closeSession) {
+            await this.parts.idle
+              .recycleUnhealthy(agentId, 'empty model table on hidden session/new')
+              .catch(() => {})
+          }
+          return []
+        }
+        if (suspiciousShrink) {
+          slot.agyOptionsRefreshPending = false
+          return []
+        }
+        return setup.config
       }
-      this.parts.signIn.signedIn(agentId)
+      return null
     } finally {
-      const removing = remove(setup.sessionId)
-      slot.optionsRemoval = removing
-      try {
-        await removing
-      } finally {
-        slot.optionsRemoval = null
-      }
+      if (isAgy) slot.agyProbingOptions = false
     }
-    if (degradedAgyConfig) {
-      if (!runtime.init.capabilities.closeSession) {
-        await this.parts.idle
-          .recycleUnhealthy(agentId, 'empty model table on hidden session/new')
-          .catch(() => {})
-      }
-      return []
-    }
-    return setup.config
   }
 
   usesGenericOptionsFreshness(slot: Slot): boolean {
@@ -742,7 +874,12 @@ export class AgentOptions {
     const ageStale =
       meta.observedAt > 0 && now - meta.observedAt >= this.core.timings.optionsStaleMs
     const missingModel = meta.hasModelOption === false
-    if (!versionChanged && !ageStale && !missingModel) {
+    const agyCatalogContradictsLimits =
+      slot.def.id === 'antigravity' &&
+      meta.config !== undefined &&
+      antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
+      validAgyModelChoices(meta.config).length <= 1
+    if (!versionChanged && !ageStale && !missingModel && !agyCatalogContradictsLimits) {
       if (
         fingerprint !== null &&
         slot.genericOptionsFingerprint === null &&

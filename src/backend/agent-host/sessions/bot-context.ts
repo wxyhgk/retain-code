@@ -13,6 +13,7 @@ import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { opensWithSlash } from './thread-entries'
+import { hasActiveWorktree } from './records'
 
 export class BotContext {
   /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
@@ -59,13 +60,21 @@ export class BotContext {
   /** Reads the hidden Bot block for a Bot's chat or work session, if any. */
   async botMainContextFor(sessionId: string, record: SessionRecord): Promise<string | null> {
     const botId = record.bot?.botId
+    if (!botId) return null
+    if (record.origin === 'bot_work' && !hasActiveWorktree(record.worktree)) {
+      return null
+    }
     const read =
       record.origin === 'bot_main'
         ? this.deps.botMainContext
         : record.origin === 'bot_work'
           ? this.deps.botWorkContext
           : undefined
-    if (!botId || !read) return null
+    if (!read) {
+      return record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
+        ? record.botContext
+        : null
+    }
     try {
       const text = await read(botId, sessionId)
       if (text && text.trim()) return text

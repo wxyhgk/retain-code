@@ -26,6 +26,7 @@ import { requestUrlElicitation } from '../sign-in'
 import type { AcpDeps } from './deps'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import { describeOmpForm } from '../omp-elicitation'
 
 /** The `sessionUpdate` of a `session/update` notification the SDK does not know, or null. */
 function unknownVariant(message: AnyMessage): string | null {
@@ -252,6 +253,15 @@ export class AcpWire {
         ctx.signal,
       )
       if (ompResponse) return ompResponse
+      if (ctx.params.mode === 'form') {
+        const info = describeOmpForm(ctx.params)
+        const detail = `unrecognized omp form elicitation (keys=${info.keys.join(',') || 'none'})`
+        hooks.ignored(sessionId, detail)
+        hooks.log('warn', detail, { sessionId, keys: info.keys })
+        // Returning an RPC error lets OMP surface the schema mismatch as a tool error instead
+        // of falsely aborting the turn as "Ask tool was cancelled by the user".
+        throw RequestError.invalidParams(undefined, detail)
+      }
     }
     // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.
     const page = requestUrlElicitation(ctx.params)

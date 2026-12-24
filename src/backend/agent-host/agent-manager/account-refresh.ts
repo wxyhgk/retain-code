@@ -130,7 +130,9 @@ export class AccountRefresh {
         let planProbed = false
         if (sync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
           await this.parts.antigravity.releaseAfterAntigravitySwitch(slot)
-          await this.parts.antigravity.probeAntigravityPlan(slot)
+          await this.parts.antigravity.probeAntigravityPlan(slot, {
+            allowShrink: sync.accountSwitched,
+          })
           planProbed = true
         }
         if (force && wasRequired && slot.signIn === 'required') {
@@ -166,15 +168,18 @@ export class AccountRefresh {
               )
             })
           // If `/usage` failed before `readAntigravityLimits` could probe the plan tier, still
-          // refresh the plan badge on an explicit forced account refresh when idle, unless the
-          // failure was a transient network error where probing would hit the same outage window.
+          // refresh the plan badge and model catalog on an explicit forced account refresh, unless
+          // the failure was a transient network error where probing would hit the same outage window.
           if (
             limitsFailed &&
             !limitsTransientNetworkFailure &&
             shouldProbe &&
             slot.signIn !== 'required'
           ) {
-            await this.parts.antigravity.probeAntigravityPlan(slot, { restartIdle: true })
+            await this.parts.antigravity.probeAntigravityPlan(slot, {
+              restartIdle: true,
+              allowShrink: afterSignIn || sync.accountSwitched,
+            })
           }
         } else if (
           (force || afterSignIn) &&
@@ -182,7 +187,18 @@ export class AccountRefresh {
           slot.signIn !== 'required' &&
           antigravityLimitsRead(slot.signInMethod) !== 'none'
         ) {
-          await this.parts.antigravity.probeAntigravityPlan(slot, { restartIdle: true })
+          await this.parts.antigravity.probeAntigravityPlan(slot, {
+            restartIdle: true,
+            allowShrink: afterSignIn || sync.accountSwitched,
+          })
+        }
+        if (
+          (force || afterSignIn) &&
+          slot.runtime?.init.capabilities.authStatus &&
+          slot.signIn !== 'required' &&
+          this.parts.antigravity.isAntigravityCatalogStaleForLimits(slot)
+        ) {
+          this.parts.options.scheduleOptionsRefresh(slot)
         }
         return
       }

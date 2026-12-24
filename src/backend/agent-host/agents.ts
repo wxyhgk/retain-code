@@ -534,4 +534,8 @@ export class AgentManager {
   processes(): AgentProcess[] {
     return this.parts.processes.processes()
   }
+
+  openCodeSkillsChanged(): Promise<void> {
+    return this.parts.apiKeys.openCodeSkillsChanged()
+  }
 }

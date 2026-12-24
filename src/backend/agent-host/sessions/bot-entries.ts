@@ -32,6 +32,7 @@ import type { SessionManagerDeps } from './deps'
 import { ANSWERS_KEPT } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { hasActiveWorktree } from './records'
 
 export class BotEntries {
   constructor(
@@ -332,6 +333,18 @@ export class BotEntries {
   }
 
   /**
+   * Whether a local session currently owns an active Git worktree ('active'), previously owned
+   * one that was removed ('removed'), ran in place without a worktree ('none'), or does not exist.
+   */
+  worktreeState(sessionId: string): 'active' | 'removed' | 'none' | null {
+    const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
+    if (!record) return null
+    const worktree = record.worktree
+    if (!worktree || worktree.path === '') return 'none'
+    return worktree.removed === undefined ? 'active' : 'removed'
+  }
+
+  /**
    * The change a Bot work session made in its worktree: the branch it merges into, without the
    * remote's name, and the lines and files it changes against it; null without a worktree.
    */
@@ -402,7 +415,7 @@ export class BotEntries {
     if (!this.isRemoteBotWork(sessionId)) {
       throw new HostError('forbidden', 'Only Bot work from another computer reports here.')
     }
-    if (!record.worktree || record.worktree.path === '' || record.worktree.removed !== undefined) {
+    if (!hasActiveWorktree(record.worktree)) {
       throw new HostError(
         'conflict',
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',

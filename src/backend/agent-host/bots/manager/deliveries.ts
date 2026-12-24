@@ -153,13 +153,39 @@ export class BotDeliveries {
     return request ?? this.parts.queries.findRequestBySession(sessionId)
   }
 
-  /** The block a Bot work session that changes code gets: how it checks and delivers its change. */
+  /**
+   * Whether `request` ran in an isolated Git worktree (never true for in-place work or local
+   * sessions whose underlying SessionRecord has no worktree).
+   */
+  requestHasWorktree(request: BotRequest): boolean {
+    if (!request.worktree || request.inPlace === true) return false
+    if (request.targetHostId === null && request.sessionId && this.deps.sessions.worktreeState) {
+      return this.deps.sessions.worktreeState(request.sessionId) !== 'none'
+    }
+    return true
+  }
+
+  /** Whether a local work session currently holds an active, unremoved Git worktree. */
+  private hasActiveWorkWorktree(request: BotRequest, sessionId: string): boolean {
+    if (!request.worktree || request.inPlace === true) return false
+    if (request.targetHostId === null && this.deps.sessions.worktreeState) {
+      return this.deps.sessions.worktreeState(sessionId) === 'active'
+    }
+    return true
+  }
+
+  /**
+   * The worker context block a local Bot worktree session gets: executor boundaries, read-only
+   * no-change guidance, and conditional code-change check/delivery rules (without coordinator ROLE.md).
+   */
   async workContext(botId: string, sessionId: string): Promise<string | null> {
     await this.parts.lifecycle.load()
     const bot = this.core.bots.get(botId)
     const request = this.workRequestOf(sessionId)
     if (!bot || !request || request.botId !== botId) return null
-    if (!request.worktree || request.targetHostId !== null) return null
+    if (request.targetHostId !== null || !this.hasActiveWorkWorktree(request, sessionId)) {
+      return null
+    }
     return deliveryContext({
       botName: bot.name,
       botHandle: bot.handle,
@@ -181,7 +207,7 @@ export class BotDeliveries {
         'Only a Bot work session on this computer reports a delivery.',
       )
     }
-    if (!request.worktree) {
+    if (!request.worktree || request.inPlace === true) {
       throw new HostError(
         'conflict',
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',
@@ -192,6 +218,12 @@ export class BotDeliveries {
     const previous = request.delivery
     if (previous?.choice === 'discard' || previous?.cleanedAt !== undefined) {
       return deliveryNextText(previous)
+    }
+    if (!this.hasActiveWorkWorktree(request, sessionId)) {
+      throw new HostError(
+        'conflict',
+        'This work does not change code in a worktree of its own, so it has nothing to deliver.',
+      )
     }
     if (!checksPassed(report)) return CHECKS_FAILED_TEXT
     const change = (await this.deps.sessions.botWorkChange?.(sessionId)) ?? null
@@ -258,7 +290,9 @@ export class BotDeliveries {
    * user answered on the card here stays as it is.
    */
   async pullRemoteDelivery(request: BotRequest): Promise<void> {
-    if (!request.sessionId || request.targetHostId === null || !request.worktree) return
+    if (!request.sessionId || request.targetHostId === null || !this.requestHasWorktree(request)) {
+      return
+    }
     const answer = await this.parts.targets.callRemote({
       kind: 'work_delivery',
       hostId: request.targetHostId,
@@ -319,7 +353,9 @@ export class BotDeliveries {
 
   /** Read-only check for whether a local worktree is cleanly merged without attempting removal. */
   private async inspectWorkWorktreeMerged(request: BotRequest): Promise<boolean> {
-    if (!request.sessionId || !request.worktree || request.targetHostId !== null) return false
+    if (!request.sessionId || request.targetHostId !== null || !this.requestHasWorktree(request)) {
+      return false
+    }
     return (
       (await this.deps.sessions.isBotWorktreeMerged?.(request.sessionId).catch(() => false)) ??
       false
@@ -367,7 +403,7 @@ export class BotDeliveries {
       (request) =>
         request.id !== excludeRequestId &&
         request.targetHostId === targetHostId &&
-        request.worktree === true &&
+        this.requestHasWorktree(request) &&
         request.delivery !== undefined &&
         request.delivery.cleanedAt === undefined &&
         request.delivery.choice !== 'discard' &&
@@ -406,6 +442,12 @@ export class BotDeliveries {
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const delivery = request.delivery
     if (!delivery) throw new HostError('conflict', 'This work has no change to deliver.')
+    if (!this.requestHasWorktree(request)) {
+      throw new HostError(
+        'conflict',
+        'This work does not change code in a worktree of its own, so it has nothing to deliver.',
+      )
+    }
     if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') {
       throw new HostError('conflict', 'This change was already merged or discarded.')
     }
@@ -539,7 +581,7 @@ export class BotDeliveries {
   ): Promise<void> {
     const delivery = request.delivery
     if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return
-    if (!request.sessionId || !request.worktree) return
+    if (!request.sessionId || !this.requestHasWorktree(request)) return
     if (!BOT_TERMINAL_STATUSES.has(request.status)) return
     if (this.deliveryCleaning.has(request.id)) return
     const held = this.workSessionCleanupHold(request)
@@ -592,7 +634,13 @@ export class BotDeliveries {
    * keep: no commit outside its base and no uncommitted file. One holding a change stays.
    */
   async cleanUpUndelivered(request: BotRequest, reason = 'undelivered'): Promise<void> {
-    if (!request.sessionId || this.deliveryCleaning.has(request.id)) return
+    if (
+      !request.sessionId ||
+      !this.requestHasWorktree(request) ||
+      this.deliveryCleaning.has(request.id)
+    ) {
+      return
+    }
     const held = this.workSessionCleanupHold(request)
     if (held !== null) {
       this.deps.log(
@@ -635,6 +683,7 @@ export class BotDeliveries {
         const req = this.core.requests.get(requestId)
         if (
           !req?.delivery ||
+          !this.requestHasWorktree(req) ||
           req.delivery.cleanedAt !== undefined ||
           req.delivery.choice === 'discard' ||
           (req.endedAt ?? req.updatedAt) < since
@@ -647,7 +696,7 @@ export class BotDeliveries {
           request.delivery !== undefined &&
           request.delivery.cleanedAt === undefined &&
           request.delivery.choice !== 'discard' &&
-          request.worktree === true &&
+          this.requestHasWorktree(request) &&
           BOT_TERMINAL_STATUSES.has(request.status) &&
           (request.endedAt ?? request.updatedAt) >= since &&
           this.canAttemptDeliveryCleanup(request.id, now),

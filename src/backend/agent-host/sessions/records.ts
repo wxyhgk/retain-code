@@ -69,6 +69,10 @@ export function cloneWorktreeRecord(worktree: WorktreeRecord): WorktreeRecord {
   }
 }
 
+export function hasActiveWorktree(worktree: WorktreeRecord | undefined): boolean {
+  return Boolean(worktree && worktree.path !== '' && worktree.removed === undefined)
+}
+
 export async function isFolder(value: string): Promise<boolean> {
   if (value === '') return false
   try {

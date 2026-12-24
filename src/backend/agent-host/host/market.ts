@@ -287,8 +287,10 @@ export class HostMarket {
    * plugins follow, and the prepared sessions, which started with the old ones, are replaced.
    */
   async ownSkillsChanged(): Promise<void> {
+    this.core.sessions.libraryChanged(() => true)
     await this._marketSkills.sync()
     this.core.sessions.libraryChanged(() => true)
+    await this.core.agents.openCodeSkillsChanged()
   }
 
   /**
@@ -451,6 +453,7 @@ export class HostMarket {
     const of = (skills: typeof now, agentId: AgentId): string =>
       JSON.stringify(skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name]))
     this.core.sessions.libraryChanged((agentId) => of(before, agentId) !== of(now, agentId))
+    await this.core.agents.openCodeSkillsChanged()
   }
 
   /**

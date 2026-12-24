@@ -201,8 +201,9 @@ export class BotQueue {
   private noteFolderKind(request: BotRequest): void {
     if (request.status !== 'running') return
     const key = this.folderKey(request)
-    if (request.extraFolder || request.branch === null) {
+    if (request.extraFolder || !request.worktree || request.branch === null) {
       request.inPlace = true
+      request.worktree = false
       this.gitFolders.delete(key)
     } else {
       delete request.inPlace
@@ -527,6 +528,7 @@ export class BotQueue {
         })
         request.sessionId = created.sessionId
         request.branch = created.branch
+        request.worktree = useWorktree && (created.worktree ?? created.branch !== null)
         request.status = 'running'
         request.startedAt = this.core.now()
         request.error = null
@@ -586,9 +588,16 @@ export class BotQueue {
             request.endedAt = this.core.now()
           }
         } else {
-          const data = remoteRes.data as { sessionId?: string; branch?: string | null }
+          const data = remoteRes.data as {
+            sessionId?: string
+            branch?: string | null
+            worktree?: boolean
+          }
           request.sessionId = typeof data?.sessionId === 'string' ? data.sessionId : null
           request.branch = typeof data?.branch === 'string' ? data.branch : null
+          request.worktree =
+            useWorktree &&
+            (typeof data?.worktree === 'boolean' ? data.worktree : request.branch !== null)
           request.status = 'running'
           request.startedAt = this.core.now()
           request.error = null

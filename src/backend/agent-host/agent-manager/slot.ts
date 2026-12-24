@@ -117,6 +117,12 @@ export class Slot {
   optionsRefreshPending = false
   /** Deferred options refresh while an Antigravity home has active turns or subagents. */
   agyOptionsRefreshPending = false
+  /** Allows the next deferred Antigravity options refresh to shrink cached models (e.g. downgrade). */
+  agyOptionsAllowShrink = false
+  /** True while `readInHiddenSession` is probing Antigravity options/plan so `readPlan` does not schedule a duplicate refresh. */
+  agyProbingOptions = false
+  /** Last Antigravity quota signature for which a background stale-catalog re-probe was attempted. */
+  agyStaleCatalogProbedSignature: string | null = null
   firstOptionsRun: Promise<void> | null = null
   /** Last OpenCode user-config fingerprint reflected in cached options, or null before baseline. */
   openCodeOptionsFingerprint: string | null = null

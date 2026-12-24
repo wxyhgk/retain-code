@@ -63,6 +63,7 @@ import { busyError, removedWhileStarting } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import type { AgentConnection } from '../connection'
+import { hasActiveWorktree } from './records'
 
 /** A routine run was cancelled, timed out, or discarded before its first prompt was sent. */
 function routineStartCancelled(): Error {
@@ -347,7 +348,9 @@ export class SessionCreate {
       parentId: params.parentId ?? null,
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
-      ...(params.bot && params.botContext ? { botContext: params.botContext } : {}),
+      ...(params.bot && params.botContext && hasActiveWorktree(worktree)
+        ? { botContext: params.botContext }
+        : {}),
       description: null,
       branch: worktree?.branch ?? null,
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),

@@ -82,7 +82,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { harnessReason, shortLabel } from '@renderer/features/agents/harness-problem'
 import { splitChoiceName } from '@renderer/features/session/composer/model-list'
 import { forgetSite } from '@renderer/features/session/link-open'
-import { terminalFontStack } from '@renderer/features/terminal/font-stack'
+import { terminalFontStack } from '@renderer/lib/terminal-font'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostPlatform } from '@renderer/lib/host-platform'
 import { systemLocale } from '@renderer/lib/i18n'

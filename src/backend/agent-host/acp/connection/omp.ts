@@ -392,6 +392,7 @@ export class OmpModes {
         toolCallId: `omp-elicit-${++this.ompElicitationSeq}`,
         target,
         signal,
+        agentName: this.deps.hooks.name,
       })
     } finally {
       this.parts.waits.onOmpCardEnd(sessionId)

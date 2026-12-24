@@ -1,6 +1,7 @@
 // Antigravity's account: its sign-in, its plan, the reads of its limits that wait until it is idle,
 // and its own sign-in window.
 
+import type { PlanLimit } from '@shared/agent-host'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -46,6 +47,13 @@ import { EXPIRED_LIMITS_DEBOUNCE_MS, throughGateway } from './limits'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import {
+  antigravityLimitsExpectMultipleModels,
+  antigravityQuotaSignature,
+  antigravityQuotaGroupsChanged,
+  antigravityQuotaGroupsShrank,
+} from '../vendor-usage/antigravity'
+import { validAgyModelChoices } from '../acp/agy-model'
 
 /** Rate limit for repeated diagnostic events while Antigravity plan limit reads remain deferred. */
 const DEFERRED_LIMITS_LOG_INTERVAL_MS = 15 * 60_000
@@ -72,7 +80,15 @@ export class AntigravityAccounts {
     private readonly core: AgentCore,
     private readonly parts: Pick<
       AgentParts,
-      'detection' | 'launch' | 'limits' | 'options' | 'processes' | 'roster' | 'signIn' | 'status'
+      | 'detection'
+      | 'idle'
+      | 'launch'
+      | 'limits'
+      | 'options'
+      | 'processes'
+      | 'roster'
+      | 'signIn'
+      | 'status'
     >,
   ) {}
 
@@ -229,17 +245,36 @@ export class AntigravityAccounts {
     if (afterSync.accountSwitched) {
       await this.releaseAfterAntigravitySwitch(slot)
     }
+    const beforeLimits = [...slot.limits.values()]
     // 拿到最新配额后先立即推送给前端，避免被后续的套餐探测或空闲进程重启阻塞展示。
-    this.parts.limits.applyVendorUsage(slot, usage, now)
+    this.parts.limits.applyVendorUsage(slot, usage, now, { skipOptionsRefresh: true })
+    const afterLimits = [...slot.limits.values()]
+    const quotaChanged = antigravityQuotaGroupsChanged(beforeLimits, afterLimits)
+    const quotaShrank = antigravityQuotaGroupsShrank(beforeLimits, afterLimits)
+    const catalogStale = force
+      ? this.isAntigravityCatalogStaleForLimits(slot)
+      : this.shouldAutoReprobeStaleAntigravityCatalog(slot)
     const shouldProbePlan =
       afterSync.accountSwitched ||
       (slot.agyPlanNeedsRefresh && !slot.account?.label) ||
-      (probePlan && !signInProbed)
+      (probePlan && !signInProbed) ||
+      quotaChanged ||
+      catalogStale
     if (shouldProbePlan) {
+      if (catalogStale) {
+        slot.agyStaleCatalogProbedSignature = antigravityQuotaSignature(afterLimits)
+      }
       const epochBeforeProbe = slot.agyStateEpoch
-      await this.probeAntigravityPlan(slot, {
+      const probed = await this.probeAntigravityPlan(slot, {
         restartIdle: probePlan && !afterSync.accountSwitched,
+        allowShrink: afterSync.accountSwitched || quotaShrank,
+        limitsSnapshot: afterLimits,
+        limitsAuthoritative: true,
       })
+      if (!probed && slot.runtime?.init.capabilities.authStatus && (quotaChanged || catalogStale)) {
+        if (afterSync.accountSwitched || quotaShrank) slot.agyOptionsAllowShrink = true
+        this.parts.options.scheduleOptionsRefresh(slot)
+      }
       // 若同邮箱套餐升级导致 setAccount 清空了旧配额，立即把刚才读出的新配额还原回去。
       if (
         usage.limits.length > 0 &&
@@ -247,7 +282,7 @@ export class AntigravityAccounts {
         !throughGateway(slot) &&
         (slot.agyStateEpoch !== epochBeforeProbe || slot.limits.size === 0)
       ) {
-        this.parts.limits.applyVendorUsage(slot, usage, now)
+        this.parts.limits.applyVendorUsage(slot, usage, now, { skipOptionsRefresh: true })
       }
     }
   }
@@ -262,7 +297,11 @@ export class AntigravityAccounts {
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     try {
-      if (await this.parts.options.readInHiddenSession(slot, runtime, log, undefined)) {
+      if (
+        await this.parts.options.readInHiddenSession(slot, runtime, log, undefined, {
+          retryDegradedAgy: true,
+        })
+      ) {
         this.parts.signIn.signedIn(slot.id)
         await this.syncAntigravityIdentity(slot)
       }
@@ -573,27 +612,70 @@ export class AntigravityAccounts {
   }
 
   /**
+   * Returns true when Antigravity's cached model catalog has at most one model (e.g. a pre-upgrade
+   * or degraded Hydrogen-only snapshot) while its observed quota groups already prove multi-model access.
+   */
+  isAntigravityCatalogStaleForLimits(slot: Slot): boolean {
+    if (slot.def.id !== 'antigravity') return false
+    const cachedConfig = this.core.hooks.optionsMeta?.(slot.id)?.config
+    if (!cachedConfig) return false
+    const limits = [...slot.limits.values()]
+    return (
+      antigravityLimitsExpectMultipleModels(limits) &&
+      validAgyModelChoices(cachedConfig).length <= 1
+    )
+  }
+
+  /**
+   * Returns true when an automatic (non-forced) refresh should re-probe a stale Antigravity model
+   * catalog, throttled to once per observed quota signature to avoid retry loops on persistent flakes.
+   */
+  shouldAutoReprobeStaleAntigravityCatalog(slot: Slot): boolean {
+    if (!this.isAntigravityCatalogStaleForLimits(slot)) return false
+    const signature = antigravityQuotaSignature([...slot.limits.values()])
+    return slot.agyStaleCatalogProbedSignature !== signature
+  }
+
+  /**
    * Opens a short-lived hidden ACP session to refresh Google Antigravity's plan tier (`label` /
-   * `tier`) and sync the email observed in `agy`'s log. Never interrupts live sessions and never
+   * `tier`), available model catalog, and observed email. Never interrupts live sessions (restarts
+   * only an idle runtime with zero live sessions, and defers while active turns run) and never
    * throws so callers keep any email and limits already read.
    */
-  async probeAntigravityPlan(slot: Slot, options?: { restartIdle?: boolean }): Promise<boolean> {
+  async probeAntigravityPlan(
+    slot: Slot,
+    options?: {
+      restartIdle?: boolean
+      allowShrink?: boolean
+      limitsSnapshot?: readonly PlanLimit[]
+      limitsAuthoritative?: boolean
+    },
+  ): Promise<boolean> {
     if (slot.def.id !== 'antigravity' || this.core.isDisabled(slot.id)) return false
     if (slot.runtime?.init.capabilities.authStatus) return false
     await this.parts.detection.detectAll()
     if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) {
       return false
     }
-    if (this.core.hooks.liveSessions(slot.id) > 0 || this.antigravityBusy(slot)) return false
     const ownHome = this.core.ownHome(slot)
     if (ownHome && !slot.agyTokenPresent) return false
     if (antigravityLimitsRead(slot.signInMethod) === 'none') return false
+    if (this.antigravityBusy(slot)) {
+      slot.agyOptionsRefreshPending = true
+      if (options?.allowShrink) slot.agyOptionsAllowShrink = true
+      return false
+    }
     if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
-    if (options?.restartIdle && slot.runtime) {
+    const wasRunning = Boolean(slot.runtime)
+    if (options?.restartIdle && slot.runtime && this.core.hooks.liveSessions(slot.id) === 0) {
       // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
-      // while idle so the hidden probe reads the current tier without disturbing live sessions.
+      // only when no live sessions are attached so existing sessions are never interrupted.
       await this.parts.processes.stopProcess(slot)
-      if (this.core.hooks.liveSessions(slot.id) > 0 || this.antigravityBusy(slot)) return false
+      if (this.antigravityBusy(slot)) {
+        slot.agyOptionsRefreshPending = true
+        if (options?.allowShrink) slot.agyOptionsAllowShrink = true
+        return false
+      }
     }
     slot.agyPlanNeedsRefresh = false
     const log = (message: string): void =>
@@ -604,7 +686,12 @@ export class AntigravityAccounts {
     try {
       const runtime = await this.parts.launch.ensureReady(slot.id)
       if (!runtime.connection.unpromptedSessions) return false
-      const read = await this.parts.options.readInHiddenSession(slot, runtime, log, undefined)
+      const read = await this.parts.options.readInHiddenSession(slot, runtime, log, undefined, {
+        allowAgyShrink: options?.allowShrink === true,
+        retryDegradedAgy: true,
+        limitsSnapshot: options?.limitsSnapshot,
+        limitsAuthoritative: options?.limitsAuthoritative === true,
+      })
       if (read === null) return false
       await this.syncAntigravityIdentity(slot)
       return true
@@ -625,6 +712,15 @@ export class AntigravityAccounts {
       }
       log(`could not refresh its plan tier: ${agentError(error).message}`)
       return false
+    } finally {
+      if (
+        !wasRunning &&
+        slot.runtime &&
+        this.core.hooks.liveSessions(slot.id) === 0 &&
+        !slot.idleTimer
+      ) {
+        this.parts.idle.sessionsChanged(slot.id)
+      }
     }
   }
 
@@ -703,6 +799,7 @@ export class AntigravityAccounts {
           slot.answeredSignIn = null
           slot.signInAnswered = false
           slot.agyPlanNeedsRefresh = true
+          slot.agyStaleCatalogProbedSignature = null
           method = this.parts.signIn.decideSignIn(slot)
           changed = true
         } else if (slot.account) {
@@ -759,6 +856,7 @@ export class AntigravityAccounts {
               slot.answeredSignIn = null
               slot.signInAnswered = false
               slot.agyPlanNeedsRefresh = true
+              slot.agyStaleCatalogProbedSignature = null
               method = this.parts.signIn.decideSignIn(slot)
               changed = true
             } else if (slot.account?.kind === 'account') {
@@ -862,7 +960,7 @@ export class AntigravityAccounts {
     this.resetAntigravityAccountCache(slot, 'signed-in')
     await this.syncAntigravityIdentity(slot)
     if (!slot.account?.label || !slot.account?.email) {
-      await this.probeAntigravityPlan(slot)
+      await this.probeAntigravityPlan(slot, { allowShrink: true })
     }
     this.parts.status.emit(slot)
     this.core.hooks.signedIn(agentId)
@@ -891,6 +989,8 @@ export class AntigravityAccounts {
     slot.answeredSignIn = null
     slot.signInAnswered = false
     slot.agyPlanNeedsRefresh = true
+    slot.agyOptionsAllowShrink = false
+    slot.agyStaleCatalogProbedSignature = null
     slot.limits.clear()
     slot.limitsReadAt = 0
     this.clearAntigravityLimitsDeferred(slot)

@@ -825,7 +825,14 @@ export class AgentStatuses {
       return
     }
     const mine = this.parts.versions.userProgram(h)
-    const key = [version, h.cliMethod, h.cliGlobal?.dir, mine?.path, h.cliChannel].join('\0')
+    const key = [
+      version,
+      h.cliMethod,
+      h.cliGlobal?.dir,
+      mine?.path,
+      h.cliChannel,
+      h.detection?.cliCustomLauncher ? '1' : '0',
+    ].join('\0')
     if (this.cliCommandKeys.get(h) === key) return
     this.cliCommandKeys.set(h, key)
     const plan = await this.parts.updates.cliUpdatePlan(h).catch(() => null)

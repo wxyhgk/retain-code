@@ -31,7 +31,7 @@ export type {
   ToolStopResult,
 } from './session-tools/deps'
 export { combineReportTexts, reportText, sliceReply } from './session-tools/results'
-export { canStop, startLimit, toolAgentStatus } from './session-tools/rules'
+export { canStop, startLimit, toolAgentStatus, type StartCandidate } from './session-tools/rules'
 
 /** Each method is explained where a part implements it. */
 export class SessionTools {

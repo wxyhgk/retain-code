@@ -81,6 +81,7 @@ import type { UsageRow } from '../usage/model'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { WorktreeManager } from '../worktrees/manager'
 import type { BotSessionRef } from '@shared/bots'
+import type { MemoryToolAccess } from '../memory/index-text'
 
 export interface SessionTimings {
   /** 结构、状态、权限等常规补丁的最大推送间隔（毫秒）。 */
@@ -246,7 +247,12 @@ export interface SessionMcp {
     suggests: ServiceSuggestMode,
     plan?: boolean,
     record?: SessionRecord,
+    sessionId?: string,
   ): string
+  /** 判断内置 MCP 的 `memory` 能力组是否已整体禁用（禁用时同步跳过 `<kettu-memory>` 注入）。 */
+  memoryDisabled?(): boolean
+  /** 返回指定会话当前有效启用的记忆 MCP 工具集合；全部关闭时返回 null。 */
+  memoryTools?(sessionId: string): MemoryToolAccess | null
 }
 
 /** Kettu's own slash commands, as sessions use them. */
@@ -297,7 +303,11 @@ export interface SessionRoles {
 export interface SessionMemoryDeps {
   readonly enabled: boolean
   /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
-  index(project: string | null, tools: boolean, botMemory?: boolean): Promise<string>
+  index(
+    project: string | null,
+    tools: boolean | MemoryToolAccess,
+    botMemory?: boolean,
+  ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
   botIndex?(botId: string): Promise<string>
   save(

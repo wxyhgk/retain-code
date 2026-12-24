@@ -264,7 +264,7 @@ export class BotArchive {
 
         // 强制清理未合并/未交付的临时工作树与临时分支，避免烂尾 worktree 残留占盘。
         const shouldDiscardWorktree =
-          req.worktree &&
+          this.parts.deliveries.requestHasWorktree(req) &&
           (!req.delivery ||
             (!botDeliveryMerged(req.delivery) && req.delivery.cleanedAt === undefined))
         let wtResult: 'removed' | 'gone' | 'kept' | 'merged_kept' = 'gone'

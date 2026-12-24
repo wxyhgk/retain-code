@@ -1042,6 +1042,7 @@ export class SessionSwitching {
           this.parts.suggestions.suggestModeFor(record, runtime),
           this.parts.attach.usesPlanTool(record, runtime),
           record,
+          live.id,
         ) ?? '')
     const memory = (await this.parts.attach.memoryFor(live.id, record, tools))?.text ?? null
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null

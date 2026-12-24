@@ -1,8 +1,8 @@
 // @ts-check
 // Follows up route.mjs: a facade such as `sessions.ts` only passes calls on to its parts, so when
 // upstream changes a method's signature the part has the new one and the facade the old. This gives
-// the facade the part's signature wherever the merge changed it, and names in a part's `Pick<...>`
-// of its dependencies those it now uses.
+// the facade the part's signature wherever the merge changed it, passes on the public methods
+// upstream added, and names in a part's `Pick<...>` of its dependencies those it now uses.
 //
 //   node tools/upstream/facades.mjs
 //
@@ -25,10 +25,13 @@ const FACADES = [
   ['src/backend/remote-host/client.ts', 'src/backend/remote-host/client'],
 ]
 
-/** @param {string} file */
-const committed = (file) => {
+/**
+ * @param {string} file
+ * @param {string} [rev]
+ */
+const committed = (file, rev = 'HEAD') => {
   try {
-    return execFileSync('git', ['show', `HEAD:${file}`], {
+    return execFileSync('git', ['show', `${rev}:${file}`], {
       encoding: 'utf8',
       maxBuffer: 1 << 28,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -129,6 +132,30 @@ for (const [facade, folder] of /** @type {[string, string][]} */ (FACADES)) {
         text: `${wanted} {\n    ${how}this.parts.${part}.${method}(${given.join(', ')})\n  }`,
       })
       console.log(`${facade}: ${name}`)
+    }
+  }
+
+  // Public in upstream's class, new in a part, and missing here.
+  const upstream = classesOf(parse(committed(facade.replace('src/backend/', 'src/'), 'MERGE_HEAD')))
+  const manager = parse(text).statements.find(
+    (s) => ts.isClassDeclaration(s) && /this\.parts\./.test(s.getText()),
+  )
+  if (manager && ts.isClassDeclaration(manager)) {
+    const has = new Set(manager.members.map((member) => member.name?.getText()))
+    for (const [name, { node }] of upstream.get(manager.name?.text ?? '') ?? []) {
+      if (has.has(name) || ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Private) continue
+      const owner = [...classOf].find(([, type]) => parts.has(`${type}.${name}`))
+      const target = owner && parts.get(`${owner[1]}.${name}`)
+      if (!owner || !target || target.before) continue
+      const given = target.now.params.map((p) => (p.dotDotDotToken ? '...' : '') + p.name.getText())
+      const quiet = /\): (Promise<)?void>?$/.test(target.now.signature)
+      const at = manager.getEnd() - 1
+      edits.push({
+        from: at,
+        to: at,
+        text: `\n  ${target.now.signature} {\n    ${quiet && !/Promise/.test(target.now.signature) ? '' : 'return '}this.parts.${owner[0]}.${name}(${given.join(', ')})\n  }\n`,
+      })
+      console.log(`${facade}: ${name} added`)
     }
   }
   if (!edits.length) continue

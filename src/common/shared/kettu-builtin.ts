@@ -52,9 +52,16 @@ export const BUILTIN_GROUP_SKILL: Readonly<Partial<Record<KettuBuiltinGroup, str
 }
 
 /** 内置 `kettu-*` Skill 名称到所属内置 MCP 能力组的反向映射。 */
-export const BUILTIN_SKILL_GROUP: Readonly<Record<string, KettuBuiltinGroup>> = Object.fromEntries(
-  Object.entries(BUILTIN_GROUP_SKILL).map(([group, skill]) => [skill, group as KettuBuiltinGroup]),
-)
+export const BUILTIN_SKILL_GROUP: Readonly<Record<string, KettuBuiltinGroup>> = {
+  ...Object.fromEntries(
+    Object.entries(BUILTIN_GROUP_SKILL).map(([group, skill]) => [
+      skill,
+      group as KettuBuiltinGroup,
+    ]),
+  ),
+  // The apps' tools are in the artifacts group, whose own skill is another one.
+  'kettu-apps': 'artifacts',
+}
 
 /** 快捷预设键名：全部开启 / 精简编码 / 极简上下文。 */
 export type BuiltinMcpPresetId = 'full' | 'coding' | 'minimal'

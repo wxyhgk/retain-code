@@ -29,9 +29,10 @@ export class SessionModels {
     >,
   ) {}
 
-  /** Catalog refresh scope key: agent-wide for Codex, per-(agent, folder) for other harnesses. */
+  /** Catalog refresh scope key: agent-wide for Codex and Antigravity, per-(agent, folder) otherwise. */
   private modelCatalogScopeKey(agentId: AgentId, folder: string): string {
-    return harnessOf(agentId) === 'codex'
+    const harness = harnessOf(agentId)
+    return harness === 'codex' || harness === 'antigravity'
       ? agentId
       : `${agentId}\0${pathKey(folder, this.deps.platform)}`
   }
@@ -52,7 +53,8 @@ export class SessionModels {
     if (refreshed && refreshed.config.length > 0) return refreshed.config
     const entry = this.deps.options?.get(record.agentId)
     if (!entry || entry.provisional || entry.config.length === 0) return null
-    if (harnessOf(record.agentId) === 'codex') return entry.config
+    const harness = harnessOf(record.agentId)
+    if (harness === 'codex' || harness === 'antigravity') return entry.config
     const folders = entry.defaults ? Object.keys(entry.defaults) : []
     if (
       folders.length === 0 ||

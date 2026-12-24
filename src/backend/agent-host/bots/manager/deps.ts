@@ -118,7 +118,7 @@ export interface BotSessionBridge {
     bot: BotSessionRef
     /** Authoritative origin attribution for the work session's opening prompt. */
     from?: FromSession
-  }): Promise<{ sessionId: string; branch: string | null }>
+  }): Promise<{ sessionId: string; branch: string | null; worktree?: boolean }>
   /** Sends user or Kettu system content to a local session. */
   sendMessage(
     sessionId: string,
@@ -319,6 +319,11 @@ export interface BotSessionBridge {
   pendingTargetAsks?(botId: string): BotGrantAsk[]
   /** The change a local work session made in its worktree; null without a worktree. */
   botWorkChange?(sessionId: string): Promise<BotWorkChange | null>
+  /**
+   * Whether a local session owns an active worktree ('active'), previously owned a removed one
+   * ('removed'), ran without a worktree ('none'), or does not exist.
+   */
+  worktreeState?(sessionId: string): 'active' | 'removed' | 'none' | null
   /** Read-only check for whether a local work session's worktree is cleanly merged. */
   isBotWorktreeMerged?(sessionId: string): Promise<boolean>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */

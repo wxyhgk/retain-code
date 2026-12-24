@@ -37,6 +37,7 @@ import { fromDevice } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { isMemoryToolName } from '../memory/tools'
 
 /** How long a web page has to say what its browser keeps of the settings. */
 const PAGE_SETTINGS_MS = 4_000
@@ -325,6 +326,7 @@ export class HostSettingsAccess {
       JSON.stringify(previous.marketplace.disabledBuiltinSkills ?? []) !==
       JSON.stringify(next.marketplace.disabledBuiltinSkills ?? [])
     ) {
+      void this.parts.service.artifactService.notifyBuiltinConfigChanged()
       void this.parts.market.ownSkillsChanged()
     }
     if (
@@ -335,6 +337,16 @@ export class HostSettingsAccess {
     ) {
       void this.parts.service.artifactService.notifyBuiltinConfigChanged()
       void this.parts.market.ownSkillsChanged()
+      const prevMemGroup = previous.mcp.kettu.disabledGroups?.includes('memory') === true
+      const nextMemGroup = next.mcp.kettu.disabledGroups?.includes('memory') === true
+      const prevMemTools = (previous.mcp.kettu.disabledTools ?? []).filter(isMemoryToolName).sort()
+      const nextMemTools = (next.mcp.kettu.disabledTools ?? []).filter(isMemoryToolName).sort()
+      if (
+        prevMemGroup !== nextMemGroup ||
+        JSON.stringify(prevMemTools) !== JSON.stringify(nextMemTools)
+      ) {
+        this.core.sessions.memorySwitched()
+      }
     }
     this.parts.market.countCommunity(previous.marketplace, next.marketplace)
     if (JSON.stringify(previous.webhookRoute) !== JSON.stringify(next.webhookRoute)) {

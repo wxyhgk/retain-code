@@ -493,7 +493,7 @@ export class HostSessions {
         toolsChanged: (sessionId) => {
           void this.parts.service.artifactService.notifySessionToolsChanged(sessionId)
         },
-        guide: (agentId, suggests, plan = true, record) => {
+        guide: (agentId, suggests, plan = true, record, sessionId) => {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
@@ -503,8 +503,11 @@ export class HostSessions {
             listing,
             suggests,
             plan,
+            sessionId,
           )
         },
+        memoryDisabled: () => this.parts.service.artifactService.isMemoryGroupDisabled(),
+        memoryTools: (sessionId) => this.parts.service.artifactService.memoryAccessFor(sessionId),
         turnEnded: (sessionId) => {
           this.parts.artifacts.artifacts.stopUsing(sessionId)
           this.parts.computer.computer?.turnEnded(sessionId)

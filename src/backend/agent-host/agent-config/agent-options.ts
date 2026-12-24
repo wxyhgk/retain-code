@@ -23,7 +23,7 @@ import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import { JsonFile, type LogFn } from '../storage'
-import { hasEmptyAgyModelTable } from '../acp/agy-model'
+import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from '../acp/agy-model'
 
 export interface CachedAgentCommands {
   /** Last observed agent-native slash commands for this agent (fallback for new/scratch folders). */
@@ -485,16 +485,20 @@ export class AgentOptionsStore {
     folderKey?: string,
     modelLevels?: Readonly<Record<string, ConfigOption | null>>,
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
+    options?: { allowAgyShrink?: boolean },
   ): ReplacedValue[] {
     if (config.length === 0) return []
     const current = this.byAgent.get(agentId)
-    // Transient network errors can cause Antigravity `session/new` to return a degraded
-    // mode-only config without models; never let it wipe an existing cached model catalog.
+    // Transient network or upstream model-table errors can cause Antigravity `session/new` to
+    // return a degraded mode-only config or a single-model fallback (e.g. Hydrogen-only); never
+    // let it wipe an existing cached multi-model catalog unless a switch or downgrade allows it.
     if (
       harnessOf(agentId) === 'antigravity' &&
       current &&
       hasModelOption(current.config) &&
-      (hasEmptyAgyModelTable(config, { requireModelOption: true }) || !hasModelOption(config))
+      (hasEmptyAgyModelTable(config, { requireModelOption: true }) ||
+        !hasModelOption(config) ||
+        (!options?.allowAgyShrink && isSuspiciousAgyModelShrink(current.config, config)))
     ) {
       return []
     }
@@ -560,6 +564,17 @@ export class AgentOptionsStore {
   ): void {
     const current = this.byAgent.get(agentId)
     if (current) {
+      // Do not let an old pre-upgrade session update or a transient degraded Antigravity response
+      // clobber an existing cached model catalog with an empty or single-model fallback list.
+      if (
+        harnessOf(agentId) === 'antigravity' &&
+        hasModelOption(current.config) &&
+        (hasEmptyAgyModelTable(config, { requireModelOption: true }) ||
+          !hasModelOption(config) ||
+          isSuspiciousAgyModelShrink(current.config, config))
+      ) {
+        return
+      }
       // The models it lists are what the agent offers now; the values stay its own.
       const hadSpeed = Boolean(findSpeedOption(current.config))
       this.put(
