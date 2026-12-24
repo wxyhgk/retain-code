@@ -302,7 +302,9 @@ export class SessionRemoval {
         projects.find(projectPath) ??
         (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
       // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
-      if (!owner && !this.parts.worktrees.isScratchRecord(record) && record.origin !== 'bot_work') {
+      const isBotNonProject =
+        record.origin === 'bot_work' || (record.origin === 'routine' && record.bot !== undefined)
+      if (!owner && !this.parts.worktrees.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       } else if (
         owner &&
@@ -324,7 +326,8 @@ export class SessionRemoval {
       if (
         !listed &&
         !this.parts.worktrees.isScratchRecord(record) &&
-        record.origin !== 'bot_work'
+        record.origin !== 'bot_work' &&
+        !(record.origin === 'routine' && record.bot !== undefined)
       ) {
         await this.deps.projects.add(projectPath)
       }

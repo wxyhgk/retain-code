@@ -57,6 +57,7 @@ export class SessionSends {
         'send messages to',
       )
       let bot: FromBot | undefined
+      let ownWorkBot: FromBot | undefined
       let remoteBotSession: ToolSession | null = null
       let remoteWantedLevel: BotGrantLevel = 'read'
       let remoteOrigin: ToolSessionOrigin | undefined
@@ -81,7 +82,14 @@ export class SessionSends {
           'send',
           remoteWantedLevel,
         )
-        if (level !== null) bot = this.fromBot(botId, level)
+        if (level !== null) {
+          bot = this.fromBot(botId, level)
+        } else if (session.origin === 'bot_work' && session.botId === botId) {
+          ownWorkBot = this.fromBot(
+            botId,
+            this.parts.bots.botLevelFor(caller, session, remoteHost) ?? 'commands',
+          )
+        }
       }
       const allowBotNow = Boolean(bot && ownerDirect && bot.level !== 'read')
       // 鉴权通过后、实际跨主机投递前，若目标可能是本机 Bot 派发的远端工作会话，显式重新武装任务状态。
@@ -92,6 +100,7 @@ export class SessionSends {
         const reportFlag =
           this.deps.botReportsWorkTo?.(remoteHost.hostId, sid, ownerId) === true ? false : reported
         const useNow = activeBot ? urgent && ownerDirect && activeBot.level !== 'read' : urgent
+        const attributedBot = activeBot ?? ownWorkBot
         try {
           return await this.deps.dispatcher!.sendRemoteFromTool({
             originSessionId: ownerId,
@@ -100,7 +109,8 @@ export class SessionSends {
             text: value,
             now: useNow,
             report: reportFlag,
-            ...(activeBot ? { bot: activeBot } : {}),
+            ...(attributedBot ? { bot: attributedBot } : {}),
+            ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
           })
         } catch (error) {
           await rearmed?.rollback().catch(() => {})
@@ -297,6 +307,10 @@ export class SessionSends {
       this.deps.botReportsWorkTo?.(null, session.id, ownerId) === true
         ? false
         : reported
+    const ownWorkBot =
+      botId && session.origin === 'bot_work' && session.botId === botId
+        ? this.fromBot(botId, this.parts.bots.botLevelFor(caller, session, null) ?? 'commands')
+        : undefined
     let delivery: ToolDelivery
     try {
       delivery = await this.deps.send(
@@ -306,6 +320,7 @@ export class SessionSends {
           sessionId: ownerId,
           title: caller.external ? caller.external.label : this.deps.name(caller.sessionId),
           ...(localReportFlag ? {} : { report: false }),
+          ...(ownWorkBot ? { bot: ownWorkBot } : {}),
         },
         urgent,
       )

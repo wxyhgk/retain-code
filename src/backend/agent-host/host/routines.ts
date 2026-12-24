@@ -85,6 +85,23 @@ export class HostRoutines {
         const projectPath = this.core.sessions.sessionProject(sessionId)
         return projectPath === null ? null : (this.core.projects.find(projectPath)?.path ?? null)
       },
+      sessionBot: (sessionId) => {
+        const botId =
+          this.parts.bots.bots.botIdOfChat(sessionId) ??
+          this.parts.bots.bots.botIdOfMainSession(sessionId)
+        if (!botId) return null
+        return this.core.sessions.isExternalBotSession(sessionId) ? null : botId
+      },
+      listBots: async () =>
+        (await this.parts.bots.bots.list()).bots.map((bot) => ({
+          id: bot.id,
+          handle: bot.handle,
+          name: bot.name,
+          agentId: bot.agentId,
+          model: bot.model,
+          effort: bot.effort,
+        })),
+      canSeeBot: (sessionId, botId) => this.parts.bots.bots.canSeeBot(sessionId, botId),
       project: async (value) => {
         const found = this.core.projects.find(value)
         if (found) return found.path
@@ -133,6 +150,7 @@ export class HostRoutines {
           this.parts.providers.agentProviders?.isOfficialDisabled(agentId) ?? false,
       },
       bots: {
+        resolveAgent: (botId, routine) => this.parts.bots.bots.resolveRoutineAgent(botId, routine),
         prepareRun: (botId, routine) => this.parts.bots.bots.prepareRoutineRun(botId, routine),
         recordRun: (params) => this.parts.bots.bots.recordRoutineRun(params),
         notifyRunEnded: (botId, routine, run) =>

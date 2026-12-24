@@ -268,19 +268,22 @@ export class SessionCreate {
         : params.bot?.sourceKind === 'handoff' && params.permissionMode === 'full-access'
           ? 'full-access'
           : null
+    const botLevel: BotGrantLevel | undefined =
+      params.bot !== undefined
+        ? explicitBotReadOnly
+          ? 'read'
+          : ownerBotTier !== null
+            ? grantLevelOfWorkflowPermission(ownerBotTier)
+            : params.scope
+              ? grantLevelOfScope(params.scope.level)
+              : 'read'
+        : undefined
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (existingWorktree !== undefined) {
       worktree = cloneWorktreeRecord(existingWorktree)
     } else if (params.bot !== undefined) {
-      const botLevel: BotGrantLevel = explicitBotReadOnly
-        ? 'read'
-        : ownerBotTier !== null
-          ? grantLevelOfWorkflowPermission(ownerBotTier)
-          : params.scope
-            ? grantLevelOfScope(params.scope.level)
-            : 'read'
-      if (botWorktreeForLevel(botLevel, { extraFolder: params.registerProject === false })) {
+      if (botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false })) {
         const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
         worktree = await this.parts.worktrees.createBotWorktree(
           projectPath,
@@ -458,7 +461,7 @@ export class SessionCreate {
     if (prompt) {
       const from =
         params.from ??
-        (params.bot ? this.parts.botCopies.botWorkFromSession(params.bot) : undefined)
+        (params.bot ? this.parts.botCopies.botWorkFromSession(params.bot, botLevel) : undefined)
       live.first = {
         content: prompt,
         entryId: this.parts.prompts.addPrompt(
@@ -922,7 +925,7 @@ export class SessionCreate {
     if (params.signal?.aborted) throw routineStartCancelled()
     const projectPath = await projects.resolveDirectory(params.projectPath)
     if (params.signal?.aborted) throw routineStartCancelled()
-    if (!scratch.contains(projectPath)) {
+    if (!scratch.contains(projectPath) && params.registerProject !== false) {
       await projects.add(projectPath)
       if (params.signal?.aborted) throw routineStartCancelled()
     }
@@ -948,7 +951,8 @@ export class SessionCreate {
       }
     }
     const now = this.core.now()
-    const projectOwner = this.parts.projects.projectOwnerOf(projectPath)
+    const projectOwner =
+      params.registerProject === false ? undefined : this.parts.projects.projectOwnerOf(projectPath)
     const resolvedProvider = this.parts.providers.resolveInitialProvider(
       params.agentId,
       params.provider,

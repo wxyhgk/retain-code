@@ -54,6 +54,7 @@ import { canSend, isExternalBotSource } from './records'
 import { isConversationEntry } from './thread-entries'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import type { FromSession } from '@shared/thread'
 
 export class BotSessions {
   constructor(
@@ -306,6 +307,8 @@ export class BotSessions {
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
+    /** Authoritative origin attribution for the work session's opening prompt. */
+    from?: FromSession
   }): Promise<{ sessionId: string; branch: string | null }> {
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId)) {
@@ -379,7 +382,7 @@ export class BotSessions {
     const requestedMode = params.mode ?? null
     this.parts.startOptions.configureBotLevel(live, params.agentId, level, requestedMode)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
-    const fromBot = this.parts.botCopies.botWorkFromSession(params.bot)
+    const fromBot = params.from ?? this.parts.botCopies.botWorkFromSession(params.bot, level)
     live.first = {
       content,
       entryId: this.parts.prompts.addPrompt(live, content, now, fromBot),

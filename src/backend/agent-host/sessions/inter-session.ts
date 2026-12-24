@@ -36,6 +36,7 @@ export class InterSessionMessages {
       SessionParts,
       | 'botContext'
       | 'botCopies'
+      | 'botSessions'
       | 'cancel'
       | 'compact'
       | 'plans'
@@ -261,8 +262,17 @@ export class InterSessionMessages {
     }
     const batchIds = new Set(batch.map((item) => item.id))
     const bot = batch[0]!.from?.bot
-    const plan = bot ? this.parts.startTool.botTurnPlan(live, bot.level) : null
-    if (bot && plan === null) {
+    // A Bot's own read-only (`bot_private`) work session already runs under the Bot's own scope;
+    // carrying `from.bot` for attribution must not trigger user-session mode clamping.
+    const needsBotClamp =
+      bot !== undefined &&
+      !(
+        live.record.origin === 'bot_work' &&
+        live.record.bot?.botId === bot.id &&
+        this.parts.botSessions.isBotWorkReadOnly(live.id)
+      )
+    const plan = needsBotClamp ? this.parts.startTool.botTurnPlan(live, bot.level) : null
+    if (needsBotClamp && plan === null) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
       this.syncPendingInterSessionView(live)
@@ -434,7 +444,15 @@ export class InterSessionMessages {
     if (!this.canSteerInterSession(live)) return
     const batch = this.takeInterSessionBatch(live)
     // A Bot's message never joins the user's turn; it waits for a turn of its own.
-    if (batch.length === 0 || batch[0]!.from?.bot) return
+    const firstBot = batch[0]?.from?.bot
+    const waitsForOwnBotTurn =
+      firstBot !== undefined &&
+      !(
+        live.record.origin === 'bot_work' &&
+        live.record.bot?.botId === firstBot.id &&
+        this.parts.botSessions.isBotWorkReadOnly(live.id)
+      )
+    if (batch.length === 0 || waitsForOwnBotTurn) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'
     try {

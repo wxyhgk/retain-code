@@ -47,6 +47,7 @@ export class SessionReads {
     private readonly deps: Pick<
       SessionToolsDeps,
       | 'agentLabel'
+      | 'botFolderWork'
       | 'choices'
       | 'dispatcher'
       | 'history'
@@ -114,7 +115,9 @@ export class SessionReads {
       (projectFilter === undefined && caller.external !== undefined && caller.project === '') ||
       (projectFilter === undefined &&
         !caller.external &&
-        this.deps.info(caller.sessionId)?.origin === 'bot_main')
+        (this.deps.info(caller.sessionId)?.origin === 'bot_main' ||
+          (this.deps.info(caller.sessionId)?.origin === 'routine' &&
+            this.deps.botFolderWork?.(caller.sessionId) === true)))
     ) {
       source = this.deps.listAll ? this.deps.listAll() : this.deps.list(caller.project)
       showProject = true

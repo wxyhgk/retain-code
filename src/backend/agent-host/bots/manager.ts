@@ -975,6 +975,17 @@ export class BotManager {
     return this.parts.archive.removeEndedRequestsForSession(hostId, sessionId, excludeIds)
   }
 
+  resolveRoutineAgent(
+    botId: string,
+    routine: Pick<Routine, 'agentId' | 'options' | 'inheritBotAgent'>,
+  ): { agentId: AgentId; model: string | null } | null {
+    return this.parts.routines.resolveRoutineAgent(botId, routine)
+  }
+
+  workFrom(botRef: BotSessionRef, level?: BotGrantLevel): FromSession | null {
+    return this.parts.levels.workFrom(botRef, level)
+  }
+
   prepareRoutineRun(
     botId: string,
     routine: Routine,
@@ -983,11 +994,19 @@ export class BotManager {
         ok: true
         scope: PermissionScope
         prompt: string
-        agentId?: AgentId
+        agentId: AgentId
+        options: Record<string, string | boolean>
+        model: string | null
+        effort: string | null
         worktree: boolean
+        workspace: boolean
+        workspaceDir?: string
+        registerProject: boolean
+        timeLimitMinutes: number
+        botTimeLimitMinutes: number | null
         bot: BotSessionRef
       }
-    | { ok: false; reason: string }
+    | { ok: false; reason: string; skipReason?: RoutineRun['reason'] }
   > {
     return this.parts.routines.prepareRoutineRun(botId, routine)
   }
@@ -1000,6 +1019,9 @@ export class BotManager {
     projectPath: string
     scope: PermissionScope
     agentId: AgentId
+    model?: string | null
+    effort?: string | null
+    workspace?: boolean
     worktree?: boolean
     branch?: string | null
     /** The Bot reference the run's session carries; its request ID names the ledger row. */

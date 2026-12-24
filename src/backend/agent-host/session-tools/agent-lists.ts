@@ -47,7 +47,9 @@ export class AgentLists {
     const callerInfo = this.deps.info(caller.sessionId)
     // A Bot's sessions see only the computers, projects and folders it is granted.
     const botMainId =
-      (callerInfo?.origin === 'bot_main' || callerInfo?.origin === 'bot_work') &&
+      (callerInfo?.origin === 'bot_main' ||
+        callerInfo?.origin === 'bot_work' ||
+        callerInfo?.origin === 'routine') &&
       this.deps.botIdOfSession &&
       this.deps.botTargets
         ? this.deps.botIdOfSession(caller.sessionId)

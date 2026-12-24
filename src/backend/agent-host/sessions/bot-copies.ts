@@ -44,12 +44,17 @@ export class BotCopies {
 
   /** Builds `FromSession` metadata for prompts initiated by a Bot inside its work session. */
   botWorkFromSession(bot: BotSessionRef, level: BotGrantLevel = 'commands'): FromSession {
-    const resolved = this.deps.botWorkFrom?.(bot.botId)
+    // Only query local BotManager when the Bot lives on this host; a remote Bot may share a raw
+    // botId with a synced local Bot and must never inherit local Bot metadata.
+    const resolved = bot.homeHostId == null ? this.deps.botWorkFrom?.(bot, level) : null
     if (resolved) return resolved
     const label = bot.botName || bot.botHandle || bot.botId
     return {
       sessionId: '',
       title: label,
+      ...(typeof bot.homeHostId === 'string' && bot.homeHostId.length > 0
+        ? { hostId: bot.homeHostId }
+        : {}),
       bot: {
         id: bot.botId,
         name: label,

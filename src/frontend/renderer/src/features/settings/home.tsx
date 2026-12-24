@@ -76,7 +76,11 @@ function Links({
         name={section.title}
         right={
           section.mark ? (
-            <span className="kettu-settings__state" data-tone="attention" title={section.mark}>
+            <span
+              className="kettu-settings__state"
+              data-tone={section.markTone ?? 'attention'}
+              title={section.mark}
+            >
               {section.mark}
             </span>
           ) : (

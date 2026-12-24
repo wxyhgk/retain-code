@@ -239,6 +239,8 @@ export class BotDispatch {
           ...(parent.source.senderLabel ? { senderLabel: parent.source.senderLabel } : {}),
           ...(parent.source.webhookId ? { webhookId: parent.source.webhookId } : {}),
           ...(parent.source.handoffId ? { handoffId: parent.source.handoffId } : {}),
+          ...(parent.source.routineId ? { routineId: parent.source.routineId } : {}),
+          ...(parent.source.runId ? { runId: parent.source.runId } : {}),
         }
       : params.source
     const fromMain = !parent && (!source || source.kind === 'main')
@@ -661,6 +663,7 @@ export class BotDispatch {
       title,
       prompt,
       source: params.source ?? { kind: 'main' },
+      ...(parent ? { parentRequestId: parent.id } : {}),
       ...(handedOff ? { handedOff: true as const } : {}),
       ...trail,
       targetHostId: null,

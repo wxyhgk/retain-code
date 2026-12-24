@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
+import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
@@ -60,6 +61,7 @@ import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
+import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import {
   openAgentSettings,
@@ -1587,12 +1589,20 @@ export function useBrowserSection(): SectionDef {
       render: () => <AllowedSiteRow site={site} onRemove={() => remove(site.origin)} />,
     })),
   ]
+  const extUpdateStatus = useBrowserExtensionUpdatesStore((s) => s.status)
+  const extOffer = !isWeb ? deriveBrowserExtensionUpdateOffer(extUpdateStatus) : null
   return {
     id: 'browser',
     title: t('sections.browser'),
     // The web client shows only the links rows: the built-in browser runs in the desktop app.
     description: isWeb ? t('pages.browserWeb') : t('pages.browser'),
     icon: Globe02Icon,
+    ...(extOffer
+      ? {
+          mark: t('browser.engine.extensionUpdateNavHint', { version: extOffer.version }),
+          markTone: 'info' as const,
+        }
+      : {}),
     rows,
   }
 }
@@ -1603,6 +1613,8 @@ export function useUpdatesSection(): SectionDef {
   // This app's releases have one channel and one source; Kettu on a connected host has its choices.
   const ours = useUpdatesStore((s) => isProductRelease(s.status?.current ?? ''))
   const fleet = useFleetCombinedView()
+  const extUpdateStatus = useBrowserExtensionUpdatesStore((s) => s.status)
+  const hasExtUpdate = !isWeb && deriveBrowserExtensionUpdateOffer(extUpdateStatus) !== null
   const updatable = useHostHas('updates')
   const githubOnly = useGitHubOnly()
   const cloudOffHere = useCloudOffHere()
@@ -1616,7 +1628,7 @@ export function useUpdatesSection(): SectionDef {
       ).length
     : 0
   const availableCount = !isWeb
-    ? fleet.combined.totalTriggerable
+    ? fleet.combined.totalTriggerable + (hasExtUpdate ? 1 : 0)
     : statusKind === 'available' || statusKind === 'ready'
       ? 1
       : 0

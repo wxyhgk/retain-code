@@ -43,6 +43,9 @@ import { startModeIn } from '../../agent-config/agent-options'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import type { FromSession } from '@shared/thread'
+import { botRequestChatSession } from '@shared/bots'
+import { cleanText } from './helpers'
 
 /** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
@@ -187,6 +190,36 @@ export class BotLevels {
   senderOf(botId: string): { name: string; avatar: BotAvatar } | null {
     const bot = this.core.bots.get(botId)
     return bot ? { name: bot.name, avatar: bot.avatar } : null
+  }
+
+  /** Resolves authoritative `FromSession` metadata for prompts attributed to a Bot's work session. */
+  workFrom(botRef: BotSessionRef, level?: BotGrantLevel): FromSession | null {
+    const bot = this.core.bots.get(botRef.botId)
+    if (!bot) return null
+    const request = botRef.requestId ? this.core.requests.get(botRef.requestId) : undefined
+    const resolvedLevel: BotGrantLevel =
+      level ?? request?.level ?? (request ? grantLevelOfScope(request.scope.level) : 'commands')
+    return this.buildWorkFrom(bot, request, resolvedLevel)
+  }
+
+  buildWorkFrom(bot: Bot, request: BotRequest | undefined, level: BotGrantLevel): FromSession {
+    const chatSessionId =
+      (request ? botRequestChatSession(bot, request) : null) ?? bot.mainSessionId ?? ''
+    const chat = chatSessionId ? botChatOfSession(bot, chatSessionId) : null
+    const title =
+      cleanText(chat?.title) ??
+      (chatSessionId ? cleanText(this.deps.sessions.sessionTitle?.(chatSessionId)) : null) ??
+      bot.name
+    return {
+      sessionId: chatSessionId,
+      title,
+      bot: {
+        id: bot.id,
+        name: bot.name,
+        avatar: bot.avatar,
+        level,
+      },
+    }
   }
 
   /**

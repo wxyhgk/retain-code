@@ -804,8 +804,9 @@ export function sessionToolsForRole(params: {
   origin: ToolSessionOrigin | null
   isDerived: boolean
   routineAllowSubsessions?: boolean
+  isBotRoutine?: boolean
 }): Tool[] {
-  const { origin, isDerived, routineAllowSubsessions } = params
+  const { origin, isDerived, routineAllowSubsessions, isBotRoutine } = params
   // Leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
   if (isDerived && origin !== 'bot_work' && origin !== 'bot_main') {
     return SESSION_TOOLS.filter((tool) => CHILD_SESSION_TOOL_NAMES.has(tool.name))
@@ -816,13 +817,15 @@ export function sessionToolsForRole(params: {
       (tool) => tool.name !== 'start_session' && !BOT_MAIN_ONLY_TOOLS.has(tool.name),
     )
   }
+  const botRoutineDispatch =
+    origin === 'routine' && routineAllowSubsessions === true && isBotRoutine === true
   // 来源未知时（如共享目录授权或 Marketplace 页面）保留完整声明。
-  if (origin !== null && origin !== 'bot_main' && origin !== 'bot_work') {
+  if (origin !== null && origin !== 'bot_main' && origin !== 'bot_work' && !botRoutineDispatch) {
     return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
       tool.name === 'start_session' ? START_OUTSIDE_BOTS : tool,
     )
   }
-  if (origin === 'bot_work') {
+  if (origin === 'bot_work' || botRoutineDispatch) {
     return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name))
   }
   return SESSION_TOOLS

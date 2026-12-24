@@ -116,6 +116,8 @@ export interface BotSessionBridge {
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
+    /** Authoritative origin attribution for the work session's opening prompt. */
+    from?: FromSession
   }): Promise<{ sessionId: string; branch: string | null }>
   /** Sends user or Kettu system content to a local session. */
   sendMessage(

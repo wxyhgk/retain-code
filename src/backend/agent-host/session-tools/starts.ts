@@ -122,8 +122,10 @@ export class SessionStarts {
       callerInfo?.origin === 'bot_main' && this.deps.botDispatch && this.deps.botIdOfSession
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
+    const isBotRoutineFolder =
+      callerInfo?.origin === 'routine' && callerInfo.routineAllowSubsessions === true
     const botFolderId =
-      callerInfo?.origin === 'bot_work' &&
+      (callerInfo?.origin === 'bot_work' || isBotRoutineFolder) &&
       this.deps.botDispatch &&
       this.deps.botIdOfSession &&
       this.deps.botFolderWork?.(caller.sessionId) === true
@@ -134,11 +136,14 @@ export class SessionStarts {
       botMainId === null && botFolderId === null,
       caller,
     )
-    // Work in the Bot's own folder goes to a project through the same path as the main chat.
+    // Work in the Bot's own folder goes to a project through the same path as the main chat;
+    // a Bot workspace Routine always routes through botDispatch so Bot grants and limits apply.
     const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
     const botDispatchId =
       botMainId ??
-      (botFolderId !== null && (remoteHost !== null || hasExplicitProject) ? botFolderId : null)
+      (botFolderId !== null && (isBotRoutineFolder || remoteHost !== null || hasExplicitProject)
+        ? botFolderId
+        : null)
 
     if (repositories && explicitWorktreeFalse) {
       throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
@@ -179,8 +184,12 @@ export class SessionStarts {
     const effectiveWorktree = useWorktree || repositories !== undefined
 
     // A started session may not start another, which rules out loops across hosts; a Bot work
-    // session may start only a local sub-session in its own project.
-    if (callerInfo?.origin === 'bot_work') {
+    // session (or Bot-bound Routine in a project) may start only a local sub-session in that project.
+    const isProjectBotRoutine =
+      callerInfo?.origin === 'routine' &&
+      this.deps.botIdOfSession?.(caller.sessionId) !== null &&
+      this.deps.botIdOfSession?.(caller.sessionId) !== undefined
+    if (callerInfo?.origin === 'bot_work' || isProjectBotRoutine) {
       if (remoteHost !== null || projectParam !== undefined) {
         throw new SessionToolError(
           'not_allowed',

@@ -70,6 +70,7 @@ import { useSharingStore } from '@renderer/stores/sharing'
 import { useSignInsStore } from '@renderer/stores/sign-ins'
 import { loadSiteIcons } from '@renderer/stores/site-icons'
 import { useThemesStore } from '@renderer/stores/themes'
+import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
@@ -104,6 +105,11 @@ const UpdateDialog = lazy(() =>
 const ReleaseNotesDialog = lazy(() =>
   import('@renderer/features/updates/release-notes-dialog').then((m) => ({
     default: m.ReleaseNotesDialog,
+  })),
+)
+const BrowserExtensionUpdateDialog = lazy(() =>
+  import('@renderer/features/updates/browser-extension-update-dialog').then((m) => ({
+    default: m.BrowserExtensionUpdateDialog,
   })),
 )
 const CommandConfirmDialog = lazy(() =>
@@ -224,6 +230,9 @@ export function App() {
   const installMounted = useInstallWindow((s) => s.mounted)
   const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
   const releaseNotesMounted = useMountedOnce(useUpdatesStore((s) => s.releaseNotesTarget !== null))
+  const browserExtUpdateMounted = useMountedOnce(
+    useBrowserExtensionUpdatesStore((s) => !isWeb && s.dialogOpen),
+  )
   const commandConfirmMounted = useMountedOnce(useCommandQuestion((s) => s.question !== null))
   const artifactDialogsMounted = useMountedOnce(useArtifactsStore((s) => s.dialog !== null))
   const appDialogsMounted = useMountedOnce(useAppDialog((s) => s.dialog !== null))
@@ -335,6 +344,11 @@ export function App() {
         {releaseNotesMounted && (
           <Suspense fallback={null}>
             <ReleaseNotesDialog />
+          </Suspense>
+        )}
+        {!isWeb && browserExtUpdateMounted && (
+          <Suspense fallback={null}>
+            <BrowserExtensionUpdateDialog />
           </Suspense>
         )}
         {commandConfirmMounted && (

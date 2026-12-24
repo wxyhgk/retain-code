@@ -40,6 +40,9 @@ import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 import { isQueuedResume } from './resumes'
 import { targetPolicy } from './targets'
+import { cleanText } from './helpers'
+import os from 'node:os'
+import type { FromSession } from '@shared/thread'
 
 /** 检查本地 Agent 目标模型所受约束的套餐窗口是否已达 90% 无人值守保护阈值。 */
 function highPlanUsage(
@@ -82,6 +85,7 @@ export class BotQueue {
       BotManagerDeps,
       | 'agentOptions'
       | 'agents'
+      | 'hostName'
       | 'isOfficialDisabled'
       | 'log'
       | 'refreshAgentLimits'
@@ -484,6 +488,7 @@ export class BotQueue {
     request.worktree = useWorktree
     const launchRequestedMode =
       botRef.sourceKind === 'main' ? (request.requestedMode ?? null) : null
+    const workFrom = this.parts.levels.buildWorkFrom(bot, request, level)
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     try {
@@ -518,6 +523,7 @@ export class BotQueue {
             : {}),
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
           bot: botRef,
+          from: workFrom,
         })
         request.sessionId = created.sessionId
         request.branch = created.branch
@@ -534,6 +540,11 @@ export class BotQueue {
             : level === 'full'
               ? ('full-access' as const)
               : undefined
+        const localHostName = cleanText(this.deps.hostName()) ?? os.hostname()
+        const remoteFrom: FromSession = {
+          ...workFrom,
+          ...(localHostName ? { hostName: localHostName } : {}),
+        }
         const remoteRes = await this.parts.targets.callRemote({
           kind: 'dispatch_session',
           hostId: request.targetHostId,
@@ -554,6 +565,7 @@ export class BotQueue {
             : {}),
           ...(request.extraFolder ? { extraFolder: true } : {}),
           bot: botRef,
+          from: remoteFrom,
           ...(useWorktree
             ? {
                 context: deliveryContext({

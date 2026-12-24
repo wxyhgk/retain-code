@@ -80,6 +80,7 @@ import type { AntigravitySubagentUsageTarget } from '../usage/antigravity-subage
 import type { UsageRow } from '../usage/model'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { WorktreeManager } from '../worktrees/manager'
+import type { BotSessionRef } from '@shared/bots'
 
 export interface SessionTimings {
   /** 结构、状态、权限等常规补丁的最大推送间隔（毫秒）。 */
@@ -554,7 +555,7 @@ export interface SessionManagerDeps {
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
-  botWorkFrom?(botId: string): FromSession | null
+  botWorkFrom?(bot: BotSessionRef, level?: BotGrantLevel): FromSession | null
   /** Default visibility for a Bot's new project work sessions (`bot_private` or `project`). */
   botDefaultWorkVisibility?(botId: string): BotWorkVisibility
   /** Notifies BotManager when a local `bot_work` session's visibility changes in place. */

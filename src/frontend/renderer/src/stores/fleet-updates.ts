@@ -7,6 +7,10 @@ import { useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  deriveBrowserExtensionUpdateOffer,
+  type BrowserExtensionUpdateStatus,
+} from '@shared/browser-extension-updates'
+import {
   deriveFleetCombinedView,
   deriveFleetHarnessSummary,
   fleetHarnessHostKey,
@@ -75,6 +79,10 @@ import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { clockTime, subscribeClock } from '@renderer/lib/use-now'
 import { checkHostAgentUpdates, usableAgents, useAgentsStore } from './agents'
+import {
+  checkBrowserExtensionUpdates,
+  useBrowserExtensionUpdatesStore,
+} from './browser-extension-updates'
 import { syncHostScopeAgents } from './host-scope'
 import { updateSshHost, useHostsStore } from './hosts'
 import {
@@ -1638,6 +1646,9 @@ export async function checkAllFleetUpdates(): Promise<void> {
         .getState()
         .checkUpdates()
         .catch(() => {}),
+      ...(useBrowserExtensionUpdatesStore.getState().status?.hasOfflineExtension
+        ? [checkBrowserExtensionUpdates().catch(() => {})]
+        : []),
       ...online.map(async (host) => {
         const harnessCheck = checkHostAgentUpdates(host.id)
           .then((statuses) => {
@@ -2447,12 +2458,14 @@ export interface FleetSidebarState {
   batchActive: boolean
   pendingConfirmHarnesses: Record<string, true>
   lastCheckedAt: number | null
+  browserExtension: BrowserExtensionUpdateStatus | null
 }
 
 /** Combined reactive view across Kettu client updates and cross-host harness updates. */
 export function useFleetCombinedView(): FleetSidebarState {
   const summary = useFleetSummary()
   const harnesses = useFleetHarnessSummary()
+  const browserExtension = useBrowserExtensionUpdatesStore((s) => s.status)
   const {
     dismissedKey,
     dismissedTaskIds,
@@ -2474,16 +2487,26 @@ export function useFleetCombinedView(): FleetSidebarState {
     s.status?.state.kind === 'idle' ? s.status.state.checkedAt : null,
   )
 
-  const combined = useMemo(
-    () =>
-      deriveFleetCombinedView(summary, harnesses, {
-        dismissedKey,
-        dismissedTaskIds,
-        batchActive,
-        pendingConfirmKeys: Object.keys(pendingConfirmHarnesses),
-      }),
-    [summary, harnesses, dismissedKey, dismissedTaskIds, batchActive, pendingConfirmHarnesses],
-  )
+  const combined = useMemo(() => {
+    const extOffer = deriveBrowserExtensionUpdateOffer(browserExtension)
+    return deriveFleetCombinedView(summary, harnesses, {
+      dismissedKey,
+      dismissedTaskIds,
+      batchActive,
+      pendingConfirmKeys: Object.keys(pendingConfirmHarnesses),
+      browserExtension: extOffer
+        ? { version: extOffer.version, dismissed: extOffer.skipped }
+        : null,
+    })
+  }, [
+    summary,
+    harnesses,
+    browserExtension,
+    dismissedKey,
+    dismissedTaskIds,
+    batchActive,
+    pendingConfirmHarnesses,
+  ])
 
   const lastCheckedAt = useMemo(() => {
     let latest = storeLastCheckedAt
@@ -2505,6 +2528,7 @@ export function useFleetCombinedView(): FleetSidebarState {
     batchActive,
     pendingConfirmHarnesses,
     lastCheckedAt,
+    browserExtension,
   }
 }
 

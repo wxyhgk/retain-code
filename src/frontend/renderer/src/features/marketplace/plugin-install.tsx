@@ -49,7 +49,9 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { resolveHostLabel } from '@renderer/stores/hosts'
+import { toast } from '@renderer/components/ui/toast'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { applyHeldUpdate, declineHeldUpdate, discardPlan, installPlan } from './plugin-actions'
 import { landOnPlugin } from './plugin-landing'
@@ -77,7 +79,11 @@ export interface PluginMeta {
 export interface PluginInstall {
   start: (
     source: PluginSource,
-    options?: { meta?: PluginMeta; onInstalled?: (plugin: InstalledKettuPlugin) => void },
+    options?: {
+      scope?: HostScope
+      meta?: PluginMeta
+      onInstalled?: (plugin: InstalledKettuPlugin) => void
+    },
   ) => Promise<boolean>
   dialogs: ReactNode
 }
@@ -365,7 +371,7 @@ function ConnectsLines({ contents }: { contents: PluginContents }) {
 }
 
 /** The words the card's header gives under the plugin's name. */
-function useByline(plan: PluginPlan, meta: PluginMeta): string {
+function useByline(plan: PluginPlan, meta: PluginMeta, remoteHost: string | null): string {
   const { t } = useTranslation('marketplace')
   const { source, contents } = plan
   const from =
@@ -374,7 +380,12 @@ function useByline(plan: PluginPlan, meta: PluginMeta): string {
       : source.kind === 'github'
         ? githubShort(source.url)
         : t('plugin.install.fromFolder')
-  return [from, contents.version, source.kind === 'local' ? t('plugin.install.dev') : null]
+  return [
+    from,
+    contents.version,
+    source.kind === 'local' ? t('plugin.install.dev') : null,
+    remoteHost,
+  ]
     .filter(Boolean)
     .join(' · ')
 }
@@ -432,7 +443,8 @@ export function PluginConsent({
   const done = useRef(false)
   const rows = permissionRows(contents.permissions)
   const editorRows = rows.filter((row) => row.permission === FILE_EDITORS_PERMISSION)
-  const byline = useByline(plan, meta)
+  const remoteHost = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
+  const byline = useByline(plan, meta, remoteHost)
 
   const close = () => {
     // A card closed without installing gives the held package back.
@@ -447,6 +459,11 @@ export function PluginConsent({
       done.current = true
       onInstalled?.(plugin)
       onClose()
+      if (remoteHost) {
+        toast(t('multiHost.toast.pluginInstalledOn', { name, host: remoteHost }), undefined, {
+          tone: 'success',
+        })
+      }
       landOnPlugin(plugin, scope.hostId)
     } catch (e) {
       setError(errorMessage(e))

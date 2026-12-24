@@ -696,6 +696,7 @@ export class HostSessions {
         this.parts.bots.bots?.isWorkSessionSuperseded(sessionId) ?? false,
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.parts.bots.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
+      botWorkFrom: (bot, level) => this.parts.bots.bots?.workFrom(bot, level) ?? null,
       workflowStepActive: (sessionId) =>
         this.parts.workflows.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -1069,7 +1070,18 @@ export class HostSessions {
         if (params.prompt) this.parts.surfaces.shareSurfaces(null, params.prompt)
         // Work a Bot sends from another computer records that computer as its home.
         const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
-        const withHome = bot ? { ...params, bot } : params
+        const from =
+          params.bot && device && params.from
+            ? {
+                ...params.from,
+                hostId: device.id,
+                hostName: params.from.hostName || device.name,
+              }
+            : params.from
+        const withHome =
+          bot || from !== params.from
+            ? { ...params, ...(bot ? { bot } : {}), ...(from ? { from } : {}) }
+            : params
         return sessions.create(
           device ? { ...withHome, device: fromDevice(device) } : withHome,
           portId,
@@ -1380,10 +1392,22 @@ export class HostSessions {
         })
         return { turns }
       },
-      'sessions.toolSend': ({ sessionId, text, from, now }) =>
-        sessions.sendFromTool(sessionId, text, from, now === true),
-      'sessions.botSend': ({ sessionId, text, from, now }) =>
-        sessions.sendFromBot(sessionId, text, from, now !== undefined ? { now } : undefined),
+      'sessions.toolSend': ({ sessionId, text, from, now }, { device }) =>
+        sessions.sendFromTool(
+          sessionId,
+          text,
+          from?.bot && device
+            ? { ...from, hostId: device.id, hostName: from.hostName || device.name }
+            : from,
+          now === true,
+        ),
+      'sessions.botSend': ({ sessionId, text, from, now }, { device }) =>
+        sessions.sendFromBot(
+          sessionId,
+          text,
+          device ? { ...from, hostId: device.id, hostName: from.hostName || device.name } : from,
+          now !== undefined ? { now } : undefined,
+        ),
       'sessions.setBotWorkVisibility': ({ sessionId, visibility }) => {
         sessions.setBotWorkVisibility(sessionId, visibility)
       },
