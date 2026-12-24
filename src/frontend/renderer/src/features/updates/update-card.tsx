@@ -81,9 +81,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 // From the card's edge past the footer's padding and the sidebar's border, to sit beside it.
 const BESIDE_SIDEBAR = 18
 
-// Marks stacked before the rest fold into "+N".
-const STACK = 3
-// A single update's mark, and the marks of a stack or a batch.
+// A single update's mark, and the mark of the one a batch is at.
 const ONE_MARK = 20
 const MARK = 22
 // How long a batch that installed says so.
@@ -112,28 +110,8 @@ const STEP_MARKER = /^(?:==>|=>|->|>|\u2022|-)\s+/
 // A line that is only a progress bar or a percentage.
 const BAR_ONLY = /^[#=>\-.\s]*\d{1,3}(?:\.\d+)?%$/
 
-/** One mark of the stack and what it names on hover: "Claude Code 2.4.1 → 2.5.0". */
-interface StackEntry {
-  key: string
-  kind?: 'browser-extension'
-  agentId: AgentId | null
-  name: string
-  versions: string
-  updated?: boolean
-}
-
 function batchVersions(item: BatchItem): string {
   return item.from ? `${item.from} → ${item.to}` : item.to
-}
-
-function batchEntry(item: BatchItem): StackEntry {
-  return {
-    key: item.agentId,
-    agentId: item.agentId,
-    name: item.name,
-    versions: batchVersions(item),
-    updated: item.state === 'updated',
-  }
 }
 
 const BADGES = {
@@ -171,71 +149,6 @@ function SubjectMark({ agentId, state }: { agentId: AgentId | null; state: Batch
   )
 }
 
-/**
- * The marks stacked, the first on top, each on a disc of the card's color so an overlap cuts a
- * round edge. Hovering the card fans them out, those behind "+N" too.
- */
-function UpdateStack({ entries, onOpen }: { entries: StackEntry[]; onOpen?: () => void }) {
-  const hidden = entries.length > STACK ? entries.length - (STACK - 1) : 0
-  return (
-    <span
-      className="relative flex min-w-0 items-center"
-      style={{ '--disc': `${MARK + 4}px` } as CSSProperties}
-    >
-      {entries.map((entry, index) => {
-        const folded = hidden > 0 && index >= STACK - 1
-        return (
-          <Tooltip key={entry.key}>
-            <TooltipTrigger
-              delay={150}
-              onClick={onOpen}
-              style={{ zIndex: entries.length - index }}
-              render={
-                <span
-                  className={cn(
-                    'relative flex h-(--disc) min-w-0 items-center motion-safe:transition-[margin-left,width,opacity,translate] motion-safe:duration-(--duration-slow) motion-safe:ease-standard',
-                    folded
-                      ? 'w-0 overflow-hidden opacity-0 group-hover/card:ml-0.75 group-focus-within/card:ml-0.75 group-hover/card:w-(--disc) group-focus-within/card:w-(--disc) group-hover/card:overflow-visible group-focus-within/card:overflow-visible group-hover/card:opacity-100 group-focus-within/card:opacity-100'
-                      : cn(
-                          'w-(--disc)',
-                          index > 0 &&
-                            '-ml-2.25 group-hover/card:ml-0.75 group-focus-within/card:ml-0.75',
-                        ),
-                    'motion-safe:group-hover/card:hover:-translate-y-px',
-                    index === entries.length - 1 && 'shrink-0',
-                  )}
-                />
-              }
-            >
-              {/* Tight marks lie over each other: the row's width shrinks, never the mark. */}
-              <span className="relative grid size-(--disc) shrink-0 place-items-center rounded-full bg-(--shell-card)">
-                {entry.kind === 'browser-extension' ? (
-                  <BrowserExtensionMark size={MARK} round />
-                ) : (
-                  <UpdateMark agentId={entry.agentId} size={MARK} />
-                )}
-                {entry.updated && (
-                  <MarkBadge state="updated" className="-right-0.25 -bottom-0.25" />
-                )}
-              </span>
-            </TooltipTrigger>
-            {/* Clear of the card's top edge, as the marks sit 12 px into it. */}
-            <TooltipContent sideOffset={16} className="gap-1">
-              {entry.name}
-              <span className="opacity-65">{entry.versions}</span>
-            </TooltipContent>
-          </Tooltip>
-        )
-      })}
-      {hidden > 0 && (
-        <span className="ml-0.75 max-w-6 overflow-hidden text-caption font-semibold text-(--shell-muted) tabular motion-safe:transition-[max-width,margin-left,opacity] motion-safe:duration-(--duration-slow) motion-safe:ease-standard group-hover/card:ml-0 group-focus-within/card:ml-0 group-hover/card:max-w-0 group-focus-within/card:max-w-0 group-hover/card:opacity-0 group-focus-within/card:opacity-0">
-          +{hidden}
-        </span>
-      )}
-    </span>
-  )
-}
-
 interface FrameProps {
   ref?: Ref<HTMLDivElement>
   label: string
@@ -252,8 +165,6 @@ interface FrameProps {
   hit?: ReactNode
   failed?: boolean
   open?: boolean
-  /** The words give way while a hovered stack fans out past three marks. */
-  fades?: boolean
   onClose?: () => void
   closeLabel?: string
 }
@@ -272,7 +183,6 @@ function CardFrame({
   hit,
   failed,
   open,
-  fades,
   onClose,
   closeLabel,
 }: FrameProps) {
@@ -308,11 +218,7 @@ function CardFrame({
         keep={['end']}
         cell={{
           start: 'pointer-events-auto',
-          center: cn(
-            'flex-col items-stretch!',
-            fades &&
-              'motion-safe:transition-opacity motion-safe:duration-(--duration-fast) group-focus-within/card:opacity-0 group-hover/card:opacity-0',
-          ),
+          center: 'flex-col items-stretch!',
           end: 'gap-2.5',
         }}
         start={icon}
@@ -1047,8 +953,6 @@ function DoneCard({ items, label }: { items: BatchItem[]; label: string }) {
     <CardFrame
       label={label}
       fill={<UpdateWater level={1} drain label={label} value={items.length} max={items.length} />}
-      icon={<UpdateStack entries={items.map(batchEntry)} />}
-      fades={items.length > STACK}
       title={label}
       note={items
         .map((item) => `${item.name} ${item.to}`)

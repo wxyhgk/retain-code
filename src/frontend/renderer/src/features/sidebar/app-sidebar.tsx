@@ -198,7 +198,7 @@ import { useRemoteOffer } from './use-remote-offer'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { signInLabel, useNotices } from './notices'
 import { ProxyNoticeCard } from './proxy-notice-card'
-import { SignInAgentMark, SignInMarkStack } from './sign-in-mark'
+import { SignInAgentMark } from './sign-in-mark'
 import { NoProjectMenuItems, PinnedSortMenuItems, ProjectMenuItems } from './project-menu'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { CreateProjectGroupDialog } from './project-group-dialog'
@@ -2225,11 +2225,12 @@ const ProjectGroup = memo(function ProjectGroup({
       }}
       data-kettu-slot="sidebar-item"
       className={cn(
-        'ui-as-side__item ui-as-chat-folder',
+        'ui-as-side__item ui-as-chat-folder kettu-project-head',
         (project?.missing || away) && 'text-(--faint)!',
       )}
     >
-      {icon}
+      {/* A name alone, unless the user gave the project a picture of its own. */}
+      {project?.icon && icon}
       <span className="ui-as-side__text">
         {name}
         <RowHostName
@@ -2914,13 +2915,7 @@ function SignInCard({ agents }: { agents: readonly AgentStatus[] }) {
   const onOpen = () => (single ? openAgentSettings(single.id) : openSettings('agents'))
   return (
     <NoticeCard
-      icon={
-        single ? (
-          <SignInAgentMark agentId={single.id} />
-        ) : (
-          <SignInMarkStack agents={agents} onOpen={onOpen} />
-        )
-      }
+      icon={single && <SignInAgentMark agentId={single.id} />}
       text={label}
       label={label}
       detail={t(
@@ -2928,7 +2923,6 @@ function SignInCard({ agents }: { agents: readonly AgentStatus[] }) {
           ? 'footer.signInProviderDetail'
           : 'footer.signInDetail',
       )}
-      fades={agents.length > 3}
       onOpen={onOpen}
       onDismiss={() => dismissSignIn(agents.map((agent) => agent.id))}
     />

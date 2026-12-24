@@ -640,10 +640,8 @@ const FileEntry = memo(function FileEntry({
         ) : (
           <>
             <LineCounts insertions={file.insertions} deletions={file.deletions} />
-            {!expanded && file.insertions !== null && file.deletions !== null && (
-              <span className="group-focus-within/file:hidden group-hover/file:hidden">
-                <LineBar insertions={file.insertions} deletions={file.deletions} />
-              </span>
+            {file.insertions !== null && file.deletions !== null && (
+              <LineBar insertions={file.insertions} deletions={file.deletions} />
             )}
           </>
         )}

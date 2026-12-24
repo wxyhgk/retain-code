@@ -51,6 +51,32 @@ export default async function walkSidebar({ page, step: runStep, seed, folder })
     for (let i = 0; i < 3; i += 1) await page.keyboard.press('Escape')
     await seed('dialog', 'none')
   }
+  /**
+   * Points at a card of the footer, where nothing in it may move: its words and buttons are where
+   * they were before. @param {import('playwright-core').Locator} on
+   */
+  const pointAt = async (on) => {
+    const places = () =>
+      on.evaluate((it) =>
+        [...it.querySelectorAll('button, .truncate')].map((part) => {
+          const { left, width } = part.getBoundingClientRect()
+          return { what: part.getAttribute('aria-label') ?? part.textContent, left, width }
+        }),
+      )
+    await page.mouse.move(1, 1)
+    // The card slides in first.
+    await page.waitForTimeout(500)
+    const before = await places()
+    await on.hover({ position: { x: 24, y: 20 } })
+    await page.waitForTimeout(500)
+    const after = await places()
+    before.forEach((was, i) => {
+      const is = after[i]
+      if (!is || is.what !== was.what) return
+      const by = Math.max(Math.abs(is.left - was.left), Math.abs(is.width - was.width))
+      if (by > 1) throw new Error(`"${was.what}" moves by ${by} px while the card is hovered`)
+    })
+  }
   /** Shows a row, points at it and opens its menu. @param {string} selector */
   const rowMenu = async (selector) => {
     const row = page.locator(selector).first()
@@ -69,13 +95,13 @@ export default async function walkSidebar({ page, step: runStep, seed, folder })
   for (const state of UPDATE_CARDS) {
     await step(`sidebar: update card ${state}`, async () => {
       await seed('updateCard', state)
-      await card.hover({ position: { x: 24, y: 24 } })
+      await pointAt(card)
     })
   }
   for (const state of FLEET_CARDS) {
     await step(`sidebar: fleet card ${state}`, async () => {
       await seed('fleetCard', state)
-      await card.hover({ position: { x: 24, y: 24 } })
+      await pointAt(card)
     })
   }
   /** @type {[string, string][]} */
@@ -103,7 +129,7 @@ export default async function walkSidebar({ page, step: runStep, seed, folder })
     await step(`sidebar: notice ${kind}`, async () => {
       await clear()
       await seed('notices', kind)
-      await page.locator('[data-notice], .kstar-card').first().hover()
+      await pointAt(page.locator('[data-notice], .kstar-card').first())
     })
   }
 
@@ -273,6 +299,18 @@ export default async function walkSidebar({ page, step: runStep, seed, folder })
         return Math.max(room.left - box.left, box.right - room.right, 0)
       })
       if (cut < 0 || cut > 1) throw new Error(`The selected tab is cut by ${cut} px after ${key}`)
+      // The bar over it folds the tools that do not fit, never the one that shows.
+      const shown = await page.locator('[data-surface-strip]').evaluate((bar) => {
+        const tool = bar.querySelector('[data-surface-tool][aria-selected="true"]')
+        const add = bar.lastElementChild
+        if (!tool || !add) return false
+        const room = bar.getBoundingClientRect()
+        return [tool, add].every((it) => {
+          const box = it.getBoundingClientRect()
+          return box.width > 0 && box.left >= room.left - 1 && box.right <= room.right + 1
+        })
+      })
+      if (!shown) throw new Error(`The bar of tools is cut after ${key}`)
     }
   })
   await step('sidebar: closed', async () => {

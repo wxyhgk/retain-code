@@ -9,8 +9,8 @@ import { Glyph } from '@renderer/features/shell/glyph'
 interface NoticeCardProps {
   /** The card itself, which a popover beside it anchors to. */
   ref?: Ref<HTMLDivElement>
-  /** The 14 px icon or agent mark. */
-  icon: ReactNode
+  /** The 14 px icon or agent mark; a notice about several agents has none. */
+  icon?: ReactNode
   /** The words and the version; they wrap, never inside a version. */
   text: ReactNode
   /** The words as one string, the card's name. */
@@ -25,8 +25,6 @@ interface NoticeCardProps {
   action?: ReactNode
   /** A line under the words, such as a download's progress. */
   below?: ReactNode
-  /** The words give way while a hovered stack fans out past three marks. */
-  fades?: boolean
   onDismiss?: () => void
   /** Stops what the notice shows, in the dismiss button's place, which then always shows. */
   onCancel?: () => void
@@ -45,7 +43,6 @@ export function NoticeCard({
   opener,
   action,
   below,
-  fades,
   onDismiss,
   onCancel,
   cancelLabel,
@@ -90,56 +87,45 @@ export function NoticeCard({
           </Tooltip>
         )}
         {/* Beside a second line the icon keeps to the first. */}
-        <span
-          className={cn(
-            'pointer-events-none relative flex min-h-4 min-w-4 items-center justify-center',
-            below && 'self-start',
-          )}
-        >
-          {icon}
-        </span>
-        <span
-          className={cn(
-            'pointer-events-none relative flex min-w-0 flex-1 flex-col gap-px',
-            fades &&
-              'motion-safe:transition-opacity motion-safe:duration-(--duration-fast) group-focus-within/notice:opacity-0 group-hover/notice:opacity-0',
-          )}
-        >
+        {icon && (
           <span
             className={cn(
-              'text-control font-medium text-(--shell-ink)',
-              // One line, or the card would grow as the marks take the words' room.
-              fades ? 'truncate' : 'text-pretty wrap-break-word',
+              'pointer-events-none relative flex min-h-4 min-w-4 items-center justify-center',
+              below && 'self-start',
             )}
           >
+            {icon}
+          </span>
+        )}
+        <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-px">
+          <span className="text-control font-medium text-pretty wrap-break-word text-(--shell-ink)">
             {text}
           </span>
           {below}
         </span>
         {action && <span className="relative flex shrink-0 items-center">{action}</span>}
+        {close && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={closeLabel}
+                  onClick={close}
+                  className={cn(
+                    'relative -mr-0.5 shrink-0 text-(--shell-faint) hover:text-(--shell-ink)',
+                    below && 'self-start',
+                  )}
+                />
+              }
+            >
+              <Glyph icon={Cancel01Icon} size={13} />
+            </TooltipTrigger>
+            <TooltipContent>{closeLabel}</TooltipContent>
+          </Tooltip>
+        )}
       </div>
-      {close && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="outline"
-                size="icon-xs"
-                aria-label={closeLabel}
-                onClick={close}
-                className={cn(
-                  'absolute -top-1.5 -right-1.5 size-4.5 rounded-full text-(--shell-faint) hover:text-(--shell-ink) [&_svg:not([class*=size-])]:size-3',
-                  !onCancel &&
-                    'opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/notice:opacity-100 group-hover/notice:opacity-100 focus-visible:opacity-100 no-hover:opacity-100',
-                )}
-              />
-            }
-          >
-            <Glyph icon={Cancel01Icon} size={12} />
-          </TooltipTrigger>
-          <TooltipContent>{closeLabel}</TooltipContent>
-        </Tooltip>
-      )}
     </div>
   )
 }

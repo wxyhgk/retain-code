@@ -189,7 +189,6 @@
   "channels": {
     "managePlugins": "Plugins",
     "routineAssignTitle": "Run as a Bot",
-    "routineAssignHint": "Each run is a session of this Bot, with its persona, memory and grants; its level is the Bot’s grant, which you can narrow here. Runs stay under this routine and also show in the Bot’s Tasks.",
     "routineAssignNone": "No Bot"
   },
   "channel": {
@@ -776,7 +775,6 @@
   "idle": {
     "cardTitle_one": "{{count}} Bot idle",
     "cardTitle_other": "{{count}} Bots idle",
-    "cardNote": "No work for 30 days",
     "review": "Review",
     "reviewAria": "Review idle Bots",
     "dismissCard": "Dismiss",

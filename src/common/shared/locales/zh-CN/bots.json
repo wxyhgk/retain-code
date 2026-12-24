@@ -172,7 +172,6 @@
   "channels": {
     "managePlugins": "渠道插件",
     "routineAssignTitle": "由 Bot 来做",
-    "routineAssignHint": "到点的运行是这个 Bot 的一段会话，带着它的人格、记忆和授权；级别是 Bot 的授权，可以在这里收窄。运行记录留在这个定时任务下，也进 Bot 的任务。",
     "routineAssignNone": "不用 Bot"
   },
   "channel": {
@@ -744,7 +743,6 @@
   },
   "idle": {
     "cardTitle_other": "{{count}} 个 Bot 闲置",
-    "cardNote": "已 30 天没活",
     "review": "查看",
     "reviewAria": "查看闲置的 Bot",
     "dismissCard": "关闭",
