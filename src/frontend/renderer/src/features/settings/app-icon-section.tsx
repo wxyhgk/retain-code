@@ -20,7 +20,7 @@ const ICON_GROUPS: readonly { key: 'classic' | 'origami'; icons: readonly AppIco
   { key: 'origami', icons: ORIGAMI_APP_ICONS },
 ]
 
-/** Selectable classic and origami app icon tiles for Settings > Appearance; hidden on web. */
+/** Selectable classic and colored app icon tiles for Settings > Appearance; hidden on web. */
 export function AppIconTiles() {
   const { t } = useTranslation('settings')
   const stored = useHostScope().useSettingsStore((s) => s.settings.appearance.appIcon)

@@ -1,7 +1,6 @@
 // Builds the app icons, the tray's images, the renderer's and the web client's icons, the README's
-// lockups and the macOS disk image's backgrounds from the icon's drawing in tools/brand/mark.mjs, the
-// foxes in tools/brand/fox.mjs, Kettu's daytime snowfield illustration in
-// tools/brand/snowfield-day.jpg and the wordmark in src/common/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`. No dependencies but the
+// lockups and the macOS disk image's backgrounds from the icon's drawing in tools/brand/mark.mjs,
+// Kettu's daytime snowfield illustration in tools/brand/snowfield-day.jpg and the wordmark in src/common/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`. No dependencies but the
 // Inter font the backgrounds' text is set in.
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,8 +9,7 @@ import { join, resolve } from 'node:path'
 import { app, BrowserWindow } from 'electron'
 import { lockupGeometry, MARK, WORDMARK } from '../../src/common/shared/brand.ts'
 import { DMG_LAYOUT } from './dmg-layout.mjs'
-import { APP_ICON_VARIANTS, appIconSvg, GLYPH_CANVAS } from './fox.mjs'
-import { markGlyphSvg, markSvg } from './mark.mjs'
+import { APP_ICON_COLORS, GLYPH_CANVAS, markGlyphSvg, markSvg } from './mark.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const INK = '#1c1b18'
@@ -28,8 +26,10 @@ function svg(width, height, body) {
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${body}</svg>`
 }
 
-/** A selectable app icon on the 1024 px canvas; the default one is the app's own mark. */
-const iconSvg = (variant) => (variant === 'kettu' ? markSvg('tile') : appIconSvg(variant, 'tile'))
+const APP_ICON_VARIANTS = Object.keys(APP_ICON_COLORS)
+
+/** A selectable app icon on the 1024 px canvas. */
+const iconSvg = (variant) => markSvg('tile', APP_ICON_COLORS[variant])
 
 /** The icon's tile framing, its canvas `size` wide with its top left at x, y. */
 function icon(x, y, size, variant = 'kettu') {
@@ -262,7 +262,7 @@ async function main() {
     if (variant === 'kettu') continue
     writeFileSync(
       join(root, `src/frontend/renderer/src/assets/kettu-icon-${variant}.svg`),
-      appIconSvg(variant, 'tile'),
+      iconSvg(variant),
     )
   }
   // The icon without its margin, which the app draws small and on the launch cover.
