@@ -477,7 +477,60 @@
   background: var(--pane-tab-tool-hover);
   color: var(--pane-tab-ink-active);
 }
-.kp-head--tabs .kp-head__tools > .kp-tabcount {
+/* The side panel's bar: one button for each tool, which never moves or changes its size. */
+.kp-strip {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+  overflow: hidden;
+}
+.kp-strip .kp-tool {
+  position: relative;
+  flex: none;
+  width: calc(30px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 4 / 3);
+  color: var(--pane-tab-icon);
+}
+.kp-strip .kp-tool:focus-visible {
+  outline-offset: -2px;
+}
+.kp-strip .kp-tool:hover {
+  color: var(--pane-tab-ink-active);
+  background: var(--pane-tab-tool-hover);
+}
+.kp-strip .kp-tool[aria-selected='true'] {
+  color: var(--pane-tab-ink-active);
+  background: var(--bg-selected);
+}
+.kp-strip__mark {
+  position: absolute;
+  top: calc(4px * var(--ui-scale));
+  right: calc(4px * var(--ui-scale));
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+/* The tabs of the tool shown, on the panel's card under the bar. */
+.kp-subhead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: calc(38px * var(--ui-scale));
+  padding: 0 10px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.kp-subhead__tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  margin-left: auto;
+}
+:is(.kp-head--tabs .kp-head__tools, .kp-subhead__tools) > .kp-tabcount {
   width: auto;
   height: calc(24px * var(--ui-scale));
   padding: 0 7px 0 8px;
@@ -486,7 +539,7 @@
   color: var(--pane-tab-ink);
   background: var(--pane-tab-hover);
 }
-.kp-head--tabs .kp-head__tools > .kp-tabcount > svg {
+:is(.kp-head--tabs .kp-head__tools, .kp-subhead__tools) > .kp-tabcount > svg {
   width: 12px;
   height: 12px;
 }
@@ -913,22 +966,22 @@
   display: none;
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-app);
 }
-:is(.kp-stab__dot, .kp-stab__badge)[data-tone='fox'] {
+:is(.kp-stab__dot, .kp-stab__badge, .kp-strip__mark)[data-tone='fox'] {
   background: var(--status-dot-active);
 }
-:is(.kp-stab__dot, .kp-stab__badge)[data-tone='live'] {
+:is(.kp-stab__dot, .kp-stab__badge, .kp-strip__mark)[data-tone='live'] {
   background: var(--status-dot-live);
 }
-:is(.kp-stab__dot, .kp-stab__badge)[data-tone='info'] {
+:is(.kp-stab__dot, .kp-stab__badge, .kp-strip__mark)[data-tone='info'] {
   background: var(--info);
 }
-:is(.kp-stab__dot, .kp-stab__badge)[data-tone='warning'] {
+:is(.kp-stab__dot, .kp-stab__badge, .kp-strip__mark)[data-tone='warning'] {
   background: var(--status-dot-warning);
 }
-:is(.kp-stab__dot, .kp-stab__badge)[data-tone='neutral'] {
+:is(.kp-stab__dot, .kp-stab__badge, .kp-strip__mark)[data-tone='neutral'] {
   background: var(--text-tertiary);
 }
-:is(.kp-stab__dot, .kp-stab__badge)[data-tone='danger'] {
+:is(.kp-stab__dot, .kp-stab__badge, .kp-strip__mark)[data-tone='danger'] {
   background: var(--status-dot-error);
 }
 .kp-stab__rename {

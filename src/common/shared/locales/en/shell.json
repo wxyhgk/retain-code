@@ -178,17 +178,12 @@
   },
   "surfaces": {
     "tabs": "Side panel tabs",
+    "tools": "Side panel tools",
+    "moreTools": "More tools",
     "add": "Open in the side panel",
     "recording": "Recording",
-    "kinds": {
-      "terminal": "Terminals",
-      "browser": "Pages",
-      "devices": "Devices",
-      "panes": "Panels"
-    },
     "empty": {
-      "title": "Open in the side panel",
-      "text": "Everything open beside the session sits in one row of tabs. What the agent opens shows here too."
+      "title": "Open in the side panel"
     },
     "unavailable": {
       "noProjectTitle": "No project selected",

@@ -276,7 +276,9 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     if (hasOpenFiles && drawerOpen) setDrawerOpen(false)
   }
 
-  const railOpen = wide ? (railPref ?? !hasOpenFiles) : drawerOpen
+  // With nothing to show beside it, the list of files takes the whole pane.
+  const listOnly = !hasOpenFiles && reviews.length === 0
+  const railOpen = listOnly || (wide ? (railPref ?? !hasOpenFiles) : drawerOpen)
 
   const syncWidth = useEffectEvent((nextWide: boolean) => {
     const prevWide = prevWideRef.current
@@ -402,7 +404,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
 
   const railLayout = useDefaultLayout({
     id: 'files-right-rail',
-    panelIds: railOpen && wide ? ['files-stage', 'files-rail'] : ['files-stage'],
+    panelIds: railOpen && wide && !listOnly ? ['files-stage', 'files-rail'] : ['files-stage'],
     storage: layoutStorage,
     onlySaveAfterUserInteractions: true,
   })
@@ -470,7 +472,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
             />
           ) : null
         })}
-        {!activeTab && (
+        {!activeTab && !listOnly && (
           <div className="kp-files-ws__empty" data-drawer={(!wide && drawerOpen) || undefined}>
             <PaneEmpty
               icon={<PaneIcon icon={Folder01Icon} size={20} />}
@@ -530,15 +532,17 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   return (
     <PaneBody data-files-panel={projectPath}>
       <div ref={wsRef} className="kp-files-ws">
-        <FileTabBar
-          panel={panel}
-          projectPath={projectPath}
-          tabs={fileTabs}
-          activePath={openPath ?? null}
-          railOpen={railOpen}
-          onToggleRail={toggleRail}
-          onSelectTab={dismissNarrowDrawer}
-        />
+        {!listOnly && (
+          <FileTabBar
+            panel={panel}
+            projectPath={projectPath}
+            tabs={fileTabs}
+            activePath={openPath ?? null}
+            railOpen={railOpen}
+            onToggleRail={toggleRail}
+            onSelectTab={dismissNarrowDrawer}
+          />
+        )}
         <div className="kp-files-ws__body">
           {/* The stage keeps its place in the tree at every width: crossing the wide breakpoint
               must not remount the open file, which would reload a plugin editor's page. */}
@@ -551,7 +555,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
             <ResizablePanel id="files-stage" minSize={wide ? 240 : undefined} className="min-w-0">
               {stage}
             </ResizablePanel>
-            {wide && railOpen && (
+            {wide && railOpen && !listOnly && (
               <>
                 <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
                 <ResizablePanel
@@ -569,7 +573,12 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
               </>
             )}
           </ResizablePanelGroup>
-          {!wide && drawerOpen && (
+          {listOnly && (
+            <aside className="kp-rail kp-rail--all" aria-label={t('panel.title')}>
+              {rail}
+            </aside>
+          )}
+          {!wide && drawerOpen && !listOnly && (
             <aside
               className="kp-rail kp-rail--drawer"
               aria-label={t('panel.title')}

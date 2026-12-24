@@ -856,6 +856,12 @@
   border-left: var(--hairline) solid var(--border-default);
   box-shadow: var(--elevation-popover);
 }
+/* No file is open: the list is the whole pane. */
+.kp-rail--all {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
 .kp-rail__search {
   display: flex;
   flex: none;

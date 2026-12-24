@@ -58,7 +58,8 @@ import { requestSurfaceListFocus } from './surface-rows'
 
 /**
  * Opens a closed side panel on the tab it showed last when the row still has it, else on any tab
- * the row has, else on the side panel's list. True when it opened on the list.
+ * the row has, else on the project's files, or without a project on the side panel's list. True
+ * when it opened on the list.
  */
 export function reopenSidePanel(panel: string, projectPath: string | null): boolean {
   const view = useViewStore.getState()
@@ -151,7 +152,7 @@ export function reopenSidePanel(panel: string, projectPath: string | null): bool
       ? lastKey
       : ((view.sideOrder[panel] ?? []).find(held) ??
         (visibleTabs[0] ? `${visibleTabs[0]}:` : visibleDocs[0]))
-  const pane = key ? kindOfKey(key) : 'surfaces'
+  const pane = key ? kindOfKey(key) : projectPath ? 'files' : 'surfaces'
   // A file, diff or artifact tab is shown by its key, since its kind has several.
   if (key && isDocKind(pane)) selectDoc(panel, key)
   else toggleSidePane(panel, pane, true)

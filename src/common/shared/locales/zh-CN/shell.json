@@ -174,17 +174,12 @@
   },
   "surfaces": {
     "tabs": "侧边面板的标签",
+    "tools": "侧边面板的工具",
+    "moreTools": "更多工具",
     "add": "在侧边面板里打开",
     "recording": "正在录屏",
-    "kinds": {
-      "terminal": "终端",
-      "browser": "网页",
-      "devices": "设备",
-      "panes": "面板"
-    },
     "empty": {
-      "title": "在侧边面板里打开",
-      "text": "会话旁边打开的东西都排在一排标签里，智能体打开的也在这里。"
+      "title": "在侧边面板里打开"
     },
     "unavailable": {
       "noProjectTitle": "尚未选择项目",
