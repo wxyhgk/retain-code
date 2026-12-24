@@ -60,9 +60,11 @@ export class BotTargets {
       | 'chats'
       | 'deliveries'
       | 'grants'
+      | 'handoffState'
       | 'lifecycle'
       | 'queries'
       | 'resumes'
+      | 'views'
       | 'waits'
       | 'workState'
     >,
@@ -170,7 +172,18 @@ export class BotTargets {
     ) {
       return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: true }
     }
-    const remoteCall = this.callRemote({ kind: 'list_targets' })
+    let inFlight = this.parts.views.remoteTargetsInFlight
+    if (!inFlight) {
+      const epoch = this.parts.views.remoteTargetsEpoch
+      const promise = this.callRemote({ kind: 'list_targets' }).finally(() => {
+        if (this.parts.views.remoteTargetsInFlight?.promise === promise) {
+          this.parts.views.remoteTargetsInFlight = null
+        }
+      })
+      inFlight = { epoch, promise }
+      this.parts.views.remoteTargetsInFlight = inFlight
+    }
+    const { epoch, promise: remoteCall } = inFlight
     let remoteRes: BotRemoteAnswer | null
     if (options?.remoteTimeoutMs && options.remoteTimeoutMs > 0) {
       let timer: ReturnType<typeof setTimeout> | null = null
@@ -183,10 +196,20 @@ export class BotTargets {
       ])
       if (timer) clearTimeout(timer)
       if (remoteRes === null) {
-        // Let the slow remote probe settle in the background and refresh the cache if it succeeds.
+        // Detach a timed-out probe from future callers so a hung bridge call cannot jam later
+        // probes, while existing concurrent waiters keep awaiting `remoteCall` uninterrupted.
+        if (this.parts.views.remoteTargetsInFlight?.promise === remoteCall) {
+          this.parts.views.remoteTargetsInFlight = null
+        }
+        // Let the slow remote probe settle in the background and refresh the cache if it succeeds
+        // and no invalidation event superseded it meanwhile.
         void remoteCall
           .then((late) => {
-            if (late.ok && Array.isArray(late.data)) {
+            if (
+              this.parts.views.remoteTargetsEpoch === epoch &&
+              late.ok &&
+              Array.isArray(late.data)
+            ) {
               this.applyRemoteTargets(late.data as BotHostTarget[], true)
             }
           })
@@ -197,8 +220,18 @@ export class BotTargets {
       remoteRes = await remoteCall
     }
     if (!remoteRes.ok || !Array.isArray(remoteRes.data)) {
-      const remotes = this.degradeCachedRemoteTargets()
+      const remotes =
+        this.parts.views.remoteTargetsEpoch === epoch
+          ? this.degradeCachedRemoteTargets()
+          : this.remoteTargetsCache
       return { targets: [selfTarget, ...remotes], remoteOk: false }
+    }
+    if (this.parts.views.remoteTargetsEpoch !== epoch) {
+      const remotes =
+        this.remoteTargetsCache.length > 0
+          ? this.remoteTargetsCache
+          : (remoteRes.data as BotHostTarget[])
+      return { targets: [selfTarget, ...remotes], remoteOk: true }
     }
     const remotes = this.applyRemoteTargets(remoteRes.data as BotHostTarget[], true)
     return { targets: [selfTarget, ...remotes], remoteOk: true }
@@ -208,8 +241,12 @@ export class BotTargets {
    * Lists the local Home Host and paired remote computers with registered projects, agents and load.
    * When `botId` is supplied, restricts the returned hosts and projects to those authorized for that Bot.
    */
-  async listTargets(botId?: string, sessionId?: string): Promise<BotHostTarget[]> {
-    const allTargets = await this.discoverAllTargets()
+  async listTargets(
+    botId?: string,
+    sessionId?: string,
+    discoverOptions?: { skipRemote?: boolean; allowCached?: boolean; remoteTimeoutMs?: number },
+  ): Promise<BotHostTarget[]> {
+    const allTargets = await this.discoverAllTargets(discoverOptions)
     if (botId === undefined) return allTargets
     const bot = this.core.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
@@ -377,6 +414,8 @@ export class BotTargets {
           t.hostId === event.hostId ? { ...t, name: trimmed } : t,
         )
       }
+      this.parts.views.remoteTargetsEpoch += 1
+      this.parts.views.remoteTargetsInFlight = null
       this.remoteTargetsCacheAt = 0
       this.hostNameChanged()
       return
@@ -387,6 +426,8 @@ export class BotTargets {
           ? { ...t, online: true, name: event.hostName.trim() || t.name }
           : t,
       )
+      this.parts.views.remoteTargetsEpoch += 1
+      this.parts.views.remoteTargetsInFlight = null
       this.remoteTargetsCacheAt = 0
       await this.parts.resumes.settleCutWork(event.hostId)
       await this.parts.waits.startWaitingFor(event.hostId)
@@ -396,6 +437,9 @@ export class BotTargets {
       this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId ? { ...t, online: false } : t,
       )
+      this.parts.views.remoteTargetsEpoch += 1
+      this.parts.views.remoteTargetsInFlight = null
+      this.remoteTargetsCacheAt = 0
       await this.parts.resumes.markCut(event.hostId)
       return
     }

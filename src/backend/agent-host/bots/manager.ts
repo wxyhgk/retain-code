@@ -74,6 +74,7 @@ import type { BotTargetAccessCardDraft } from './manager/target-access'
 import type { WebhookAnswer, WebhookCall } from './webhooks'
 
 export { type BotSessionBridge, type BotManagerDeps } from './manager/deps'
+export { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './manager/deliveries'
 export { legacyView } from './manager/views'
 
 /** Each method is explained where a part implements it. */
@@ -611,8 +612,12 @@ export class BotManager {
     return this.parts.grants.revokeMcpToolGrant(botId, server, tool)
   }
 
-  listTargets(botId?: string, sessionId?: string): Promise<BotHostTarget[]> {
-    return this.parts.targets.listTargets(botId, sessionId)
+  listTargets(
+    botId?: string,
+    sessionId?: string,
+    discoverOptions?: { skipRemote?: boolean; allowCached?: boolean; remoteTimeoutMs?: number },
+  ): Promise<BotHostTarget[]> {
+    return this.parts.targets.listTargets(botId, sessionId, discoverOptions)
   }
 
   listTargetsForBot(

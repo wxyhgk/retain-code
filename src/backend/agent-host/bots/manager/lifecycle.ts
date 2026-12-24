@@ -205,6 +205,7 @@ export class BotLifecycle {
     this.parts.approvals.dispose()
     this.parts.workspace.dispose()
     this.parts.workState.dispose()
+    this.parts.views.remoteTargetsInFlight = null
     this.parts.reconcile.dispose()
     this.parts.workPermissions.dispose()
     this.parts.webhooks.dispose()

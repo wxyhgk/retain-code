@@ -11,6 +11,10 @@ export class InstallCancelled extends Error {}
 /** What a harness's agents share: its program and installs, and the updates found for them. */
 export class Harness {
   detection: Detection | null = null
+  /** In-flight `detect(h)` call, awaited before reading `detection` for a new process. */
+  detecting: Promise<void> | null = null
+  /** Configured `binaryPath` setting that produced the current `detection`. */
+  detectedBinaryPath: string | null | undefined = undefined
   /** An install on its own, from a reinstall; installs before a start run inside `starting`. */
   installing: Promise<unknown> | null = null
   installAbort: AbortController | null = null

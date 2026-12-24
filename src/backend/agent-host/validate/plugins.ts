@@ -334,6 +334,8 @@ export function pluginsValidators(platform: Platform) {
       return { kind }
     },
     'plugins.templates': none,
+    'plugins.logs': installedPlugin,
+    'plugins.clearLogs': installedPlugin,
     'commands.list': none,
     'roles.list': none,
     'roles.listEditable': none,

@@ -46,6 +46,8 @@ import {
   type Fields,
   type Validators,
 } from './shared'
+import { sentBytes } from '@shared/attachments'
+import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 
 // The Marketplace's search, which the registry matches against server names.
 const MARKET_QUERY_MIN = 3
@@ -640,6 +642,66 @@ export function marketValidators(platform: Platform) {
         ...(draftId !== undefined ? { draftId } : {}),
       }
     },
+    'market.inspectGithub': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (url.includes('\0')) throw invalidParams('url contains a NUL character')
+      return { url }
+    },
+    'market.inspectLocal': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
+    'market.installGithubTheme': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (url.includes('\0')) throw invalidParams('url contains a NUL character')
+      if (o.use !== undefined && typeof o.use !== 'boolean') {
+        throw invalidParams('use must be a boolean')
+      }
+      return { url, ...(o.use !== undefined ? { use: o.use } : {}) }
+    },
+    'market.installLocalTheme': (params) => {
+      const o = fields(params)
+      if (o.use !== undefined && typeof o.use !== 'boolean') {
+        throw invalidParams('use must be a boolean')
+      }
+      return {
+        path: absolutePath(o, 'path', platform),
+        ...(o.use !== undefined ? { use: o.use } : {}),
+      }
+    },
+    'market.localThemes': none,
+    'market.checkGithubPublish': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (url.includes('\0')) throw invalidParams('url contains a NUL character')
+      let subpath: string | undefined
+      if (o.subpath !== undefined) {
+        if (typeof o.subpath !== 'string' || o.subpath.length > 512) {
+          throw invalidParams('subpath must be a string of at most 512 characters')
+        }
+        if (
+          o.subpath.includes('\0') ||
+          o.subpath.includes('\\') ||
+          o.subpath.startsWith('/') ||
+          o.subpath.split('/').some((part) => part === '..')
+        ) {
+          throw invalidParams('subpath contains an unsafe path segment')
+        }
+        subpath = o.subpath
+      }
+      return { url, ...(subpath !== undefined ? { subpath } : {}) }
+    },
+    'market.checkZipPublish': (params) => {
+      const o = fields(params)
+      const fileName = string(o, 'fileName', 256)
+      if (fileName.includes('\0') || fileName.includes('/') || fileName.includes('\\')) {
+        throw invalidParams('fileName must be a plain file name')
+      }
+      const dataBase64 = string(o, 'dataBase64', sentBytes(THEME_PACKAGE_MAX_BYTES))
+      return { fileName, dataBase64 }
+    },
+    'market.discardPublishStaging': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
     'market.convertFolder': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
     'market.convertListing': (params) => ({ id: listingId(fields(params)) }),
     'market.publishFolder': (params) => {

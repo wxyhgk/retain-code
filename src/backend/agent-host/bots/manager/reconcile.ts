@@ -7,6 +7,7 @@ import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 import { isQueuedResume } from './resumes'
+import { updateTurnFailureError } from './approvals'
 
 export class BotReconcile {
   /** Local request IDs currently being reconciled against live session state to prevent overlap. */
@@ -105,12 +106,13 @@ export class BotReconcile {
         await this.parts.workState.applySessionState(request, state)
         return
       }
+      const stateFailed = updateTurnFailureError(state) !== null
       const activeInState =
         state.status === 'running' ||
         state.status === 'starting' ||
         state.status === 'awaiting_permission' ||
         state.permissionCount > 0 ||
-        state.workPending === true
+        (!stateFailed && state.workPending === true)
 
       const rework = this.parts.workState.reworkOf(request.id)
       if (rework) {
@@ -145,8 +147,7 @@ export class BotReconcile {
         if (
           state.status === 'running' ||
           state.status === 'starting' ||
-          state.status === 'failed' ||
-          Boolean(state.error) ||
+          stateFailed ||
           settledIdle
         ) {
           await this.parts.workState.applySessionState(request, state)
@@ -180,7 +181,7 @@ export class BotReconcile {
           (state.lastTurnReason === 'cancelled' ||
             state.lastTurnEndedAt !== null ||
             state.status === 'closed')
-        if (state.status === 'failed' || Boolean(state.error) || settledIdle) {
+        if (stateFailed || settledIdle) {
           await this.parts.workState.applySessionState(request, state)
         }
       }

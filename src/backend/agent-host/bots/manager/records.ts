@@ -1,6 +1,7 @@
 // Writing Bots and the request ledger to disk, one write at a time, and reading a Bot's role back
 // when its ROLE.md changed.
 
+import { CoalescedWriter } from './coalesced-writer'
 import type { BotRoleSnapshot, BotRoleStat } from '../storage'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
@@ -22,8 +23,8 @@ function sameRoleStat(a: BotRoleStat, b: BotRoleStat): boolean {
 export class BotRecords {
   /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
   private readonly botWrites = new Map<string, Promise<void>>()
-  /** Serializes atomic writes to bots-requests.json and bots-handoffs.json to prevent .tmp races. */
-  private requestsWrite: Promise<void> = Promise.resolve()
+  /** Coalesces and serializes atomic writes to bots-requests.json. */
+  private readonly requestsWriter = new CoalescedWriter(() => this.writeRequests())
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'sessions'>,
@@ -109,7 +110,7 @@ export class BotRecords {
   }
 
   persistRequests(): Promise<void> {
-    if (this.core.disposed) return this.requestsWrite.catch(() => {})
+    if (this.core.disposed) return this.requestsWriter.settled.catch(() => {})
     this.parts.targets.syncRemoteEventsNeeded()
     for (const request of this.core.requests.values()) {
       this.parts.clocks.syncClock(request)
@@ -117,21 +118,20 @@ export class BotRecords {
     }
     this.parts.waits.armWaitExpiry()
     this.parts.approvals.armApprovalTimer()
-    const run = async () => {
-      const pinnedIds = new Set<string>()
-      for (const handoff of this.parts.handoffState.inFlight()) {
-        for (const reqId of handoff.requestIds) pinnedIds.add(reqId)
-      }
-      await this.core.storage.saveRequests([...this.core.requests.values()], pinnedIds)
+    return this.requestsWriter.request()
+  }
+
+  private async writeRequests(): Promise<void> {
+    const pinnedIds = new Set<string>()
+    for (const handoff of this.parts.handoffState.inFlight()) {
+      for (const reqId of handoff.requestIds) pinnedIds.add(reqId)
     }
-    const next = this.requestsWrite.then(run, run)
-    this.requestsWrite = next
-    return next
+    await this.core.storage.saveRequests([...this.core.requests.values()], pinnedIds)
   }
 
   /** The writes in flight, for shutdown to wait for. */
   writes(): Promise<void>[] {
-    return [...this.botWrites.values(), this.requestsWrite]
+    return [...this.botWrites.values(), this.requestsWriter.settled]
   }
 
   /** The Bot's write in flight, settled either way, for a removal to wait for. */

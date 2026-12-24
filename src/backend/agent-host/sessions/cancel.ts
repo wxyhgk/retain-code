@@ -42,6 +42,7 @@ export class SessionCancel {
       | 'permissions'
       | 'recovery'
       | 'subagents'
+      | 'switching'
       | 'turns'
       | 'waits'
     >,
@@ -249,23 +250,26 @@ export class SessionCancel {
 
   /** Clears stale pending config-switch badges once the underlying connection has been detached. */
   clearPendingConfig(live: Live): void {
+    const baseThought = live.pendingModelSwitch?.baseThoughtLevel
     live.pendingModelSwitch = null
     live.pendingProviderSwitch = null
     const config = live.thread.session.config
     const hasPendingOption = config.some((option) => option.pending !== undefined)
     const hasPendingProvider = Boolean(live.thread.session.pendingProvider)
-    if (!hasPendingOption && !hasPendingProvider) return
+    const restoredConfig = this.parts.switching.restoreBaseThoughtLevel(
+      config.map((option) => {
+        if (option.pending === undefined) return option
+        const rest = { ...option }
+        delete rest.pending
+        return rest
+      }),
+      baseThought,
+    )
+    const configChanged =
+      hasPendingOption || JSON.stringify(restoredConfig) !== JSON.stringify(config)
+    if (!configChanged && !hasPendingProvider) return
     this.core.update(live, {
-      ...(hasPendingOption
-        ? {
-            config: config.map((option) => {
-              if (option.pending === undefined) return option
-              const rest = { ...option }
-              delete rest.pending
-              return rest
-            }),
-          }
-        : {}),
+      ...(configChanged ? { config: restoredConfig } : {}),
       ...(hasPendingProvider ? { pendingProvider: null } : {}),
     })
   }

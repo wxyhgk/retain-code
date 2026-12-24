@@ -17,6 +17,7 @@ import { busy, mapHostError, notAllowed, stillRunning, stillRunningHere, workNam
 import type { SessionToolParts } from './parts'
 import { count, result, titleOf } from './results'
 import { isAncestorOf, summaryToToolSession, toolStatus, WORKING } from './rules'
+import { formatPortErrorMessage } from '@shared/port-rpc'
 
 export class SessionArchive {
   constructor(
@@ -169,7 +170,7 @@ export class SessionArchive {
           ok: false,
           id: session.id,
           title,
-          reason: error instanceof Error ? error.message : String(error),
+          reason: formatPortErrorMessage(error),
         }
       }
     }
@@ -251,7 +252,7 @@ export class SessionArchive {
           skipped.push({
             id: check.session.id,
             title: titleOf(check.session),
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatPortErrorMessage(error),
           })
         }
         continue
@@ -314,7 +315,7 @@ export class SessionArchive {
       } catch (error) {
         skipped.push({
           id: targetId,
-          reason: error instanceof Error ? error.message : String(error),
+          reason: formatPortErrorMessage(error),
         })
       }
     }
@@ -417,7 +418,7 @@ export class SessionArchive {
           skipped.push({
             id: session.id,
             title,
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatPortErrorMessage(error),
           })
         }
       }
@@ -448,7 +449,7 @@ export class SessionArchive {
           skipped.push({
             id: check.session.id,
             title: titleOf(check.session),
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatPortErrorMessage(error),
           })
         }
       }

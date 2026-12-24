@@ -193,6 +193,7 @@ export function sessionsValidators(platform: Platform) {
           ...(o.bot.botName !== undefined ? { botName: o.bot.botName } : {}),
           ...(o.bot.botHandle !== undefined ? { botHandle: o.bot.botHandle } : {}),
           ...(o.bot.sourceKind !== undefined ? { sourceKind: o.bot.sourceKind } : {}),
+          ...(o.bot.visibility !== undefined ? { visibility: o.bot.visibility } : {}),
         }
       }
       let from: FromSession | undefined

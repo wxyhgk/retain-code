@@ -362,7 +362,7 @@ export class HostBots {
           return {
             status: summary.status,
             permissionCount: summary.permissionCount,
-            error: lastTurnError(summary.lastTurn),
+            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             lastTurnReason: summary.lastTurn?.reason ?? null,
             workPending: summary.workPending === true,
@@ -692,7 +692,9 @@ export class HostBots {
         this._bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.readAvatar': ({ botId }) => this._bots.readAvatar(botId),
       'bots.listTargets': async (params) => ({
-        targets: await this._bots.listTargets(params?.botId),
+        targets: await this._bots.listTargets(params?.botId, undefined, {
+          allowCached: !params?.force,
+        }),
       }),
       'bots.checkFolder': ({ hostId, path }) => this._bots.checkFolder({ hostId, path }),
       // The user's own @handle in a composer reaches even a private Bot.

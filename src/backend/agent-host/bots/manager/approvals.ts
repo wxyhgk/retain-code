@@ -14,6 +14,7 @@ import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 import { RESUME_PROMPT, resumeFrom } from './resumes'
+import type { StopReason } from '@shared/thread'
 
 /** Work that gave its slot up waiting for the user: timed out, or queued to carry on. */
 export function isReleased(request: BotRequest): boolean {
@@ -21,6 +22,19 @@ export function isReleased(request: BotRequest): boolean {
     request.status === 'approval_timeout' ||
     (request.status === 'queued' && request.releasedAt !== undefined)
   )
+}
+
+/** Extracts the turn failure error from a session status update, or null when not failed. */
+export function updateTurnFailureError(update: {
+  status: string
+  error?: string | null
+  lastTurnReason?: StopReason | 'failed' | 'limit' | null
+}): string | null {
+  if (typeof update.error === 'string' && update.error.trim() !== '') return update.error
+  if (update.lastTurnReason === 'limit') return 'Plan limit reached.'
+  if (update.lastTurnReason === 'failed') return 'Turn failed.'
+  if (update.status === 'failed') return 'Session failed.'
+  return null
 }
 
 export class BotApprovals {

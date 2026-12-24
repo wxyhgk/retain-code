@@ -338,11 +338,13 @@ export class HostSessions {
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
           // are declared upfront while all remaining enabled Kettu tools stay reachable through
           // `call_kettu_tool`.
+          const harness = harnessOf(record.agentId)
           const listing =
-            record.provider && harnessOf(record.agentId) === 'claude-code'
+            record.provider && harness === 'claude-code'
               ? 'core'
               : this.core.agents.toolListing(record.agentId)
           const skills = this.parts.market.marketSkills.loadsSkills(record.agentId)
+          const geminiSchema = harness === 'antigravity' || harness === 'gemini'
           return this.core.agents.mcpServersByName(record.agentId)
             ? this.parts.service.artifactService.folderServers(
                 connection,
@@ -352,6 +354,7 @@ export class HostSessions {
                 suggests,
                 plan,
                 skills,
+                geminiSchema,
               )
             : this.parts.service.artifactService.servers(
                 sessionId,
@@ -360,6 +363,7 @@ export class HostSessions {
                 suggests,
                 plan,
                 skills,
+                geminiSchema,
               )
         },
         directTools: (sessionId) =>
@@ -803,7 +807,7 @@ export class HostSessions {
             ...(summary.directPermissionCount !== undefined
               ? { directPermissionCount: summary.directPermissionCount }
               : {}),
-            error: lastTurnError(summary.lastTurn),
+            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
             branch: summary.branch,
             archivedAt: summary.archivedAt,
             origin: summary.origin,
@@ -1189,10 +1193,7 @@ export class HostSessions {
         sessions.assertUserWritable(sessionId)
         return sessions.retry(sessionId, portId, switchAgent)
       },
-      'sessions.cancelContinue': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.cancelContinue(sessionId)
-      },
+      'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.resumeInterrupted(sessionId, portId, fromDevice(device))

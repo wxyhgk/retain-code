@@ -21,6 +21,7 @@ import type { ClaudeConfigCheck, CodexConfigCheck, OpenCodeConfigCheck } from '.
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { hasEmptyAgyModelTable } from '../acp/agy-model'
 
 const MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH = 2
 
@@ -624,16 +625,24 @@ export class AgentOptions {
       )
       return null
     }
+    const degradedAgyConfig =
+      slot.def.id === 'antigravity' &&
+      (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
+        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
     try {
-      slot.agyOptionsRefreshPending = false
-      if (setup.config.length > 0) {
-        this.core.hooks.optionsSeen(
-          agentId,
-          setup.config,
-          dir,
-          setup.modelLevels,
-          setup.modelSpeeds,
-        )
+      if (degradedAgyConfig) {
+        log('hidden session returned an empty or missing model table; keeping cached options')
+      } else {
+        slot.agyOptionsRefreshPending = false
+        if (setup.config.length > 0) {
+          this.core.hooks.optionsSeen(
+            agentId,
+            setup.config,
+            dir,
+            setup.modelLevels,
+            setup.modelSpeeds,
+          )
+        }
       }
       this.parts.signIn.signedIn(agentId)
     } finally {
@@ -644,6 +653,14 @@ export class AgentOptions {
       } finally {
         slot.optionsRemoval = null
       }
+    }
+    if (degradedAgyConfig) {
+      if (!runtime.init.capabilities.closeSession) {
+        await this.parts.idle
+          .recycleUnhealthy(agentId, 'empty model table on hidden session/new')
+          .catch(() => {})
+      }
+      return []
     }
     return setup.config
   }

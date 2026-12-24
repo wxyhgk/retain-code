@@ -29,9 +29,30 @@ import {
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import { DELIVERY_SWEEP_EVERY_MS } from './workspace'
 
 /** How long after it ended delivered work is still checked for a merge. */
 const DELIVERY_WATCH_MS = 7 * 24 * 60 * 60_000
+
+/** Maximum consecutive failed delivery worktree cleanup attempts before automatic retries stop. */
+export const DELIVERY_CLEANUP_MAX_RETRIES = 6
+
+/** Maximum exponential backoff delay between failed delivery worktree cleanup retries. */
+export const DELIVERY_CLEANUP_MAX_BACKOFF_MS = 24 * 60 * 60_000
+
+const PERMANENT_CLEANUP_ERRNO = new Set(['EPERM', 'EACCES', 'ENOENT', 'ENOTDIR'])
+const PERMANENT_CLEANUP_RE =
+  /operation not permitted|permission denied|no such file or directory|not a git repository|is not a working tree|unable to read current working directory|cannot chdir to|does not exist/i
+
+/** Classifies non-transient worktree/repo errors that should stop automatic cleanup retries immediately. */
+export function isPermanentDeliveryCleanupError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const code = (error as NodeJS.ErrnoException).code
+    if (typeof code === 'string' && PERMANENT_CLEANUP_ERRNO.has(code.toUpperCase())) return true
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return PERMANENT_CLEANUP_RE.test(message)
+}
 
 /** A request as a row of the receipt in the chat that handed it out. */
 function receiptJobOf(request: BotRequest): BotReceiptJob {
@@ -61,7 +82,15 @@ export class BotDeliveries {
     private readonly core: BotCore,
     private readonly parts: Pick<
       BotParts,
-      'chats' | 'lifecycle' | 'queries' | 'records' | 'targets' | 'views' | 'waits' | 'workMessages'
+      | 'chats'
+      | 'lifecycle'
+      | 'queries'
+      | 'records'
+      | 'targets'
+      | 'views'
+      | 'waits'
+      | 'workMessages'
+      | 'workState'
     >,
   ) {}
 
@@ -333,6 +362,7 @@ export class BotDeliveries {
     excludeRequestId?: string,
   ): Promise<void> {
     if (this.core.disposed || !projectPath) return
+    const now = this.core.now()
     const candidates = [...this.core.requests.values()].filter(
       (request) =>
         request.id !== excludeRequestId &&
@@ -342,7 +372,8 @@ export class BotDeliveries {
         request.delivery.cleanedAt === undefined &&
         request.delivery.choice !== 'discard' &&
         BOT_TERMINAL_STATUSES.has(request.status) &&
-        samePath(request.projectPath, projectPath, this.deps.platform),
+        samePath(request.projectPath, projectPath, this.deps.platform) &&
+        this.canAttemptDeliveryCleanup(request.id, now),
     )
     for (const candidate of candidates) {
       if (this.core.disposed) return
@@ -370,6 +401,7 @@ export class BotDeliveries {
    */
   async deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
     await this.parts.lifecycle.load()
+    this.parts.workState.deliveryCleanupFailures.delete(requestId)
     const request = this.core.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const delivery = request.delivery
@@ -447,6 +479,56 @@ export class BotDeliveries {
     return null
   }
 
+  private canAttemptDeliveryCleanup(requestId: string, now: number): boolean {
+    const state = this.parts.workState.deliveryCleanupFailures.get(requestId)
+    if (!state) return true
+    if (state.stopped) return false
+    return now >= state.nextRetryAt
+  }
+
+  private recordDeliveryCleanupFailure(requestId: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error)
+    if (isPermanentDeliveryCleanupError(error)) {
+      this.parts.workState.deliveryCleanupFailures.set(requestId, {
+        failures: DELIVERY_CLEANUP_MAX_RETRIES,
+        nextRetryAt: Number.POSITIVE_INFINITY,
+        stopped: true,
+      })
+      this.deps.log(
+        'warn',
+        `Stopping automatic worktree cleanup retries for ${requestId} (permanent error): ${message}`,
+      )
+      return
+    }
+    const prev = this.parts.workState.deliveryCleanupFailures.get(requestId)
+    const failures = (prev?.failures ?? 0) + 1
+    if (failures >= DELIVERY_CLEANUP_MAX_RETRIES) {
+      this.parts.workState.deliveryCleanupFailures.set(requestId, {
+        failures,
+        nextRetryAt: Number.POSITIVE_INFINITY,
+        stopped: true,
+      })
+      this.deps.log(
+        'warn',
+        `Stopping automatic worktree cleanup retries for ${requestId} after ${failures} failed attempts: ${message}`,
+      )
+      return
+    }
+    const delayMs = Math.min(
+      DELIVERY_CLEANUP_MAX_BACKOFF_MS,
+      DELIVERY_SWEEP_EVERY_MS * 2 ** failures,
+    )
+    this.parts.workState.deliveryCleanupFailures.set(requestId, {
+      failures,
+      nextRetryAt: this.core.now() + delayMs,
+      stopped: false,
+    })
+    this.deps.log(
+      'warn',
+      `Could not clean up the worktree of ${requestId} (attempt ${failures}/${DELIVERY_CLEANUP_MAX_RETRIES}, next retry in ${Math.round(delayMs / 60_000)}m): ${message}`,
+    )
+  }
+
   /**
    * Removes the worktree of ended work whose change is merged, here or on the computer it ran on,
    * and converges its delivery card immediately even when worktree deletion is deferred.
@@ -486,6 +568,7 @@ export class BotDeliveries {
     this.deliveryCleaning.add(request.id)
     try {
       const result = await this.removeWorkWorktree(request, 'merged')
+      this.parts.workState.deliveryCleanupFailures.delete(request.id)
       if (result === 'removed') {
         this.deps.log(
           'info',
@@ -498,10 +581,7 @@ export class BotDeliveries {
         void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
       }
     } catch (error) {
-      this.deps.log(
-        'warn',
-        `Could not clean up the worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
-      )
+      this.recordDeliveryCleanupFailure(request.id, error)
     } finally {
       this.deliveryCleaning.delete(request.id)
     }
@@ -545,37 +625,56 @@ export class BotDeliveries {
    * their projects once, so a merge done on the remote is seen.
    */
   async sweepDeliveries(): Promise<void> {
-    if (this.core.disposed) return
-    const since = this.core.now() - DELIVERY_WATCH_MS
-    const watched = [...this.core.requests.values()].filter(
-      (request) =>
-        request.delivery !== undefined &&
-        request.delivery.cleanedAt === undefined &&
-        request.delivery.choice !== 'discard' &&
-        request.worktree === true &&
-        BOT_TERMINAL_STATUSES.has(request.status) &&
-        (request.endedAt ?? request.updatedAt) >= since,
-    )
-    const fetch = this.deps.fetchProject
-    if (fetch) {
-      const fetched = new Set<string>()
-      // Work on another computer is fetched there, when it is asked to clean up.
-      for (const request of watched) {
-        if (request.targetHostId !== null) continue
-        const key = pathKey(request.projectPath, this.deps.platform)
-        if (this.core.disposed || !request.projectPath || fetched.has(key)) continue
-        fetched.add(key)
-        await fetch(request.projectPath).catch((error: unknown) => {
-          this.deps.log(
-            'info',
-            `Could not fetch ${request.projectPath} before looking for merged work: ${String(error)}`,
-          )
-        })
+    if (this.core.disposed || this.parts.workState.deliverySweepInFlight) return
+    this.parts.workState.deliverySweepInFlight = true
+    try {
+      const now = this.core.now()
+      const since = now - DELIVERY_WATCH_MS
+      // Prune failure entries for requests that were removed, cleaned, or fell out of the watch window.
+      for (const requestId of this.parts.workState.deliveryCleanupFailures.keys()) {
+        const req = this.core.requests.get(requestId)
+        if (
+          !req?.delivery ||
+          req.delivery.cleanedAt !== undefined ||
+          req.delivery.choice === 'discard' ||
+          (req.endedAt ?? req.updatedAt) < since
+        ) {
+          this.parts.workState.deliveryCleanupFailures.delete(requestId)
+        }
       }
-    }
-    for (const request of watched) {
-      if (this.core.disposed) return
-      await this.cleanUpDelivery(request)
+      const watched = [...this.core.requests.values()].filter(
+        (request) =>
+          request.delivery !== undefined &&
+          request.delivery.cleanedAt === undefined &&
+          request.delivery.choice !== 'discard' &&
+          request.worktree === true &&
+          BOT_TERMINAL_STATUSES.has(request.status) &&
+          (request.endedAt ?? request.updatedAt) >= since &&
+          this.canAttemptDeliveryCleanup(request.id, now),
+      )
+      const fetch = this.deps.fetchProject
+      if (fetch) {
+        const fetched = new Set<string>()
+        // Work on another computer is fetched there, when it is asked to clean up.
+        for (const request of watched) {
+          if (request.targetHostId !== null) continue
+          const key = pathKey(request.projectPath, this.deps.platform)
+          if (this.core.disposed || !request.projectPath || fetched.has(key)) continue
+          fetched.add(key)
+          await fetch(request.projectPath).catch((error: unknown) => {
+            this.deps.log(
+              'info',
+              `Could not fetch ${request.projectPath} before looking for merged work: ${String(error)}`,
+            )
+          })
+        }
+      }
+      for (const request of watched) {
+        if (this.core.disposed) return
+        await this.cleanUpDelivery(request)
+      }
+    } finally {
+      this.parts.workState.deliverySweepInFlight = false
     }
   }
 

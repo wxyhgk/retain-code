@@ -23,6 +23,7 @@ import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import { JsonFile, type LogFn } from '../storage'
+import { hasEmptyAgyModelTable } from '../acp/agy-model'
 
 export interface CachedAgentCommands {
   /** Last observed agent-native slash commands for this agent (fallback for new/scratch folders). */
@@ -487,6 +488,16 @@ export class AgentOptionsStore {
   ): ReplacedValue[] {
     if (config.length === 0) return []
     const current = this.byAgent.get(agentId)
+    // Transient network errors can cause Antigravity `session/new` to return a degraded
+    // mode-only config without models; never let it wipe an existing cached model catalog.
+    if (
+      harnessOf(agentId) === 'antigravity' &&
+      current &&
+      hasModelOption(current.config) &&
+      (hasEmptyAgyModelTable(config, { requireModelOption: true }) || !hasModelOption(config))
+    ) {
+      return []
+    }
     const remembered = { ...current?.remembered }
     const replaced: ReplacedValue[] = []
     const before = folderKey === undefined ? undefined : current?.defaults?.[folderKey]

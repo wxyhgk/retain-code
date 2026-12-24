@@ -462,14 +462,14 @@ export class SessionStarts {
     try {
       resolvedProject = dispatcher.resolveProject(remoteHost, params.projectParam, null)
     } catch (error) {
-      mapHostError(error)
+      mapHostError(error, { host: remoteHost })
     }
 
     let catalog: Awaited<ReturnType<SessionDispatcher['listRemoteAgents']>>
     try {
       catalog = await dispatcher.listRemoteAgents(remoteHost.hostId!, params.askedAgent)
     } catch (error) {
-      mapHostError(error)
+      mapHostError(error, { host: remoteHost })
     }
     const usable = catalog.agents.filter((a) => a.status !== 'not_installed')
     let chosenAgent: RemoteAgentCatalogEntry | undefined
@@ -630,7 +630,7 @@ export class SessionStarts {
       created = started.summary
       params.onStarted?.(created.id)
     } catch (error) {
-      mapHostError(error)
+      mapHostError(error, { host: remoteHost })
     }
 
     const session = summaryToToolSession(created, true, ownerId)

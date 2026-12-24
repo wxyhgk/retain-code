@@ -348,6 +348,7 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
   let replayed = false
   const early: string[] = []
   const write = (data: string) => {
+    if (instance.disposed) return
     term.write(data, () => {
       unacked += data.length
       if (unacked >= TERMINAL_FLOW.ackChars) {
@@ -371,6 +372,7 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     },
     // Another host's terminal, attached again or caught up after falling behind.
     (replay) => {
+      if (instance.disposed) return
       term.reset()
       term.write(replay)
     },
@@ -439,6 +441,7 @@ function restoreScroll(
  * (such as moving between side and bottom docks).
  */
 export function mount(instance: Instance, container: HTMLElement, webgl: boolean): void {
+  if (instance.disposed) return
   const scroll = instance.savedScroll
   instance.savedScroll = null
   instance.container = container
@@ -523,17 +526,18 @@ function removeFromWebglPool(instance: Instance): void {
 
 function evictWebglIfFull(): void {
   while (webglPool.length >= MAX_WEBGL_CONTEXTS) {
-    // Prefer evicting the oldest hidden instance; never evict a visible terminal.
-    const victim = webglPool.find((candidate) => !candidate.visible)
+    // Prefer evicting disposed or oldest hidden instances; never evict a live visible terminal.
+    const victim = webglPool.find((candidate) => candidate.disposed || !candidate.visible)
     if (!victim) break
     releaseWebgl(victim)
   }
 }
 
 async function loadWebgl(instance: Instance): Promise<void> {
+  if (instance.disposed || !instance.visible || instance.webgl) return
   const m = await loadModules()
-  // Hidden again, or another call loaded it, while the modules loaded.
-  if (!instance.visible || instance.webgl) return
+  // Disposed, hidden again, or another call loaded it while the modules loaded.
+  if (instance.disposed || !instance.visible || instance.webgl) return
   evictWebglIfFull()
   const screen = instance.term.element
   const before = new Set(screen?.querySelectorAll('canvas'))
@@ -610,6 +614,8 @@ export function fitNow(instance: Instance): boolean {
 function disposeInstance(instance: Instance): void {
   if (instance.disposed) return
   instance.disposed = true
+  instance.visible = false
+  instance.container = null
   instance.shellIntegration?.dispose()
   releaseWebgl(instance)
   instance.element.remove()

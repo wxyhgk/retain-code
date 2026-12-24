@@ -1,6 +1,7 @@
 // The plugins: their service, their scripts in the plugin host, their hooks, channels, views, refs,
 // storage, secrets and remote calls, and the roles and commands they bring.
 
+import { PLUGIN_LOG_BUFFER_LIMIT } from '@shared/plugin-host'
 import { parseBotAccountContext } from '@shared/bots'
 import { writeLog } from '@shared/log/process-log'
 import { channelTrigger, PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
@@ -43,6 +44,8 @@ import { connectorUrl } from './common'
 import type { HostCore } from './core'
 import type { HostOptions } from './options'
 import type { HandlersOf, HostParts } from './parts'
+import { createRedactor } from '@shared/log/redact'
+import type { Redactor } from '@shared/log/redact'
 
 /** 插件常规远程数据原语调用超时（毫秒）。 */
 const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
@@ -179,6 +182,7 @@ export class HostPlugins {
       }
     },
     log: (level, message) => writeLog(level, 'plugins', message),
+    redact: (_pluginId, text) => this.redactPluginLog(text),
   })
   private readonly _pluginScripts = new InstalledScripts(this._pluginHost, (pluginId, error) =>
     writeLog('warn', 'plugins', `Could not unload ${pluginId}: ${(error as Error).message}`),
@@ -216,6 +220,7 @@ export class HostPlugins {
   private pluginSyncSeq = 0
   private lastPluginTools = ''
   private pluginSecretsLoaded = false
+  private pluginLogRedactor: Redactor | null = null
   private readonly pendingPluginSecrets = new Map<string, number>()
   /** Kettu's own events as the plugins that name them hear of them. */
   private readonly _pluginHooks = new PluginHooks({
@@ -512,12 +517,33 @@ export class HostPlugins {
     ]
   }
 
+  /** Redacts secret values, common credential shapes, and the home directory in plugin logs. */
+  private redactPluginLog(text: string): string {
+    if (!this.pluginLogRedactor) {
+      this.pluginLogRedactor = createRedactor({
+        home: os.homedir(),
+        platform: this.options.platform,
+        secrets: () => this.allPluginSecretValues(),
+      })
+    }
+    return this.pluginLogRedactor(text)
+  }
+
+  private *allPluginSecretValues(): Iterable<string> {
+    for (const map of Object.values(this.pluginSecrets)) {
+      for (const value of Object.values(map)) {
+        if (value) yield value
+      }
+    }
+  }
+
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
   private async pluginRemoved(pluginId: string): Promise<void> {
     this.pluginStorage.forget(pluginId)
     this._pluginChannels.forget(pluginId)
     this.parts.web.pluginWebSockets.closeAll(pluginId)
     this._pluginFiles.clear(pluginId)
+    this._pluginHost.clearLogs(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
     await this.parts.memory.memory
       .onPluginUninstalled(pluginId)
@@ -650,6 +676,10 @@ export class HostPlugins {
       'plugins.setEnabled': async ({ pluginId, enabled }) => {
         const plugin = await this._plugins.setEnabled(pluginId, enabled)
         await this._pluginScripts.whenReady()
+        if (enabled) {
+          await this._pluginHost.enable(pluginId)
+          return this._plugins.view(pluginId)
+        }
         return plugin
       },
       'plugins.setSetting': ({ pluginId, key, value }) =>
@@ -660,9 +690,17 @@ export class HostPlugins {
       'plugins.setToolAgents': ({ pluginId, agents }) =>
         this._plugins.setToolAgents(pluginId, agents),
       'plugins.reload': async ({ pluginId }) => {
-        const plugin = await this._plugins.reload(pluginId)
+        await this._plugins.reload(pluginId)
         await this._pluginScripts.whenReady()
-        return plugin
+        await this._pluginHost.enable(pluginId)
+        return this._plugins.view(pluginId)
+      },
+      'plugins.logs': ({ pluginId }) => ({
+        logs: this._pluginHost.logs(pluginId),
+        limit: PLUGIN_LOG_BUFFER_LIMIT,
+      }),
+      'plugins.clearLogs': ({ pluginId }) => {
+        this._pluginHost.clearLogs(pluginId)
       },
       'plugins.checkUpdates': async ({ pluginId }) => {
         const plugins = await this._plugins.checkUpdates(pluginId)

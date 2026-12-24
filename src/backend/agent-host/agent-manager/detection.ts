@@ -145,9 +145,18 @@ export class AgentDetection {
     return this.detected
   }
 
-  async detect(h: Harness): Promise<void> {
+  detect(h: Harness): Promise<void> {
+    const run = this.runDetect(h).finally(() => {
+      if (h.detecting === run) h.detecting = null
+    })
+    h.detecting = run
+    return run
+  }
+
+  private async runDetect(h: Harness): Promise<void> {
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
+    const configuredBinaryPath = harnessSettings?.binaryPath ?? null
     const env = this.deps.env.agentEnv()
     const node = this.deps.env.nodeProbe()
     const isExecutable = (file: string): Promise<boolean> => isExecutableFile(file, platform)
@@ -216,6 +225,7 @@ export class AgentDetection {
       effective = detection
     }
     h.detection = effective
+    h.detectedBinaryPath = configuredBinaryPath
     h.installedCli = installedCli
     h.installPlans = plans
     h.cliMethod = route.method

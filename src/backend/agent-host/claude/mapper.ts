@@ -66,8 +66,6 @@ import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolVi
 interface RequestTiming {
   startedAt: number
   sentAt: number | null
-  /** The output tokens message_start already counted. */
-  startTokens: number
   tokens: number
 }
 
@@ -261,7 +259,10 @@ export class ClaudeMapper {
   private prompter: { parentId: string; messageId: string } | null = null
   /** The model of each subagent that wrote since the last `resized`, by its session. */
   private readonly subagentModels = new Map<string, string>()
-  /** When the main thread last sent the model something: a tool result, a retry or a message's end. */
+  /**
+   * When the main thread last sent the model something: a tool result, a retry or a message's end;
+   * also when Claude Code's process started or a compaction ended, which no request waits on.
+   */
   private lastSentAt: number | null = null
   /** Whether the session shows a request sent again that the model has not answered yet. */
   private retrying = false
@@ -381,14 +382,8 @@ export class ClaudeMapper {
         const id = event.message?.id
         if (id) this.lanes.set(lane, id)
         if (lane !== '' || !id) return []
-        // The first content block arrives with message_start, so it times the output's start.
-        const already = event.message?.usage?.output_tokens ?? 0
-        this.timing = {
-          startedAt: Date.now(),
-          sentAt: this.lastSentAt,
-          startTokens: already,
-          tokens: 0,
-        }
+        // The first content block arrives with message_start, so it times the first output.
+        this.timing = { startedAt: Date.now(), sentAt: this.lastSentAt, tokens: 0 }
         const usage = event.message?.usage
         const sentAt = this.lastSentAt
         return [{ sessionId, map: (ctx) => this.request(ctx, usage, sentAt) }]
@@ -651,16 +646,14 @@ export class ClaudeMapper {
   }
 
   /**
-   * One request's speed. It went out at the turn's start or the main thread's latest input. A
-   * message whose message_start already counts all its output was not streamed but sent whole, so
-   * it is timed from when the request went out.
+   * One request's speed, from when it went out (the turn's start or the main thread's latest input)
+   * to its message_stop, whether its output streamed or came whole through a buffering proxy.
    */
   private speed(ctx: MapperContext, timing: RequestTiming, endedAt: number): MapperOutput {
     const out = output()
     const session = ctx.thread.session
     const sentAt = latestTime(timing.sentAt, session.turnStartedAt)
-    const whole = timing.startTokens >= timing.tokens
-    const sample = timeRequest(timing.tokens, sentAt, whole ? null : timing.startedAt, endedAt)
+    const sample = timeRequest(timing.tokens, sentAt, timing.startedAt, endedAt)
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     const last = session.lastRequest
     const lastRequest =
@@ -1175,7 +1168,7 @@ export class ClaudeMapper {
     const parent = this.sessionId
     switch (message.subtype) {
       case 'api_retry':
-        // The request goes out again, so its first token is timed from the retry.
+        // The request goes out again, so it is timed from the retry.
         this.lastSentAt = Date.now()
         this.retrying = true
         return [
@@ -1194,6 +1187,9 @@ export class ClaudeMapper {
           },
         ]
       case 'init':
+        // A process that just started sends its first request now, not when the turn began.
+        this.lastSentAt = Date.now()
+        return []
       case 'session_state_changed':
       case 'hook_started':
       case 'hook_progress':
@@ -1225,6 +1221,8 @@ export class ClaudeMapper {
         } else if (status !== 'compacting' && this.compacting && message.compact_result) {
           const ref = this.compacting
           this.compacting = null
+          // The request after a compaction goes out once it ends.
+          this.lastSentAt = Date.now()
           const failed = message.compact_result === 'failed'
           this.compacted = failed ? null : ref
           const error = typeof message.compact_error === 'string' ? message.compact_error : ''
@@ -1249,6 +1247,7 @@ export class ClaudeMapper {
       case 'compact_boundary': {
         const ref = this.compacting ?? this.compacted
         const fallbackRawId = String(message.uuid ?? Date.now())
+        this.lastSentAt = Date.now()
         this.compacting = null
         this.compacted = null
         return [

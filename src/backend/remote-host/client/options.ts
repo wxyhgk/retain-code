@@ -21,6 +21,7 @@ import type { LogFn } from '../../agent-host/storage'
 import type { Connect } from '../dial'
 import type { HostStore } from '../hosts'
 import type { SshProgram, SshRun, SshSetupReport } from '../ssh'
+import type { NetworkInterfaceInfo } from 'node:os'
 
 /**
  * A relay region that a connection joined through says it drains; `leave` closes that connection,
@@ -215,6 +216,8 @@ export interface HostClientOptions {
   regionsChanged?(hostId: string): void
   /** How often the network interfaces are read for a change; null reads them never. */
   networkCheckMs?: number | null
+  /** Optional network interface reader override, for deterministic tests. */
+  networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
   /** Delay before comparing alternate paths after a relay or address update. */
   compareAfterMs?: number
   /** Anti-flap cooldown (ms) before failing back to a recovered higher-priority relay tier; defaults to 60s. */

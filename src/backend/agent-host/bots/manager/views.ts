@@ -23,6 +23,7 @@ import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import { sameLocalDay } from './helpers'
 import type { BotParts } from './parts'
+import type { BotRemoteAnswer } from '@shared/bots'
 
 /** The grants' highest level as a Routines-style scope, for clients that still show one. */
 export function legacyScopeOf(grants: readonly BotGrant[]): PermissionScope | null {
@@ -98,6 +99,10 @@ function projectRequestForClient(request: BotRequest): BotRequest {
 }
 
 export class BotViews {
+  /** Coalesces concurrent raw `list_targets` remote probes so callers with different timeouts share one RPC. */
+  remoteTargetsInFlight: { epoch: number; promise: Promise<BotRemoteAnswer> } | null = null
+  /** Monotonic invalidation epoch bumped on remote host lifecycle/rename events so stale probes never poison freshness. */
+  remoteTargetsEpoch = 0
   /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
   private readonly memoryCountCache = new Map<string, number>()
   private readonly memoryCountInFlight = new Map<string, Promise<number>>()

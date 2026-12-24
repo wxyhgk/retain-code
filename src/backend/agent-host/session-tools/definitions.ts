@@ -53,7 +53,7 @@ const ID: Schema = {
 }
 
 const HOST: Schema = {
-  type: ['string', 'null'],
+  type: 'string',
   maxLength: HOST_CHARS,
   description: 'Host id/name from list_targets; omit for local.',
 }
@@ -184,7 +184,8 @@ const VISIBILITY: Schema = {
 
 // Kept short: start_session is a core tool under the tool-declaration budget; replacesArg checks it.
 const REPLACES: Schema = {
-  anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+  type: 'array',
+  items: { type: 'string' },
   description: 'Idle child id(s) to auto-archive.',
 }
 
@@ -217,11 +218,19 @@ interface ObjectSchema {
   required: string[]
 }
 
-function object(properties: Record<string, Schema>, required: string[] = []): ObjectSchema {
+export function object(properties: Record<string, Schema>, required: string[] = []): ObjectSchema {
   return { type: 'object', properties, required, additionalProperties: false }
 }
 
-const ERROR_CODES: SessionToolErrorCode[] = ['not_found', 'not_allowed', 'busy', 'limit', 'invalid']
+const ERROR_CODES: SessionToolErrorCode[] = [
+  'not_found',
+  'not_allowed',
+  'busy',
+  'limit',
+  'invalid',
+  'unavailable',
+  'failed',
+]
 
 // The message too, since the agents give the model the structured value rather than the text.
 const ERROR = object(
@@ -229,6 +238,9 @@ const ERROR = object(
     code: { type: 'string', enum: ERROR_CODES },
     message: { type: 'string' },
     reason: { type: 'string' },
+    host_id: { type: 'string' },
+    host_name: { type: 'string' },
+    remote_code: { type: 'string' },
     worktree_gone: { type: 'boolean' },
   },
   ['code', 'message'],

@@ -302,7 +302,7 @@ export class SessionEffects {
       }
     }
     if (hadConfigPatch && live.saved) this.core.persist(live)
-    if (hadConfigPatch && live.record.origin !== 'subagent') {
+    if (hadConfigPatch && live.record.origin !== 'subagent' && !live.pendingModelSwitch) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
       if (model?.type === 'select' && model.choices && model.choices.length > 0) {
         this.deps.options?.opened(live.record.agentId, live.thread.session.config)

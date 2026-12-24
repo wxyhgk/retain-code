@@ -39,6 +39,7 @@ import {
 import { formatSessionError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import type { SessionUsage } from '@shared/thread'
 
 /** 会话列表增量同步保留的最大删除墓碑数；客户端落后超出该窗口时自动回退全量同步。 */
 const SESSION_LIST_TOMBSTONE_LIMIT = 500
@@ -96,6 +97,30 @@ export function sameSummaryValue(a: unknown, b: unknown): boolean {
     countB++
   }
   return countA === countB
+}
+
+/**
+ * Merges cumulative `.jsonl` usage collected for a Pi subagent into its existing `SessionUsage`,
+ * returning `null` when nothing changed so repeated terminal syncs are strictly idempotent.
+ */
+export function mergePiSubagentUsage(
+  existing: SessionUsage | null | undefined,
+  computed: SessionUsage,
+): SessionUsage | null {
+  const next: SessionUsage = {
+    used: computed.used > 0 ? computed.used : (existing?.used ?? 0),
+    size: computed.size > 0 ? computed.size : (existing?.size ?? 0),
+    cost: computed.cost ?? existing?.cost ?? null,
+    tokens: computed.tokens ?? existing?.tokens ?? null,
+    ...(existing?.cache ? { cache: existing.cache } : {}),
+    ...(computed.pending
+      ? { pending: true }
+      : existing?.pending && !(computed.used > 0)
+        ? { pending: true }
+        : {}),
+  }
+  if (existing && sameSummaryValue(existing, next)) return null
+  return next
 }
 
 /** Decouples fields that may be mutated in place on a record or live session before caching. */

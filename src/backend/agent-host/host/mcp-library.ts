@@ -166,7 +166,15 @@ export class HostMcpLibrary {
       installPlugin: (token) => this.parts.plugins.plugins.install(token),
       discardPlugin: (token) => this.parts.plugins.plugins.discard(token),
       uninstallPlugin: (id) => this.parts.plugins.plugins.uninstall(id),
-      setPluginEnabled: (id, enabled) => this.parts.plugins.plugins.setEnabled(id, enabled),
+      setPluginEnabled: async (id, enabled) => {
+        const plugin = await this.parts.plugins.plugins.setEnabled(id, enabled)
+        await this.parts.plugins.pluginScripts.whenReady()
+        if (enabled) {
+          await this.parts.plugins.pluginHost.enable(id)
+          return this.parts.plugins.plugins.view(id)
+        }
+        return plugin
+      },
       setPluginToolAgents: (id, agents) => this.parts.plugins.plugins.setToolAgents(id, agents),
       listSkills: () => this.core.settings.marketplace.skills,
       builtinSkills: () => this.parts.market.marketSkills.builtinSkills().skills,

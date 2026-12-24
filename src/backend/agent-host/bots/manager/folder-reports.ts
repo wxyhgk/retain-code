@@ -6,6 +6,7 @@ import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 import { attemptNote } from './reports'
+import { updateTurnFailureError } from './approvals'
 
 export class BotFolderReports {
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
@@ -141,13 +142,14 @@ export class BotFolderReports {
       this.parts.queue.drainAfter(parent)
       return
     }
+    const stateFailure = state ? updateTurnFailureError(state) : null
     if (
       state
         ? state.status === 'running' ||
           state.status === 'starting' ||
           state.status === 'awaiting_permission' ||
           state.permissionCount > 0 ||
-          state.workPending === true ||
+          (stateFailure === null && state.workPending === true) ||
           state.interrupted != null
         : parent.sessionId !== null &&
           (this.deps.sessions.isSessionRunning(parent.sessionId) ||
@@ -159,9 +161,9 @@ export class BotFolderReports {
     const now = this.core.now()
     delete parent.cutAt
     delete parent.reconnectedAt
-    if (state && (state.status === 'failed' || Boolean(state.error))) {
+    if (stateFailure !== null) {
       parent.status = 'failed'
-      parent.error = state.error ?? 'Session failed.'
+      parent.error = stateFailure
       parent.summary = null
       parent.endedAt = now
     } else if (state?.lastTurnReason === 'cancelled') {

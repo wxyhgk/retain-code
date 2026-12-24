@@ -20,6 +20,7 @@ import type { McpNaming } from '../kettu-calls'
 import { formatRpcErrorMessage } from '../rpc-error'
 import type { AcpDeps } from './deps'
 import type { AcpParts } from './parts'
+import { agyInlineMediaBudgetErrorText } from '../agy-media-budget'
 
 /** The words for what the session router reports with a `data.reason`; the agent's own otherwise. */
 function routerText(error: RequestError): string {
@@ -220,6 +221,13 @@ export class AcpCore {
             error.code,
             error.data,
           )
+        }
+        const mediaBudgetError = agyInlineMediaBudgetErrorText(error, {
+          agent: this.deps.hooks.name,
+          version: this.version,
+        })
+        if (mediaBudgetError !== null) {
+          return new AgentRequestError('agent_error', mediaBudgetError, error.code, error.data)
         }
         const transientError = agyTransientNetworkText(error)
         if (transientError !== null) {

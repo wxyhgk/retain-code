@@ -38,6 +38,8 @@ export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   /** Names the folder of the socket the host takes ports on; null for a host that takes none. */
   socketName: string | null
   env: NodeJS.ProcessEnv
+  /** Extra Node.js flags for the forked host process (never inherits the daemon's own flags). */
+  execArgv?: readonly string[]
   initMessage(socketPath: string | null): ToChild
   /** What follows init at each start, before any other message, as main's UtilityHost sends. */
   startMessages?(): ToChild[]
@@ -221,7 +223,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
         env: this.config.env,
         // Never the daemon's own flags, such as --inspect, which a second process cannot take.
         // `trimIdleHeap` collects an idle host's heap; V8's own reducer would do it twice more.
-        execArgv: ['--no-memory-reducer'],
+        execArgv: ['--no-memory-reducer', ...(this.config.execArgv ?? [])],
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         // A group of its own, so Ctrl+C in the daemon's terminal reaches the daemon alone, which
         // stops the host in order; without the daemon the host stops when its IPC disconnects.

@@ -13,6 +13,7 @@ import { claudeWithoutSubscription, codexWithoutChatGptAuth } from './limits'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { isAgyTransientNetworkError } from '../antigravity/antigravity-token'
 
 export class AccountRefresh {
   constructor(
@@ -146,6 +147,7 @@ export class AccountRefresh {
           if (afterSignIn) slot.limitsReadAt = 0
           const shouldProbe = (force || afterSignIn) && !planProbed
           let limitsFailed = false
+          let limitsTransientNetworkFailure = false
           await this.parts.limits
             .refreshLimits(agentId, {
               force: force || afterSignIn,
@@ -153,14 +155,25 @@ export class AccountRefresh {
             })
             .catch((error: unknown) => {
               limitsFailed = true
+              const message = agentError(error).message
+              const rawMessage = error instanceof Error ? error.message : ''
+              limitsTransientNetworkFailure =
+                isAgyTransientNetworkError(message) ||
+                (rawMessage !== '' && isAgyTransientNetworkError(rawMessage))
               this.deps.diagnostics.log(
                 'warn',
-                `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+                `${slot.name}: the plan limits read failed: ${message}`,
               )
             })
           // If `/usage` failed before `readAntigravityLimits` could probe the plan tier, still
-          // refresh the plan badge on an explicit forced account refresh when idle.
-          if (limitsFailed && shouldProbe && slot.signIn !== 'required') {
+          // refresh the plan badge on an explicit forced account refresh when idle, unless the
+          // failure was a transient network error where probing would hit the same outage window.
+          if (
+            limitsFailed &&
+            !limitsTransientNetworkFailure &&
+            shouldProbe &&
+            slot.signIn !== 'required'
+          ) {
             await this.parts.antigravity.probeAntigravityPlan(slot, { restartIdle: true })
           }
         } else if (

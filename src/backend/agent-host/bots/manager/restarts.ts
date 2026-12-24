@@ -64,6 +64,7 @@ export class BotRestarts {
   /** 重试或恢复任务：支持失败/过期/已停止/等待中重跑，以及审批超时与无审批卡中断态的恢复。 */
   async retryPending(requestId: string): Promise<BotRequest> {
     await this.parts.lifecycle.load()
+    this.parts.workState.deliveryCleanupFailures.delete(requestId)
     const request = this.core.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const bot = this.core.bots.get(request.botId)

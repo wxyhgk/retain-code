@@ -1,6 +1,7 @@
 // agy's replies as they stream: the next-message marker stripped from the text, its warnings and
 // restart notices, and the retries of a transient 404.
 
+import type { AcpDeps } from './deps'
 import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { parseAgyInlineWarning } from '@shared/thread'
 import { agentEntryBefore } from '../../artifacts/entries'
@@ -15,6 +16,11 @@ import { type AgyNotFoundRetryState, isAgyTransientNotFound } from '../agy-not-f
 import { stripAgySwarmDeadHint } from '../agy-swarm'
 import type { AcpCore } from './core'
 import type { AcpParts } from './parts'
+import {
+  rewriteAgyMediaBudgetNotice,
+  isAgyInlineMediaBudgetError,
+  formatAgyInlineMediaBudgetError,
+} from '../agy-media-budget'
 
 /** Per-session streaming marker stripper and turn tracking for Antigravity next-message suggestions. */
 interface AgySuggestionState {
@@ -104,6 +110,7 @@ export class AgyReplies {
   private readonly agySuppressedMessages = new Map<string, Set<string>>()
 
   constructor(
+    private readonly deps: Pick<AcpDeps, 'hooks'>,
     private readonly core: AcpCore,
     private readonly parts: Pick<AcpParts, 'access' | 'subagents' | 'updates'>,
   ) {}
@@ -323,6 +330,13 @@ export class AgyReplies {
           this.agyTurnNotice.set(sessionId, { id: null, message: inlineWarning })
           return
         }
+        const noticeText = isAgyInlineMediaBudgetError(inlineWarning)
+          ? formatAgyInlineMediaBudgetError({
+              agent: this.deps.hooks.name,
+              version: this.core.version,
+              rawMessage: inlineWarning,
+            })
+          : inlineWarning
         const ctx = target.context()
         const id = ctx.nextId()
         const out: MapperOutput = { patches: [], effects: [] }
@@ -330,11 +344,11 @@ export class AgyReplies {
           kind: 'notice',
           id,
           severity: 'error',
-          title: inlineWarning,
+          title: noticeText,
           after: agentEntryBefore(ctx.thread),
         })
         target.apply(out)
-        if (!replaying) this.agyTurnNotice.set(sessionId, { id, message: inlineWarning })
+        if (!replaying) this.agyTurnNotice.set(sessionId, { id, message: noticeText })
         return
       }
       if (!replaying && update.content.text !== '') {
@@ -373,9 +387,25 @@ export class AgyReplies {
       this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
     }
     const replaying = target.context().replaying
+    let effectiveUpdate: SessionUpdate = update
+    let mediaBudgetNotice: string | null = null
+    if (update.sessionUpdate === 'notice' && update.severity === 'error') {
+      const rewritten = rewriteAgyMediaBudgetNotice(update, {
+        agent: this.deps.hooks.name,
+        version: this.core.version,
+      })
+      if (rewritten !== null) {
+        mediaBudgetNotice = rewritten.message
+        effectiveUpdate = {
+          ...update,
+          title: rewritten.title,
+          description: rewritten.description,
+        }
+      }
+    }
     const mapped = this.parts.access.withAccess(
       sessionId,
-      this.parts.updates.map(sessionId, update, target.context()),
+      this.parts.updates.map(sessionId, effectiveUpdate, target.context()),
     )
     target.apply(mapped)
     if (
@@ -388,7 +418,9 @@ export class AgyReplies {
         (patch): patch is Extract<typeof patch, { op: 'entry.add' }> =>
           patch.op === 'entry.add' && patch.entry.kind === 'notice',
       )
-      const message = update.description ? `${update.title}: ${update.description}` : update.title
+      const message =
+        mediaBudgetNotice ??
+        (update.description ? `${update.title}: ${update.description}` : update.title)
       if (message.trim()) {
         this.agyTurnNotice.set(sessionId, { id: added?.entry.id ?? null, message })
       }

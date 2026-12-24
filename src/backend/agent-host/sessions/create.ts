@@ -62,6 +62,7 @@ import { attachmentIds } from './thread-entries'
 import { busyError, removedWhileStarting } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import type { AgentConnection } from '../connection'
 
 /** A routine run was cancelled, timed out, or discarded before its first prompt was sent. */
 function routineStartCancelled(): Error {
@@ -1098,15 +1099,17 @@ export class SessionCreate {
       currentRuntime: AgentRuntime,
       currentSetup: { sessionId: string; config: ConfigOption[] },
     ): boolean =>
-      !live.record.provider &&
-      harnessOf(live.record.agentId) === 'antigravity' &&
-      (hasEmptyAgyModelTable(currentSetup.config, { requireModelOption: expectsAgyModel }) ||
-        currentRuntime.connection.isAgySessionPoisoned?.(currentSetup.sessionId) === true)
+      this.isDegradedAgyConfig(live.record.agentId, currentSetup.config, {
+        provider: live.record.provider,
+        connection: currentRuntime.connection,
+        acpSessionId: currentSetup.sessionId,
+        requireModelOption: expectsAgyModel,
+      })
     if (
-      this.isNonInteractiveStart(live.record) &&
       expectsAgyModel &&
       isPoisonedAgySetup(runtime, setup) &&
       !gone() &&
+      !aborted() &&
       !this.core.stopped
     ) {
       // Antigravity occasionally returns a mode-only or empty-model session/new from a poisoned
@@ -1131,6 +1134,7 @@ export class SessionCreate {
       if (aborted()) throw routineStartCancelled()
       try {
         runtime = await this.deps.agents.ensureReady(live.record.agentId)
+        if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
         const retried = await openNewOnce(runtime)
         setup = retried.setup
@@ -1460,6 +1464,29 @@ export class SessionCreate {
       record.origin === 'task' ||
       record.startedBy !== undefined ||
       record.remoteStartedBy !== undefined
+    )
+  }
+
+  /** Whether an official Antigravity config snapshot indicates a degraded/poisoned model table. */
+  isDegradedAgyConfig(
+    agentId: AgentId,
+    config: readonly ConfigOption[],
+    options?: {
+      provider?: unknown
+      connection?: AgentConnection | null
+      acpSessionId?: string
+      requireModelOption?: boolean
+    },
+  ): boolean {
+    if (options?.provider || harnessOf(agentId) !== 'antigravity') return false
+    const requireModelOption =
+      options?.requireModelOption ??
+      agyModelOptionOf(this.deps.options?.get(agentId)?.config ?? []) !== undefined
+    return (
+      hasEmptyAgyModelTable(config, { requireModelOption }) ||
+      (options?.acpSessionId !== undefined &&
+        options.acpSessionId !== '' &&
+        options.connection?.isAgySessionPoisoned?.(options.acpSessionId) === true)
     )
   }
 

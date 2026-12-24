@@ -814,8 +814,9 @@ export class SessionProviders {
       live.pendingProviderSwitch = nextPending
       // 切换到具体第三方服务商时清理冲突的官方模型预约，避免回合结束后互相覆盖。
       if (provider !== null && live.pendingModelSwitch !== null) {
+        const baseThought = live.pendingModelSwitch.baseThoughtLevel
         live.pendingModelSwitch = null
-        this.parts.switching.syncPendingModelView(live)
+        this.parts.switching.syncPendingModelView(live, baseThought)
       }
       this.core.update(live, { pendingProvider: nextPending })
       return {

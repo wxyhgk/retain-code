@@ -108,4 +108,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/common/shared/log/requests.test.ts',
   'src/common/shared/remote/noise.test.ts',
   'src/common/shared/url-parse-polyfill.test.ts',
+  'src/backend/main/browser/tools.test.ts',
+  'src/backend/main/notification-sound.test.ts',
+  'src/backend/main/notifications.test.ts',
 ]

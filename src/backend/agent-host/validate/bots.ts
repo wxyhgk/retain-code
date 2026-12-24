@@ -73,6 +73,8 @@ import {
   type Fields,
   type Validators,
 } from './shared'
+import { optionalFlag } from './shared'
+import { isBotGrantLevel } from '@shared/bots'
 
 function botChannelKeyField(o: Fields): string {
   const channelKey = string(o, 'channelKey', 160)
@@ -113,9 +115,9 @@ function webhookId(o: Fields): string {
 }
 
 /** Highest grant level an external entry (webhook or channel) may reach. */
-function externalMaxLevel(value: unknown): Exclude<BotGrantLevel, 'full'> {
-  if (value !== 'read' && value !== 'write' && value !== 'commands') {
-    throw invalidParams('maxLevel must be read, write or commands')
+function externalMaxLevel(value: unknown): BotGrantLevel {
+  if (!isBotGrantLevel(value)) {
+    throw invalidParams('maxLevel must be read, write, commands or full')
   }
   return value
 }
@@ -757,7 +759,12 @@ export function botsValidators(platform: Platform) {
       if (params === undefined || params === null) return undefined
       const o = fields(params)
       const botId = optionalString(o, 'botId', ID_CHARS)
-      return botId === undefined ? undefined : { botId }
+      const force = optionalFlag(o, 'force')
+      if (botId === undefined && force === undefined) return undefined
+      return {
+        ...(botId !== undefined ? { botId } : {}),
+        ...(force !== undefined ? { force } : {}),
+      }
     },
     'bots.checkFolder': (params) => {
       const o = fields(params)

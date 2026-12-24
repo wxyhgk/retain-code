@@ -1053,9 +1053,17 @@ export class SessionFailures {
                   ? pickFallbackAgyModel(option) !== null
                   : (option.choices?.length ?? 0) > 0)),
           )
-          if (!setupHasModel && setup.config.length === 0) {
+          const poisonedAgyRebuild =
+            isAgy &&
+            (!setupHasModel || runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+          if (poisonedAgyRebuild || (!setupHasModel && setup.config.length === 0)) {
             attach.providerLaunch?.bridgeLease?.release()
             await this.parts.create.removeUnlisted(live.id, runtime, setup.sessionId)
+            if (poisonedAgyRebuild && !runtime.init.capabilities.closeSession) {
+              await this.deps.agents
+                .recycleUnhealthy?.(agentId, 'empty model table on retry rebuild')
+                .catch(() => {})
+            }
             return
           }
           const oldAcpSessionId = live.record.acpSessionId
@@ -1219,6 +1227,7 @@ export class SessionFailures {
       })
       this.parts.cancel.logCancelCompleted(live, turn, 'failed')
       this.parts.queue.pauseQueue(live)
+      this.parts.activity.cancelInterSessionTimer(live)
       this.parts.switching.applyPendingSwitchAfterTurn(live)
       this.core.persist(live)
       this.core.touch(live.id)
@@ -1249,6 +1258,7 @@ export class SessionFailures {
     this.parts.turns.finishTurn(live, turn, null)
     this.core.update(live, { turnStartedAt: null, turnStartUsed: null })
     this.parts.queue.pauseQueue(live)
+    this.parts.activity.cancelInterSessionTimer(live)
     const failure = this.parts.connection.failStart(live, error, {
       action: 'prompt',
       content: turn.content,

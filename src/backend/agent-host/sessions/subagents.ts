@@ -36,6 +36,8 @@ import { isEmptyStoredThread } from './thread-entries'
 import { isIgnoredCodexTitle } from './titles'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import type { SessionUsage } from '@shared/thread'
+import { mergePiSubagentUsage } from './summaries'
 
 /** Returns true when a thread has agent/tool/thought work not followed by a `turn_end` marker. */
 function hasUnendedThreadEntries(entries: readonly ThreadEntry[]): boolean {
@@ -283,6 +285,10 @@ export class SessionSubagents {
             if (child.record.acpSessionId) {
               this.syncAntigravitySubagentUsage(root ?? child, { child, retryIfEmpty: true })
             }
+          } else if (harnessOf(child.record.agentId) === 'pi') {
+            if (child.record.acpSessionId) {
+              this.syncPiSubagentUsage(child)
+            }
           }
           // Flush and either drain queued direct messages for active Swarm workers or schedule unload.
           queueMicrotask(() => {
@@ -489,7 +495,7 @@ export class SessionSubagents {
     const { connection } = runtime
     if (!connection.loadStandaloneSubagent) return null
     if (this.core.live.has(record.id)) return null
-    const temp = this.parts.attach.makeLive(record, this.core.records.has(record.id), 'starting')
+    const temp = this.parts.attach.makeLive(record, this.core.records.has(record.id), 'closed')
     if (priorPage) {
       // Preserve completed subagent metadata (stopReason, stateKnown, description, model, usage)
       // persisted before the subagent was ever opened, and rewrite the lifecycle-only stored rows.
@@ -578,6 +584,7 @@ export class SessionSubagents {
       }
       if (this.core.live.get(record.id) === temp) {
         this.parts.attach.dropLive(temp)
+        this.core.touch(record.id)
       }
     }
   }
@@ -801,6 +808,82 @@ export class SessionSubagents {
           `Could not sync Antigravity subagent usage for ${owner.id}: ${logText(error)}`,
         )
       })
+  }
+
+  /**
+   * 异步采集已进入终态的本地 Pi 子代理 `.jsonl` 累计用量，使未点开查看正文的子代理也能在
+   * 同组会话用量面板显示准确 Token 与费用（幂等替换，绝不重复累加）。
+   */
+  private syncPiSubagentUsage(child: Live): void {
+    if (
+      this.core.stopped ||
+      harnessOf(child.record.agentId) !== 'pi' ||
+      !child.record.acpSessionId
+    ) {
+      return
+    }
+    const connection =
+      child.connection ?? this.deps.agents.runtime(child.record.agentId)?.connection
+    if (!connection?.readSubagentUsage) return
+    const sessionId = child.id
+    const acpSessionId = child.record.acpSessionId
+    const cwd = workDir(child.record)
+    void (async () => {
+      try {
+        let computed = await connection.readSubagentUsage!(acpSessionId, cwd)
+        if (!computed && !this.core.stopped) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 400)
+            timer.unref?.()
+          })
+          if (this.core.stopped) return
+          computed = await connection.readSubagentUsage!(acpSessionId, cwd)
+        }
+        if (!computed || this.core.stopped) return
+        await this.applyPiSubagentUsage(sessionId, computed)
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not sync Pi subagent usage for ${sessionId}: ${logText(error)}`,
+        )
+      }
+    })()
+  }
+
+  private async applyPiSubagentUsage(sessionId: string, computed: SessionUsage): Promise<void> {
+    if (this.core.stopped) return
+    const live = this.core.live.get(sessionId)
+    if (live) {
+      const next = mergePiSubagentUsage(live.thread.session.usage, computed)
+      if (!next) return
+      this.core.update(live, { usage: next })
+      this.core.persist(live)
+      if (!live.childRunning && this.deps.threads) {
+        this.parts.checkpoints.checkpoint(live, { final: true })
+      }
+      return
+    }
+    const record = this.core.records.get(sessionId)
+    if (!record || !this.deps.threads) return
+    const stored = await this.parts.checkpoints.readPage(record, (store) =>
+      store.page(record.id, null, null, 'refs', true),
+    )
+    if (
+      !stored ||
+      this.core.stopped ||
+      this.core.live.has(sessionId) ||
+      !this.core.records.has(sessionId)
+    )
+      return
+    const next = mergePiSubagentUsage(stored.session.usage, computed)
+    if (!next) return
+    await this.deps.threads
+      .write(record.id, {
+        head: stored.head,
+        session: { ...stored.session, usage: next },
+        entries: [],
+      })
+      .catch(() => {})
   }
 
   /**

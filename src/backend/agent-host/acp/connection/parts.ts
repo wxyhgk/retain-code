@@ -69,7 +69,7 @@ export function createAcpParts(deps: AcpDeps): { core: AcpCore; parts: AcpParts 
     omp: new OmpModes(deps, core, parts),
     permissions: new AcpPermissions(deps, core, parts),
     plans: new AcpPlans(deps, core, parts),
-    replies: new AgyReplies(core, parts),
+    replies: new AgyReplies(deps, core, parts),
     sessions: new AcpSessions(deps, core, parts),
     stores: new AgyStores(deps, core, parts),
     subagents: new AcpSubagents(deps, core, parts),

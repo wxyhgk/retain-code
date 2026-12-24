@@ -23,6 +23,7 @@ import type { AgentManagerDeps, AgentRuntime, CachedAgentUsageSnapshot } from '.
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { hasEmptyAgyModelTable } from '../acp/agy-model'
 
 /**
  * The agent's models go through a gateway, which has no plan: a sign-in it keeps, such as Codex's
@@ -513,8 +514,12 @@ export class AgentLimits {
         runtime,
         async () => {
           const setup = await runtime.connection.newSession(dir, { hidden: 'limits' })
+          const degradedAgy =
+            slot.def.id === 'antigravity' &&
+            (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
+              runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
           // Only while none are known: the empty folder's defaults never replace a session's.
-          if (!this.core.hooks.optionsKnown(slot.id)) {
+          if (!this.core.hooks.optionsKnown(slot.id) && !degradedAgy) {
             this.core.hooks.optionsSeen(
               slot.id,
               setup.config,

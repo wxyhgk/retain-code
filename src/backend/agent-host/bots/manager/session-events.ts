@@ -6,6 +6,7 @@ import { t } from '../../i18n'
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import { updateTurnFailureError } from './approvals'
 
 export class BotSessionEvents {
   /** Chats other than the main one with a turn running, which marks the Bot unread at its end. */
@@ -112,10 +113,13 @@ export class BotSessionEvents {
         ) {
           this.parts.reports.armMainTurn(mainBotId)
         }
-        // A turn that ends while its subagents still run is not the end of the Bot's answer.
+        // A turn that ends while its subagents still run is not the end of the Bot's answer,
+        // unless the active turn itself failed.
+        const turnFailure = updateTurnFailureError(update)
+        const turnFailed = turnFailure !== null
         const turnEnded =
-          update.status === 'failed' || (update.status === 'ready' && update.workPending !== true)
-        const turnFailed = update.status === 'failed' || Boolean(update.error)
+          update.status === 'failed' ||
+          (update.status === 'ready' && (turnFailed || update.workPending !== true))
         const wasArmed = turnEnded && this.parts.reports.isMainTurnArmed(mainBotId)
         const endedTurn = wasArmed ? this.parts.reports.shiftMainTurn(mainBotId) : null
         if (turnEnded) {
@@ -156,7 +160,7 @@ export class BotSessionEvents {
               endedTurn,
               turnFailed ? 'failed' : 'ready',
               reply,
-              update.error ?? null,
+              turnFailure ?? update.error ?? null,
             )
           }
         }
@@ -207,8 +211,10 @@ export class BotSessionEvents {
       await this.parts.views.emitBotChanged(this.core.bots.get(botId) ?? next)
       return
     }
+    const turnFailed = updateTurnFailureError(update) !== null
     const turnEnded =
-      update.status === 'failed' || (update.status === 'ready' && update.workPending !== true)
+      update.status === 'failed' ||
+      (update.status === 'ready' && (turnFailed || update.workPending !== true))
     if (
       update.status === 'running' ||
       update.status === 'starting' ||

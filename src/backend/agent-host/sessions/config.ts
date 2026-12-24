@@ -28,6 +28,7 @@ import type { Live, PendingRequest } from './live'
 import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { parseOmpModelRestoreError } from '../omp/session-restore'
 
 export class SessionConfig {
   /** Per-session serialization tail for config mutations so state and remembered values stay ordered. */
@@ -144,7 +145,7 @@ export class SessionConfig {
       if (!isValueOf(option, value)) {
         throw invalidParams(t('session.notAChoice', { value: String(value), option: option.name }))
       }
-      // 会话运行中切换兼容模型时预约至当前回合结束后生效，避免中途覆盖当前回合或被底层运行态忽略/回退。
+      // Queue model switches made while a turn is running so they take effect after turn end.
       if (
         option.category === 'model' &&
         typeof value === 'string' &&
@@ -153,15 +154,37 @@ export class SessionConfig {
       ) {
         const actual = String(option.value)
         if (value === actual) {
+          const baseThought = live.pendingModelSwitch?.baseThoughtLevel
           live.pendingModelSwitch = null
-          this.parts.switching.syncPendingModelView(live)
+          this.parts.switching.syncPendingModelView(live, baseThought)
           return
         }
-        live.pendingModelSwitch = { optionId, value, remember: opts.remember }
-        // 若此前运行中预约了第三方服务商，则清除冲突服务商预约；若预约的是切回官方（provider: null）则协同保留。
+        const baseThoughtLevel =
+          live.pendingModelSwitch?.baseThoughtLevel !== undefined
+            ? live.pendingModelSwitch.baseThoughtLevel
+            : (live.thread.session.config.find(
+                (o) => o.category === 'thought_level' && o.type === 'select',
+              ) ?? null)
+        live.pendingModelSwitch = { optionId, value, remember: opts.remember, baseThoughtLevel }
+        // Clear any conflicting third-party provider switch while preserving an official switch.
         if (live.pendingProviderSwitch?.provider) {
           live.pendingProviderSwitch = null
           this.core.update(live, { pendingProvider: null })
+        }
+        this.parts.switching.syncPendingModelView(live)
+        return
+      }
+      // Queue effort changes targeting a pending model switch so they apply after the model switch.
+      if (
+        option.category === 'thought_level' &&
+        typeof value === 'string' &&
+        !opts.fromPendingSwitch &&
+        live.pendingModelSwitch !== null &&
+        this.parts.switching.isTurnBusyForModelSwitch(live)
+      ) {
+        live.pendingModelSwitch = {
+          ...live.pendingModelSwitch,
+          effort: { optionId, value, remember: opts.remember },
         }
         this.parts.switching.syncPendingModelView(live)
         return
@@ -175,12 +198,21 @@ export class SessionConfig {
         harnessOf(live.record.agentId) === 'codex' &&
         this.parts.providers.isCodexExplicitOfficialAllowed(live.record.agentId) &&
         (this.parts.providers.isCodexProviderFailure(live) || live.record.provider !== undefined)
-      if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverCodexModel) {
+      const canRecoverOmpModel =
+        !live.connection &&
+        status === 'failed' &&
+        option.category === 'model' &&
+        typeof value === 'string' &&
+        !opts.fromPendingSwitch &&
+        harnessOf(live.record.agentId) === 'omp' &&
+        parseOmpModelRestoreError(live.thread.session.error?.message) !== null
+      const canRecoverModel = canRecoverCodexModel || canRecoverOmpModel
+      if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverModel) {
         throw busyError(status)
       }
       if (
         option.idleOnly &&
-        (live.turn || (status !== 'ready' && status !== 'closed' && !canRecoverCodexModel))
+        (live.turn || (status !== 'ready' && status !== 'closed' && !canRecoverModel))
       ) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
       }
@@ -225,13 +257,25 @@ export class SessionConfig {
         !isWorktreeUnreadable(live.record.worktree)
       ) {
         const previousConfig = live.thread.session.config
-        const next = previousConfig.map((item): ConfigOption =>
+        const rawNext = previousConfig.map((item): ConfigOption =>
           item.id === optionId ? { ...item, value } : item,
         )
         const modelBefore = modelOf(previousConfig)
-        const modelAfter = modelOf(next)
+        const modelAfter = modelOf(rawNext)
         const modelChanged =
           modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+        const next =
+          option.category === 'model' && modelAfter !== null
+            ? this.parts.switching.reconcileConfigForModel(
+                live.record.agentId,
+                rawNext,
+                modelAfter,
+                {
+                  previousConfig,
+                  preferKnown: true,
+                },
+              ).config
+            : rawNext
         if (modelChanged) {
           live.contextRevision++
           live.contextOverflowCompactTried = false
@@ -348,10 +392,24 @@ export class SessionConfig {
           live.failure = null
           this.core.update(live, { status: 'closed', error: null })
           this.core.save(live)
+        } else if (canRecoverOmpModel) {
+          live.failure = null
+          this.core.update(live, { status: 'closed', error: null })
+          this.core.save(live)
         }
+        const attachFallbackModel =
+          harnessOf(live.record.agentId) === 'omp' &&
+          option.category === 'model' &&
+          typeof value === 'string'
+            ? value
+            : undefined
         let connection: AgentConnection
         try {
-          connection = await this.parts.connection.attachClosed(live, targetMode)
+          connection = await this.parts.connection.attachClosed(
+            live,
+            targetMode,
+            attachFallbackModel ? { fallbackModel: attachFallbackModel } : undefined,
+          )
         } catch (attachError) {
           const missingProvider =
             codexModelSwitch &&
@@ -449,10 +507,42 @@ export class SessionConfig {
             option.category === 'mode'
               ? mergePreservedConfig(previousConfig, config)
               : config
-          const next = this.parts.switching.withPendingModel(
-            live,
-            mergeConfig(previousConfig, merged),
-          )
+          let mergedNext = mergeConfig(previousConfig, merged)
+          const modelAfterRaw = modelOf(mergedNext)
+          if (option.category === 'model' && modelAfterRaw !== null) {
+            const reconciled = this.parts.switching.reconcileConfigForModel(
+              live.record.agentId,
+              mergedNext,
+              modelAfterRaw,
+              { previousConfig },
+            )
+            mergedNext = reconciled.config
+            if (
+              reconciled.effortSync !== null &&
+              live.connection === connection &&
+              !connection.isClosed
+            ) {
+              try {
+                const synced = await connection.setConfigOption(
+                  live.record.acpSessionId,
+                  reconciled.effortSync.id,
+                  reconciled.effortSync.value,
+                )
+                if (!live.closing && this.core.live.get(sessionId) === live) {
+                  mergedNext = this.parts.switching.reconcileConfigForModel(
+                    live.record.agentId,
+                    mergeConfig(mergedNext, synced),
+                    modelAfterRaw,
+                    { previousConfig, pickedEffort: reconciled.effortSync.value },
+                  ).config
+                }
+              } catch {
+                // Keep locally reconciled effort if the agent rejects the follow-up effort update.
+              }
+            }
+          }
+          if (live.closing || this.core.live.get(sessionId) !== live) return
+          const next = this.parts.switching.withPendingModel(live, mergedNext)
           const modelAfter = modelOf(next)
           const modelChanged =
             modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore

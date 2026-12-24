@@ -183,12 +183,28 @@ export class SessionActivityState {
   /**
    * Whether a Bot's session waits, between its turns, on work it started: its subagents, the
    * sessions it started and theirs, and reports on their way to it. Its work is done only once
-   * none is left.
+   * none is left, except when its own turn failed and paused without draining queued messages.
    */
   workPending(record: SessionRecord, status: SessionStatus): boolean {
     if (!record.bot || record.origin === 'subagent') return false
     if (status !== 'ready' && status !== 'closed') return false
+    const live = this.core.live.get(record.id)
+    if (this.hasPausedTurnFailure(record, live)) return false
     return this.familyBusy(record.id, false)
+  }
+
+  /** Whether an idle session stopped on a turn failure so queued inter-session work stays paused. */
+  private hasPausedTurnFailure(record: SessionRecord, live: Live | undefined): boolean {
+    if (live?.deliveringInterSession) return false
+    if (record.lastTurn?.reason === 'failed' || record.lastTurn?.reason === 'limit') return true
+    return live?.thread.session.error != null
+  }
+
+  cancelInterSessionTimer(live: Live): void {
+    if (live.interSessionTimer) {
+      clearTimeout(live.interSessionTimer)
+      live.interSessionTimer = null
+    }
   }
 
   /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */

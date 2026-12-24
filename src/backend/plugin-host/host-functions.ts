@@ -3,6 +3,12 @@
 // answers from a list of its own.
 
 import type { LogLevel } from '@shared/log/process-log'
+import {
+  cryptoHmacSha256,
+  cryptoSha256,
+  encodingBase64Decode,
+  encodingBase64Encode,
+} from '../../common/node/plugin-crypto'
 
 export interface HostFunctionContext {
   pluginId: string
@@ -14,9 +20,8 @@ export type HostFunction = (context: HostFunctionContext, args: unknown[]) => un
 export type HostFunctions = Readonly<Record<string, HostFunction>>
 
 export const HOST_FUNCTIONS: HostFunctions = Object.freeze({
-  log: ({ log }, [text]) => {
-    log('info', typeof text === 'string' ? text : (JSON.stringify(text) ?? 'undefined'))
-    return null
-  },
-  echo: (_, [value]) => value ?? null,
+  'crypto.sha256': (_, [input]) => cryptoSha256(input),
+  'crypto.hmacSha256': (_, [input]) => cryptoHmacSha256(input),
+  'encoding.base64Encode': (_, [input]) => encodingBase64Encode(input),
+  'encoding.base64Decode': (_, [input]) => encodingBase64Decode(input),
 })

@@ -340,6 +340,7 @@ export class HostLifecycle {
         this.parts.market.marketBundles.flush(),
         this.parts.plugins.plugins.flush(),
         this.parts.market.publishDrafts.flush(),
+        this.parts.market.publishStaging.disposeAll(),
         this.parts.workflows.workflowLibrary.flush(),
         this.parts.workflows.workflowSuggestions.flush(),
         this.parts.cards.agentInbox.flush(),

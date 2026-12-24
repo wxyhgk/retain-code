@@ -53,6 +53,7 @@ export {
   type RegionDrained,
   type RelayClient,
 } from './client/options'
+export { networkPrint } from './client/lifecycle'
 export { retryDelay } from './client/shared'
 
 /** Each method is explained where a part implements it. */

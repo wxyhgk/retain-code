@@ -45,6 +45,8 @@ import { type Harness, InstallCancelled } from './harness'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import type { Detection } from '../catalog'
+import { sameStringList, sameStringRecord } from './agent-error'
 
 // For diagnostics, which stay in English.
 export function describeExit(info: ExitInfo): string {
@@ -588,43 +590,157 @@ export class AgentLaunch {
   }
 
   /**
-   * A hosted agent's user CLI to start a process with: the one it started with while it is there,
-   * else the one detection finds again, so a CLI replaced or moved since needs no restart and
-   * stops none of the sessions that still run. Concurrent starts share one detection.
+   * Resolves the CLI executable from a harness detection when compatible with the running spec:
+   * - package/library harnesses (e.g. Claude Code) require the same loaded SDK entry (`spec.command`)
+   * - binary harnesses (e.g. Pi, ZCode) require matching launch args and env so swapping the
+   *   executable path alone stays valid without a full agent restart.
+   */
+  private detectedCli(
+    slot: Slot,
+    spec: LaunchSpec,
+    detection: Detection | null,
+  ):
+    | { ok: true; path: string }
+    | {
+        ok: false
+        needsRestart: boolean
+        keepStarted?: boolean
+        found: string | null
+        reason: string
+      } {
+    const { h } = slot
+    if (detection?.state !== 'available') {
+      return {
+        ok: false,
+        needsRestart: false,
+        found: null,
+        reason: detection?.detail ?? t('agent.notAvailable', { agent: slot.name }),
+      }
+    }
+    const detectedSpec = detection.spec ?? detection.adapter?.fallback?.spec ?? null
+    if (slot.def.launch.kind === 'binary') {
+      const found = detectedSpec?.command?.trim() || null
+      if (
+        found &&
+        detectedSpec &&
+        sameStringList(detectedSpec.args, spec.args) &&
+        sameStringRecord(detectedSpec.env, spec.env)
+      ) {
+        return { ok: true, path: found }
+      }
+      return {
+        ok: false,
+        needsRestart: found !== null,
+        found,
+        reason: found
+          ? t('agent.cliRestart', { agent: h.def.name, path: found })
+          : t('agent.notAvailable', { agent: slot.name }),
+      }
+    }
+    const found =
+      detectedSpec?.cli?.trim() ||
+      detection.cli?.path?.trim() ||
+      (h.def.cli?.variable && detectedSpec?.env
+        ? getEnv(detectedSpec.env, h.def.cli.variable, this.deps.platform)?.trim() || null
+        : null)
+    // A CLI that needs another install of the SDK than the running one cannot be swapped in.
+    if (found && detectedSpec?.command === spec.command) {
+      return { ok: true, path: found }
+    }
+    // An available package detection with no separate CLI path (e.g. bundled/env-injected CLI)
+    // stays on the started executable while it remains on disk.
+    if (!found && detectedSpec?.command === spec.command) {
+      return {
+        ok: false,
+        needsRestart: false,
+        keepStarted: true,
+        found: null,
+        reason: t('agent.notAvailable', { agent: slot.name }),
+      }
+    }
+    return {
+      ok: false,
+      needsRestart: found !== null,
+      found,
+      reason: found
+        ? t('agent.cliRestart', { agent: h.def.name, path: found })
+        : t('agent.notAvailable', { agent: slot.name }),
+    }
+  }
+
+  /**
+   * A hosted agent's user CLI to start a process with: follows the harness's latest detected
+   * program (so changing `binaryPath` in Settings takes effect on new sessions without restarting
+   * running ones), or re-detects if the target disappeared or settings changed. Concurrent starts
+   * share one detection.
    */
   private currentCli(slot: Slot, spec: LaunchSpec): (started: string) => Promise<string> {
     let finding: Promise<string> | null = null
     return async (started) => {
-      if (await isExecutableFile(started, this.deps.platform)) return started
+      const { h } = slot
+      if (h.detecting) await h.detecting
+      const configuredBinary = this.deps.settings().agents[h.def.id]?.binaryPath ?? null
+      const detectionStale =
+        h.detection !== null &&
+        h.detectedBinaryPath !== undefined &&
+        h.detectedBinaryPath !== configuredBinary
+      if (!detectionStale && h.detection !== null) {
+        const resolved = this.detectedCli(slot, spec, h.detection)
+        if (resolved.ok && (await isExecutableFile(resolved.path, this.deps.platform))) {
+          if (resolved.path !== started) {
+            this.deps.diagnostics.event(slot.id, 'cli changed', `${started} -> ${resolved.path}`)
+          }
+          return resolved.path
+        }
+        // Keep running on the loaded SDK when only the SDK package updated in the background and
+        // the CLI path itself did not change, or when the detection carries no external CLI path.
+        if (
+          !resolved.ok &&
+          slot.def.launch.kind === 'package' &&
+          ((resolved.needsRestart && resolved.found === started) || resolved.keepStarted) &&
+          (await isExecutableFile(started, this.deps.platform))
+        ) {
+          return started
+        }
+      } else if (!detectionStale && h.detection === null && !configuredBinary) {
+        if (await isExecutableFile(started, this.deps.platform)) return started
+      }
       finding ??= this.findCliAgain(slot, spec, started).finally(() => (finding = null))
       return finding
     }
   }
 
-  private async findCliAgain(slot: Slot, spec: LaunchSpec, gone: string): Promise<string> {
+  private async findCliAgain(slot: Slot, spec: LaunchSpec, previous: string): Promise<string> {
     const { h } = slot
     this.parts.detection.forgetCliVersions()
     await this.parts.detection.detect(h)
-    const detection = h.detection
-    let reason: string
-    if (detection?.state === 'available') {
-      const found = detection.spec?.cli
-      // A CLI that needs another install of the SDK than the running one cannot be swapped in.
-      if (found && detection.spec?.command === spec.command) {
-        if (found !== gone) {
-          this.deps.diagnostics.event(slot.id, 'cli moved', `${gone} is gone; ${found} runs`)
-        }
-        return found
+    const resolved = this.detectedCli(slot, spec, h.detection)
+    if (resolved.ok) {
+      if (resolved.path !== previous) {
+        const stillThere = await isExecutableFile(previous, this.deps.platform)
+        this.deps.diagnostics.event(
+          slot.id,
+          stillThere ? 'cli changed' : 'cli moved',
+          stillThere
+            ? `${previous} -> ${resolved.path}`
+            : `${previous} is gone; ${resolved.path} runs`,
+        )
       }
-      reason = found
-        ? t('agent.cliRestart', { agent: h.def.name, path: found })
-        : t('agent.notAvailable', { agent: slot.name })
-    } else {
-      reason = detection?.detail ?? t('agent.notAvailable', { agent: slot.name })
+      return resolved.path
     }
+    if (
+      slot.def.launch.kind === 'package' &&
+      ((resolved.needsRestart && resolved.found === previous) || resolved.keepStarted) &&
+      (await isExecutableFile(previous, this.deps.platform))
+    ) {
+      return previous
+    }
+    const stillThere = await isExecutableFile(previous, this.deps.platform)
     throw new AgentRequestError(
       'agent_error',
-      t('agent.cliGone', { agent: h.def.name, path: gone, reason }),
+      stillThere
+        ? resolved.reason
+        : t('agent.cliGone', { agent: h.def.name, path: previous, reason: resolved.reason }),
     )
   }
 

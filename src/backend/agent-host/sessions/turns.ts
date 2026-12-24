@@ -86,6 +86,7 @@ import {
 } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { inferredAntigravityQuotaLimit } from '@shared/plan-limits'
 
 /** Bot 汇报/唤醒回合命中静默超时后允许自动执行的最多安全唤醒重试次数。 */
 const MAX_BOT_REPORT_SILENT_STALL_RETRIES = 1
@@ -1321,7 +1322,12 @@ export class SessionTurns {
     const { agentId } = live.record
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
-    const limit = reachedLimit(status, model, now)
+    const cachedLimit = reachedLimit(status, model, now)
+    const limit =
+      cachedLimit ??
+      (status && harnessOf(agentId) === 'antigravity' && !live.record.provider
+        ? inferredAntigravityQuotaLimit(status.limits, model, message, now)
+        : null)
     if (!limit || !status) {
       return {
         reason: 'failed',
@@ -1329,6 +1335,9 @@ export class SessionTurns {
         error,
         ...(exitCode !== undefined ? { exitCode } : {}),
       }
+    }
+    if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
+      void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
     return {
       reason: 'limit',
@@ -2063,6 +2072,7 @@ export class SessionTurns {
     }
     this.parts.cancel.logCancelCompleted(live, turn, 'failed')
     this.parts.queue.pauseQueue(live)
+    this.parts.activity.cancelInterSessionTimer(live)
     if (authRequired) {
       this.parts.cancel.clearPendingConfig(live)
     } else {

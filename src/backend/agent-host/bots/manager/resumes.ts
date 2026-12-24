@@ -12,6 +12,7 @@ import type { FromSession, SessionInterrupted, StopReason } from '@shared/thread
 import type { BotCore } from './core'
 import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
+import { updateTurnFailureError } from './approvals'
 
 /** 重启后本机自动恢复中断 bot_work 任务的默认最大并发数，避免冷启动瞬间打满 CPU/内存诱发二次 OOM。 */
 export const DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY = 2
@@ -460,12 +461,12 @@ export class BotResumes {
     }
     const cutAt = request.cutAt
     if (cutAt === undefined) return { kind: 'settle' }
+    const failed = updateTurnFailureError(update) !== null
     const working =
       update.status === 'running' ||
       update.status === 'starting' ||
       update.status === 'awaiting_permission' ||
-      update.workPending === true
-    const failed = update.status === 'failed' || Boolean(update.error)
+      (!failed && update.workPending === true)
     const sessionInterrupted = update.interrupted ?? null
     if (working || update.lastTurnReason === 'cancelled') return { kind: 'settle' }
     if (!failed && this.parts.folderReports.hasOpenFolderWork(request.id)) return { kind: 'settle' }
@@ -507,12 +508,12 @@ export class BotResumes {
       interrupted?: SessionInterrupted | null
     },
   ): Promise<boolean> {
+    const failed = updateTurnFailureError(update) !== null
     const working =
       update.status === 'running' ||
       update.status === 'starting' ||
       update.status === 'awaiting_permission' ||
-      update.workPending === true
-    const failed = update.status === 'failed' || Boolean(update.error)
+      (!failed && update.workPending === true)
     const sessionInterrupted = update.interrupted ?? null
     if (request.cutAt !== undefined) {
       const cutAt = request.cutAt

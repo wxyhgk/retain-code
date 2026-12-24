@@ -77,6 +77,7 @@ import {
   MARKET_UNLIST,
   type MarketTools,
 } from '../marketplace/publish-tools'
+import { isGeminiSchemaClient, toGeminiCompatibleTool } from '../mcp-schema'
 import { SERVICE_NAME } from '../service-name'
 import {
   CORE_TOOLS,
@@ -620,6 +621,8 @@ interface SessionGrant {
   suggests: boolean
   /** Lists Kettu's `set_plan` tool; false for agents that update plans via a built-in tool. */
   plan: boolean
+  /** Projects tool inputSchemas to Gemini FunctionDeclaration format on `tools/list`. */
+  geminiSchema: boolean
   /** The library servers handed to the session, which the token reaches, by id. */
   servers: Set<string>
   /** Those of them behind the gateway rather than declared, for an agent that drops tools. */
@@ -650,6 +653,7 @@ interface FolderGrant {
   skills: boolean
   suggests: boolean
   plan: boolean
+  geminiSchema: boolean
   servers: Set<string>
   gated: Set<string>
 }
@@ -1340,15 +1344,18 @@ export class ArtifactService {
    * 仍可按需搜到；其余同 `listedTools`。
    */
   private async answeredTools(grant: Grant): Promise<Tool[]> {
-    const tools = this.listedTools(grant)
-    if (!('sessionId' in grant) || !(await grant.memoryEmpty)) return tools
-    return tools.map((tool) => {
-      if (!ENTRY_MEMORY_TOOLS.has(tool.name)) return tool
-      // 这几个工具的 _meta 只用来标记预先加载。
-      const deferred: Tool = { ...tool }
-      delete deferred._meta
-      return deferred
-    })
+    const listed = this.listedTools(grant)
+    const tools =
+      'sessionId' in grant && (await grant.memoryEmpty)
+        ? listed.map((tool) => {
+            if (!ENTRY_MEMORY_TOOLS.has(tool.name)) return tool
+            // 这几个工具的 _meta 只用来标记预先加载。
+            const deferred: Tool = { ...tool }
+            delete deferred._meta
+            return deferred
+          })
+        : listed
+    return grant.geminiSchema ? tools.map(toGeminiCompatibleTool) : tools
   }
 
   /**
@@ -1578,11 +1585,12 @@ export class ArtifactService {
     suggests: ServiceSuggestMode = false,
     plan = true,
     skills = false,
+    geminiSchema = false,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
     const grant = this.sessionGrant(sessionId, project, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
   }
 
   /** Sets what the grant lists and how, and gives the server's entry for it. */
@@ -1593,6 +1601,7 @@ export class ArtifactService {
     suggests: ServiceSuggestMode,
     plan: boolean,
     skills: boolean,
+    geminiSchema = false,
   ): McpServer[] {
     const mode = normalizeSuggestMode(suggests)
     grant.gateway = listing === 'core'
@@ -1600,6 +1609,7 @@ export class ArtifactService {
     grant.skills = skills
     grant.suggests = mode === 'tool'
     grant.plan = plan
+    grant.geminiSchema = geminiSchema
     if ('sessionId' in grant) grant.memoryEmpty ??= this.memoryListsNothing(grant)
     const revision = grant.toolsRevision
     const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
@@ -1691,6 +1701,7 @@ export class ArtifactService {
         skills: false,
         suggests: false,
         plan: true,
+        geminiSchema: false,
         servers: new Set(),
         gated: new Set(),
       }
@@ -1714,11 +1725,12 @@ export class ArtifactService {
     suggests: ServiceSuggestMode = false,
     plan = true,
     skills = false,
+    geminiSchema = false,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
     const grant = this.folderGrant(process, folder, sessionId, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
   }
 
   private folderGrant(
@@ -1753,6 +1765,7 @@ export class ArtifactService {
         skills: false,
         suggests: false,
         plan: true,
+        geminiSchema: false,
         servers: new Set(),
         gated: new Set(),
       }
@@ -2349,9 +2362,14 @@ export class ArtifactService {
         instructions: externalInstructions(this.guideFlags),
       },
     )
-    server.setRequestHandler(ListToolsRequestSchema, () => ({
-      tools: this.externalTools(),
-    }))
+    server.setRequestHandler(ListToolsRequestSchema, () => {
+      const tools = this.externalTools()
+      return {
+        tools: isGeminiSchemaClient(server.getClientVersion()?.name)
+          ? tools.map(toGeminiCompatibleTool)
+          : tools,
+      }
+    })
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (!this.externalConfig.enabled) {
         throw new McpError(

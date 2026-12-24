@@ -2782,7 +2782,12 @@ export function withAgentBinary(
   binaryPath: string,
 ): SettingsFile {
   const next = structuredClone(current)
-  next.agents[harnessId] = { ...next.agents[harnessId], binaryPath }
+  const entry = { ...next.agents[harnessId], binaryPath }
+  if (entry.uninstalled) {
+    delete entry.uninstalled
+    entry.enabled = true
+  }
+  next.agents[harnessId] = entry
   return next
 }
 

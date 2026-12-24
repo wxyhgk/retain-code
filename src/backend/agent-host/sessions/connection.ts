@@ -111,6 +111,7 @@ export class SessionConnection {
       | 'attach'
       | 'botAccess'
       | 'checkpoints'
+      | 'create'
       | 'effects'
       | 'failures'
       | 'modelFallback'
@@ -1054,6 +1055,7 @@ export class SessionConnection {
       recoverMissingHistory?: boolean
       recoverGoneWorktree?: boolean
       worktreeHintText?: string
+      fallbackModel?: string
     },
   ): Promise<AgentConnection> {
     if (live.record.origin === 'subagent') {
@@ -1133,6 +1135,7 @@ export class SessionConnection {
       recoverMissingHistory?: boolean
       recoverGoneWorktree?: boolean
       worktreeHintText?: string
+      fallbackModel?: string
       signal?: AbortSignal
     },
   ): Promise<AgentConnection> {
@@ -1201,25 +1204,35 @@ export class SessionConnection {
         attach.providerLaunch?.bridgeLease?.release()
         throw error
       }
-      this.deps.options?.started(
-        record.agentId,
-        config,
-        pathKey(record.projectPath, this.deps.platform),
-        modelLevels,
-        modelSpeeds,
-      )
-      if (config.length > 0) {
-        void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+      const poisonedAgyRenew = this.parts.create.isDegradedAgyConfig(record.agentId, config, {
+        provider: record.provider,
+        connection,
+        acpSessionId: record.acpSessionId,
+      })
+      if (!poisonedAgyRenew) {
+        this.deps.options?.started(
+          record.agentId,
+          config,
+          pathKey(record.projectPath, this.deps.platform),
+          modelLevels,
+          modelSpeeds,
+        )
+        if (config.length > 0) {
+          void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+        }
       }
     } else if (caps.resumeSession) {
       const isOmp = harnessOf(record.agentId) === 'omp'
       const ompFallbackModel = isOmp
-        ? this.parts.modelFallback.preferredOmpFallbackModel(live, own)
+        ? options?.fallbackModel?.trim() ||
+          this.parts.modelFallback.preferredOmpFallbackModel(live, own)
         : undefined
       let attach = await this.parts.attach.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
-      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (isOmp) {
+        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+      }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
@@ -1299,7 +1312,14 @@ export class SessionConnection {
             freshAttach.providerLaunch?.bridgeLease?.release()
             throw renewErr
           }
-          if (takeover) {
+          if (
+            takeover &&
+            !this.parts.create.isDegradedAgyConfig(record.agentId, config, {
+              provider: record.provider,
+              connection,
+              acpSessionId: record.acpSessionId,
+            })
+          ) {
             this.deps.options?.started(
               record.agentId,
               config,
@@ -1436,12 +1456,15 @@ export class SessionConnection {
     } else if (caps.loadSession) {
       const isOmp = harnessOf(record.agentId) === 'omp'
       const ompFallbackModel = isOmp
-        ? this.parts.modelFallback.preferredOmpFallbackModel(live, own)
+        ? options?.fallbackModel?.trim() ||
+          this.parts.modelFallback.preferredOmpFallbackModel(live, own)
         : undefined
       let attach = await this.parts.attach.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
-      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (isOmp) {
+        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+      }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
@@ -1810,7 +1833,7 @@ export class SessionConnection {
   async attachClosed(
     live: Live,
     targetMode?: string,
-    options?: { recoverMissingHistory?: boolean },
+    options?: { recoverMissingHistory?: boolean; fallbackModel?: string },
   ): Promise<AgentConnection> {
     const connection = await this.connect(live, targetMode, options)
     if (

@@ -877,7 +877,12 @@ export class SessionRemoval {
     this.deps.events.ended(records.map((record) => record.id))
   }
 
-  /** Removes a project's sessions from the index, closing live ones first. */
+  /**
+   * Removes a project's sessions from the index, closing all live sessions cleanly first.
+   * Routine and workflow task histories are preserved because `projects.remove` does not delete
+   * routines or workflow tasks, though any active live routine/task turns under the project are
+   * stopped and closed with their thread histories flushed.
+   */
   async removeProject(projectPath: string, extraFolders: readonly string[] = []): Promise<void> {
     const primaryKey = pathKey(projectPath, this.deps.platform)
     const keys = new Set([
@@ -888,29 +893,80 @@ export class SessionRemoval {
       keys.has(pathKey(item.projectPath, this.deps.platform)) ||
       (item.projectOwner !== undefined &&
         pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    const resolveRoot = (record: SessionRecord): SessionRecord => {
+      let current = record
+      const visited = new Set<string>([current.id])
+      while (current.origin === 'subagent' && current.parentId !== null) {
+        if (visited.has(current.parentId)) break
+        visited.add(current.parentId)
+        const parent =
+          this.core.live.get(current.parentId)?.record ?? this.core.records.get(current.parentId)
+        if (!parent) break
+        current = parent
+      }
+      return current
+    }
     await Promise.all(
       [...this.core.live.values()]
         .filter((l) => l.prepared && belongs(l.record))
         .map((l) => this.parts.prepared.dropPrepared(l)),
     )
-    const inProject = this.parts.summaries.list().filter((s) => belongs(s))
-    await Promise.all(inProject.map((summary) => this.settled(summary.id)))
-    for (const summary of inProject) {
-      const live = this.core.live.get(summary.id)
-      if (!live) continue
-      live.closing = true
-      live.removing = true
+    const ids = new Set<string>([...this.core.records.keys(), ...this.core.live.keys()])
+    const removedRecords: SessionRecord[] = []
+    const retainedRecords: SessionRecord[] = []
+    for (const id of ids) {
+      const live = this.core.live.get(id)
+      if (live?.prepared) continue
+      const record = live?.record ?? this.core.records.get(id)
+      if (!record) continue
+      const root = record.origin === 'subagent' ? resolveRoot(record) : record
+      if (!belongs(record) && !belongs(root)) continue
+      if (root.origin === 'routine' || root.origin === 'task') {
+        retainedRecords.push(record)
+      } else {
+        removedRecords.push(record)
+      }
     }
-    for (const summary of inProject) {
-      if (summary.origin === 'user') await this.closeOne(summary.id, false)
+    const orderChildrenFirst = (list: readonly SessionRecord[]): SessionRecord[] => [
+      ...list.filter((record) => record.origin === 'subagent'),
+      ...list.filter((record) => record.origin !== 'subagent'),
+    ]
+    const orderedRemoved = orderChildrenFirst(removedRecords)
+    const orderedRetained = orderChildrenFirst(retainedRecords)
+    await Promise.all([
+      ...orderedRemoved.map((record) => this.settled(record.id)),
+      ...orderedRetained.map((record) => this.settled(record.id)),
+    ])
+    // Stop and flush live routine/task sessions (and their subagents) without deleting their history.
+    const liveRetained = orderedRetained.filter((record) => this.core.live.has(record.id))
+    if (liveRetained.length > 0) {
+      for (const record of liveRetained) {
+        await this.parts.decisions.withdrawSessionDecisions(record.id)
+      }
+      await this.closeAll(liveRetained, true)
+      for (const record of liveRetained) this.parts.limits.dropContinue(record.id)
+      this.deps.events.ended(liveRetained.map((record) => record.id))
     }
-    for (const summary of inProject) {
-      const live = this.core.live.get(summary.id)
-      if (live) this.parts.attach.dropLive(live)
-      this.forget(summary.id)
+    for (const record of orderedRemoved) {
+      await this.parts.decisions.withdrawSessionDecisions(record.id)
+      this.parts.limits.clearContinueTimer(record.id)
+      this.parts.limits.continueRetries.delete(record.id)
+      this.parts.limits.limitRelayChain.delete(record.id)
+      this.parts.limits.autoSwitchingLimit.delete(record.id)
     }
-    this.core.saveIndex([])
-    this.removeThreads(inProject.map((summary) => summary.id))
+    if (orderedRemoved.length > 0) {
+      await this.closeAll(orderedRemoved, false)
+      const removedIds = orderedRemoved.map((record) => record.id)
+      this.deps.events.ended(removedIds)
+      for (const record of orderedRemoved) {
+        const live = this.core.live.get(record.id)
+        if (live) this.parts.attach.dropLive(live)
+        this.forget(record.id)
+      }
+      this.core.saveIndex([])
+      this.deps.agentInbox?.removeForSessions(removedIds)
+      this.removeThreads(removedIds)
+    }
   }
 
   /**

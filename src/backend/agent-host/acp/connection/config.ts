@@ -1,6 +1,7 @@
 // Session config options and modes: their mapping, the requests that set them one at a time, and
 // the model lists of Hermes, Gemini CLI and agents on `session/set_model`.
 
+import { clampConfigThoughtLevel } from '@shared/effort'
 import { methods } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption } from '@shared/thread'
 import { AgentRequestError, type SessionOptions } from '../../connection'
@@ -256,17 +257,35 @@ export class AcpConfig {
       }
       throw error
     }
-    const mapped = this.config(response.configOptions, null)
+    let mapped = this.config(response.configOptions, null)
     if (this.core.hermes) {
       const reconciled = mergeHermesModelConfig(mapped, this.hermesConfigOption)
       this.sessionModelConfigs.set(sessionId, reconciled)
       return reconciled
     }
     if (this.core.agy) {
-      const merged = mergePreservedConfig(
-        this.parts.agyModels.cachedAgyConfig(sessionId) ?? [],
-        mapped,
-      )
+      if (isModelSwitch) {
+        const { config: clampedConfig, clamped } = clampConfigThoughtLevel(mapped)
+        if (clamped) {
+          try {
+            const effortRes = await this.core.call(() =>
+              this.core.connection.agent.request(methods.agent.session.setConfigOption, {
+                sessionId,
+                configId: clamped.id,
+                value: clamped.value,
+              }),
+            )
+            mapped = clampConfigThoughtLevel(this.config(effortRes.configOptions, null)).config
+          } catch {
+            mapped = clampedConfig
+          }
+        }
+      }
+      const prevCached = this.parts.agyModels.cachedAgyConfig(sessionId) ?? []
+      const baseCached = isModelSwitch
+        ? prevCached.filter((option) => option.category !== 'thought_level')
+        : prevCached
+      const merged = mergePreservedConfig(baseCached, mapped)
       this.parts.agyModels.rememberAgyConfig(sessionId, merged)
       const modelOption = agyModelOptionOf(merged)
       if (modelOption && isValidAgyModelId(modelOption.value)) {

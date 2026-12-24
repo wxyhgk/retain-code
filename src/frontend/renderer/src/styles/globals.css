@@ -2444,6 +2444,10 @@ body > div[id^='dkettu-mermaid-'] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+:where([data-kettu-slot='status-dot'][data-status='idle']) {
+  background: var(--status-dot-idle);
+}
+
 .command-run-state__dot {
   position: relative;
   flex: none;

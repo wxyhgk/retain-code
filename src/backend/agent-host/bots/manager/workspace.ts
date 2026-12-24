@@ -20,7 +20,7 @@ import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 
 /** How often delivered work is checked for a merged change whose worktree can go. */
-const DELIVERY_SWEEP_EVERY_MS = 15 * 60_000
+export const DELIVERY_SWEEP_EVERY_MS = 15 * 60_000
 
 /** How often the Bots' temporary folders are swept. */
 const TEMP_SWEEP_EVERY_MS = 6 * 60 * 60_000

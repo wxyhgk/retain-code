@@ -30,6 +30,7 @@ import { canSend } from './records'
 import { busyError } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { reconcileThoughtLevelForModelSwitch } from '@shared/effort'
 
 export class SessionSwitching {
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
@@ -82,8 +83,54 @@ export class SessionSwitching {
     return live.turn !== null || status === 'running' || status === 'awaiting_permission'
   }
 
-  /** 将内存中的运行中模型预约态叠合到配置列表，避免运行中状态更新或模型列表刷新将其冲掉。 */
-  withPendingModel(live: Live, config: ConfigOption[]): ConfigOption[] {
+  restoreBaseThoughtLevel(
+    config: readonly ConfigOption[],
+    baseThoughtLevel: ConfigOption | null | undefined,
+  ): ConfigOption[] {
+    if (baseThoughtLevel === undefined) return [...config]
+    const idx = config.findIndex(
+      (option) => option.category === 'thought_level' && option.type === 'select',
+    )
+    if (baseThoughtLevel === null) {
+      return idx >= 0 ? config.filter((_, i) => i !== idx) : [...config]
+    }
+    if (idx >= 0) {
+      return config.map((option, i) => (i === idx ? baseThoughtLevel : option))
+    }
+    const out = [...config]
+    const modelIdx = out.findIndex((option) => option.category === 'model')
+    out.splice(modelIdx >= 0 ? modelIdx + 1 : out.length, 0, baseThoughtLevel)
+    return out
+  }
+
+  reconcileConfigForModel(
+    agentId: AgentId,
+    config: readonly ConfigOption[],
+    targetModel: string,
+    options: {
+      previousConfig?: readonly ConfigOption[]
+      preferKnown?: boolean
+      pickedEffort?: string | null
+    } = {},
+  ): { config: ConfigOption[]; effortSync: { id: string; value: string } | null } {
+    const cached = this.deps.options?.get(agentId)
+    return reconcileThoughtLevelForModelSwitch({
+      config,
+      targetModel,
+      previousConfig: options.previousConfig,
+      knownLevels: cached?.levels,
+      noLevels: cached?.noLevels,
+      preferKnown: options.preferKnown,
+      pickedEffort: options.pickedEffort,
+    })
+  }
+
+  /** Overlays an in-flight queued model switch (and its reconciled effort options) onto `config`. */
+  withPendingModel(
+    live: Live,
+    config: ConfigOption[],
+    options: { preserveBase?: boolean } = {},
+  ): ConfigOption[] {
     const pending = live.pendingModelSwitch
     if (!pending) return config
     let matched = false
@@ -103,30 +150,46 @@ export class SessionSwitching {
     })
     if (cleared || !matched) {
       live.pendingModelSwitch = null
+      return next
     }
-    return next
+    if (!options.preserveBase) {
+      pending.baseThoughtLevel =
+        config.find((option) => option.category === 'thought_level' && option.type === 'select') ??
+        null
+    }
+    const baseConfig = this.restoreBaseThoughtLevel(next, pending.baseThoughtLevel)
+    return this.reconcileConfigForModel(live.record.agentId, baseConfig, pending.value, {
+      previousConfig: baseConfig,
+      preferKnown: true,
+      pickedEffort: pending.effort?.value ?? null,
+    }).config
   }
 
-  /** 同步或清除指定模型选项上的运行中预约标记。 */
-  syncPendingModelView(live: Live): void {
+  /** Syncs or clears the queued model switch badge and reconciled effort options on `live`. */
+  syncPendingModelView(live: Live, restoredBaseThoughtLevel?: ConfigOption | null): void {
     const prev = live.thread.session.config
     const pending = live.pendingModelSwitch
-    let changed = false
-    const next = prev.map((option) => {
-      if (pending && option.id === pending.optionId && String(option.value) !== pending.value) {
-        if (option.pending?.value === pending.value && option.pending.wait === 'turn') return option
-        changed = true
-        return { ...option, pending: { value: pending.value, wait: 'turn' as const } }
-      }
-      if (option.category === 'model' && option.pending !== undefined) {
-        changed = true
-        const rest = { ...option }
-        delete rest.pending
-        return rest
-      }
-      return option
-    })
-    if (changed) this.core.update(live, { config: next })
+    if (!pending) {
+      const stripped = prev.map((option) => {
+        if (option.category === 'model' && option.pending !== undefined) {
+          const rest = { ...option }
+          delete rest.pending
+          return rest
+        }
+        return option
+      })
+      const next = this.restoreBaseThoughtLevel(stripped, restoredBaseThoughtLevel)
+      if (JSON.stringify(next) !== JSON.stringify(prev)) this.core.update(live, { config: next })
+      return
+    }
+    if (pending.baseThoughtLevel === undefined) {
+      pending.baseThoughtLevel =
+        prev.find((option) => option.category === 'thought_level' && option.type === 'select') ??
+        null
+    }
+    const base = this.restoreBaseThoughtLevel(prev, pending.baseThoughtLevel)
+    const next = this.withPendingModel(live, base, { preserveBase: true })
+    if (JSON.stringify(next) !== JSON.stringify(prev)) this.core.update(live, { config: next })
   }
 
   /**
@@ -154,7 +217,7 @@ export class SessionSwitching {
         if (pendingModel) {
           const option = live.thread.session.config.find((o) => o.id === pendingModel.optionId)
           if (!option || !isValueOf(option, pendingModel.value)) {
-            this.syncPendingModelView(live)
+            this.syncPendingModelView(live, pendingModel.baseThoughtLevel)
           } else if (live.connection) {
             await this.parts.config.setConfigOptionInternal(
               live.id,
@@ -165,15 +228,47 @@ export class SessionSwitching {
                 fromPendingSwitch: true,
               },
             )
+            if (pendingModel.effort && !live.closing && this.core.live.get(live.id) === live) {
+              const effortOpt =
+                live.thread.session.config.find((o) => o.id === pendingModel.effort!.optionId) ??
+                live.thread.session.config.find(
+                  (o) => o.category === 'thought_level' && o.type === 'select',
+                )
+              if (
+                effortOpt &&
+                isValueOf(effortOpt, pendingModel.effort.value) &&
+                String(effortOpt.value) !== pendingModel.effort.value
+              ) {
+                await this.parts.config.setConfigOptionInternal(
+                  live.id,
+                  effortOpt.id,
+                  pendingModel.effort.value,
+                  { remember: pendingModel.effort.remember, fromPendingSwitch: true },
+                )
+              }
+            }
           } else {
-            // 连接已断开（如刚同协议切换服务商或进程退出），直接更新会话配置供下次重连注入。
-            const previousConfig = live.thread.session.config
-            const nextConfig = previousConfig.map((item): ConfigOption => {
+            // Connection detached (e.g. provider switch or process exit): update local config for next attach.
+            const previousConfig = this.restoreBaseThoughtLevel(
+              live.thread.session.config,
+              pendingModel.baseThoughtLevel,
+            )
+            const updatedConfig = previousConfig.map((item): ConfigOption => {
               if (item.id !== pendingModel.optionId) return item
               const rest = { ...item, value: pendingModel.value }
               delete rest.pending
               return rest
             })
+            const nextConfig = this.reconcileConfigForModel(
+              live.record.agentId,
+              updatedConfig,
+              pendingModel.value,
+              {
+                previousConfig,
+                preferKnown: true,
+                pickedEffort: pendingModel.effort?.value ?? null,
+              },
+            ).config
             const modelBefore = modelOf(previousConfig)
             const modelAfter = modelOf(nextConfig)
             const modelChanged =
@@ -203,7 +298,7 @@ export class SessionSwitching {
           if (live.thread.session.pendingProvider) {
             this.core.update(live, { pendingProvider: null })
           }
-          this.syncPendingModelView(live)
+          this.syncPendingModelView(live, pendingModel?.baseThoughtLevel)
           this.parts.queue.pauseQueue(live)
           this.core.emit(live, [
             {

@@ -1,6 +1,7 @@
 // The hand-offs in flight, kept across restarts: linked to their requests, reported back, and
 // settled into history.
 
+import { CoalescedWriter } from './coalesced-writer'
 import { type Bot, BOT_TERMINAL_STATUSES, type BotHandoffView, type BotRequest } from '@shared/bots'
 import { PRODUCT_NAME } from '@shared/product'
 import {
@@ -26,10 +27,13 @@ const BOT_HANDOFF_VIEW_MAX = 100
 
 export class BotHandoffState {
   /** In-flight @Bot handoffs tracked independently by handoff ID and persisted across restarts. */
-  private readonly handoffs = new Map<string, BotHandoffRecord>()
+  readonly handoffs = new Map<string, BotHandoffRecord>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
-  private handoffHistory: BotHandoffView[] = []
-  private handoffsWrite: Promise<void> = Promise.resolve()
+  handoffHistory: BotHandoffView[] = []
+  /** Coalesces and serializes atomic writes to bots-handoffs.json. */
+  private readonly handoffsWriter = new CoalescedWriter(() =>
+    this.core.storage.saveHandoffs([...this.handoffs.values()], this.handoffHistory),
+  )
 
   constructor(
     private readonly deps: Pick<BotManagerDeps, 'log' | 'platform' | 'sessions'>,
@@ -138,12 +142,8 @@ export class BotHandoffState {
   }
 
   persistHandoffs(): Promise<void> {
-    if (this.core.disposed) return this.handoffsWrite.catch(() => {})
-    const run = () =>
-      this.core.storage.saveHandoffs([...this.handoffs.values()], this.handoffHistory)
-    const next = this.handoffsWrite.then(run, run)
-    this.handoffsWrite = next
-    return next
+    if (this.core.disposed) return this.handoffsWriter.settled.catch(() => {})
+    return this.handoffsWriter.request()
   }
 
   attachRequestIdToActiveHandoff(botId: string, requestId: string): BotHandoffRecord | null {
@@ -601,7 +601,7 @@ export class BotHandoffState {
 
   /** The write of the hand-offs in flight, for shutdown to wait for. */
   writes(): Promise<void>[] {
-    return [this.handoffsWrite]
+    return [this.handoffsWriter.settled]
   }
 
   /** Takes back the hand-offs that ended, as the ledger kept them. */

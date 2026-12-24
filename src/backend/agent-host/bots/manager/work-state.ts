@@ -10,6 +10,7 @@ import type { BotManagerDeps } from './deps'
 import type { BotParts } from './parts'
 import { isQueuedResume } from './resumes'
 import type { BotRequestReworkBoundary } from './rework'
+import { updateTurnFailureError } from './approvals'
 
 export class BotWorkState {
   /** Request IDs currently awaiting `readWorkReply` inside `applySessionState`. */
@@ -21,6 +22,12 @@ export class BotWorkState {
     string,
     { wokeAt: number; priorTurnEndedAt: number | null }
   >()
+  /** Per-request exponential backoff / permanent-stop state for failed delivery worktree cleanups. */
+  readonly deliveryCleanupFailures = new Map<
+    string,
+    { failures: number; nextRetryAt: number; stopped: boolean }
+  >()
+  deliverySweepInFlight = false
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
 
   constructor(
@@ -183,6 +190,7 @@ export class BotWorkState {
     ) {
       return
     }
+    const turnFailure = updateTurnFailureError(update)
     if (!wasTerminalOrArchived && isReleased(request)) {
       // Work that gave its slot up stays put while its session still waits on the card.
       const stillWaiting =
@@ -190,7 +198,7 @@ export class BotWorkState {
         update.status === 'running' ||
         update.status === 'starting' ||
         update.permissionCount > 0 ||
-        update.workPending === true
+        (turnFailure === null && update.workPending === true)
       if (stillWaiting) {
         if (request.branch !== prevBranch || request.archivedAt !== prevArchivedAt) {
           request.updatedAt = this.core.now()
@@ -214,7 +222,7 @@ export class BotWorkState {
         update.status === 'starting' ||
         update.status === 'awaiting_permission' ||
         update.permissionCount > 0 ||
-        update.workPending === true
+        (turnFailure === null && update.workPending === true)
       const enteredWakeTurn =
         update.status === 'running' ||
         update.status === 'starting' ||
@@ -278,15 +286,14 @@ export class BotWorkState {
         update.status !== 'running' &&
         update.status !== 'starting' &&
         update.status !== 'awaiting_permission' &&
-        update.workPending !== true &&
-        !this.parts.folderReports.hasOpenFolderWork(request.id)
+        (turnFailure !== null ||
+          (update.workPending !== true && !this.parts.folderReports.hasOpenFolderWork(request.id)))
       // Cut off twice, still carrying an unresolved restart interruption, or idle without a
       // finished turn: keep waiting for the user instead of falsely delivering unfinished work.
       const interruptedIdle =
         request.status === 'waiting_user' &&
         idle &&
-        update.status !== 'failed' &&
-        !update.error &&
+        turnFailure === null &&
         (((request.interruptions ?? 0) > 1 &&
           !(
             update.interrupted == null &&
@@ -368,17 +375,17 @@ export class BotWorkState {
             request.escalatedEntryId = null
             request.escalatedSessionId = null
           }
-          if (update.workPending || this.parts.folderReports.hasOpenFolderWork(request.id)) {
+          if (turnFailure !== null) {
+            request.status = 'failed'
+            request.error = turnFailure
+            request.summary = null
+            request.endedAt = this.core.now()
+          } else if (update.workPending || this.parts.folderReports.hasOpenFolderWork(request.id)) {
             // Its turn ended but what it started still runs: the work is not done yet.
             request.status = 'running'
           } else if (update.interrupted != null) {
             // Unresolved restart interruption while idle: wait for explicit user recovery.
             request.status = 'waiting_user'
-          } else if (update.error) {
-            request.status = 'failed'
-            request.error = update.error
-            request.summary = null
-            request.endedAt = this.core.now()
           } else if (update.lastTurnReason === 'cancelled') {
             request.status = 'cancelled'
             request.error = null
@@ -560,6 +567,7 @@ export class BotWorkState {
     this.pendingRework.clear()
     this.wakeBoundaries.clear()
     this.readingWorkReply.clear()
+    this.deliveryCleanupFailures.clear()
   }
 
   /** When the request's work session last ended a turn, as this host saw it. */

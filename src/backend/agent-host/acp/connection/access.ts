@@ -113,6 +113,15 @@ export class AgyAccessModes {
     })
   }
 
+  /** Takes a config agy reported itself, and returns it as the UI shows it. */
+  takeAgyConfig(sessionId: string, config: ConfigOption[]): ConfigOption[] {
+    const access = this.agyAccess.get(sessionId)
+    if (!access) return config
+    access.rawMode = currentMode(config) ?? access.rawMode
+    access.config = this.formatAgyConfig(config, access, this.pendingState(sessionId, access))
+    return access.config
+  }
+
   /** 计算当前会话在完全访问切换上的挂起/重启状态。 */
   pendingState(sessionId: string, access: AgyAccess): PendingConfig | null {
     if (access.switching !== null) return { value: access.switching, wait: 'restarting' }

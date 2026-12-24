@@ -256,6 +256,8 @@ export class SessionManager {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds) => {
+        if (this.parts.create.isDegradedAgyConfig(agentId, config, { requireModelOption: true }))
+          return
         deps.options?.started(
           agentId,
           config,

@@ -1,6 +1,7 @@
 // The agent's session updates: routed to the session they are for, kept until it registers when
 // they come early, and mapped to the thread.
 
+import { clampConfigThoughtLevel } from '@shared/effort'
 import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { parseAgyInlineWarning } from '@shared/thread'
 import type { SessionTarget } from '../../connection'
@@ -70,10 +71,14 @@ export class AcpUpdates {
           this.parts.config.noteNativeModel(sessionId)
         }
         const mergedBase = mergeConfig(ctx.thread.session.config, mapped)
-        const next = this.core.hermes
-          ? mergeHermesModelConfig(mergedBase, this.parts.config.hermesOption())
-          : mergedBase
-        if (this.core.agy) this.parts.agyModels.rememberAgyConfig(sessionId, next)
+        const clampedBase = this.core.agy ? clampConfigThoughtLevel(mergedBase).config : mergedBase
+        let next = this.core.hermes
+          ? mergeHermesModelConfig(clampedBase, this.parts.config.hermesOption())
+          : clampedBase
+        if (this.core.agy) {
+          next = this.parts.access.takeAgyConfig(sessionId, next)
+          this.parts.agyModels.rememberAgyConfig(sessionId, next)
+        }
         if (this.core.hermes || this.parts.config.isLegacyModelSession(sessionId)) {
           this.parts.config.rememberModelConfig(sessionId, next)
         }

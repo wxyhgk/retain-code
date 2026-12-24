@@ -578,8 +578,16 @@ export interface Live extends TitleState {
   cutAt: number | null
   /** The cut of the agent's own session for an edit, while it runs. */
   rewinding: Promise<void> | null
-  /** 运行中预约的模型选项切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
-  pendingModelSwitch: { optionId: string; value: string; remember: boolean } | null
+  /** Queued model switch while a turn is running (applied after the turn finishes). */
+  pendingModelSwitch: {
+    optionId: string
+    value: string
+    remember: boolean
+    /** Original `thought_level` option captured before overlaying the pending model's levels. */
+    baseThoughtLevel?: ConfigOption | null
+    /** Optional effort choice queued while a model switch is pending on the running turn. */
+    effort?: { optionId: string; value: string; remember: boolean }
+  } | null
   /** 运行中预约的模型服务商切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
   pendingProviderSwitch: PendingSessionProvider | null
   /** 回合结束后正在异步应用预约模型/服务商切换的 Promise，防止新发送或出队抢跑。 */

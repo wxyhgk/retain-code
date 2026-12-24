@@ -17,7 +17,7 @@ import {
 } from '@shared/thread'
 import { randomUUID } from 'node:crypto'
 import { pathKey, samePath } from '../../../common/node/paths'
-import { agyModelOptionOf, hasEmptyAgyModelTable } from '../acp/agy-model'
+import { agyModelOptionOf } from '../acp/agy-model'
 import { isValueOf, resolveStartOption, type ReplacedValue } from '../agent-config/agent-options'
 import { agentError, type AgentRuntime } from '../agents'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -39,6 +39,7 @@ import {
 } from './turn-errors'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
+import { isAgyModelOptionId } from '../acp/agy-model'
 
 /** 预建会话缓存键：智能体、目录、父会话以及生效的服务商、模型与官方隔离标志。 */
 function preparedKey(params: PrepareParams): string {
@@ -484,16 +485,30 @@ export class PreparedSessions {
     await this.deps.agentProviders?.ensureAddedAgentConfig?.(agentId)
     await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(agentId, live.record.provider)
     if (gone()) throw removedWhileStarting()
-    const runtime = await this.deps.agents.ensureReady(agentId)
+    let runtime = await this.deps.agents.ensureReady(agentId)
     void this.removeLeftovers(runtime)
     if (gone()) throw removedWhileStarting()
-    let setup
-    let attach: SessionOptions | undefined
+    const mapPrepareError = (error: unknown): HostError => {
+      if (gone()) return removedWhileStarting()
+      const mapped = normalizeAgyTransientAuthError(agentId, error, agentError(error))
+      // Third-party model provider auth failures are session-scoped and never lock official sign-in.
+      if (mapped.code === 'auth_required' && !live.record.provider) {
+        this.deps.agents.authRequired(
+          agentId,
+          isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
+        )
+      }
+      return mapped
+    }
     let cwd: string
     try {
       cwd = await this.parts.worktrees.cwdOf(live)
-      if (gone()) throw removedWhileStarting()
-      attach = await this.parts.attach.attachOptions(live.id, live.record, runtime)
+    } catch (error) {
+      throw mapPrepareError(error)
+    }
+    if (gone()) throw removedWhileStarting()
+    const openPrepareOnce = async (currentRuntime: AgentRuntime) => {
+      let nextAttach = await this.parts.attach.attachOptions(live.id, live.record, currentRuntime)
       const initialInherited =
         live.record.parentId !== null
           ? await this.parts.startOptions.inheritedParentModeOf(live.record.parentId, agentId)
@@ -507,22 +522,25 @@ export class PreparedSessions {
       const startsFullAccess = this.parts.startOptions.startsInFullAccess(live, initialWanted)
       if (live.prepared) live.prepared.fullAccess = startsFullAccess
       if (startsFullAccess) {
-        attach = { ...attach, fullAccess: true }
+        nextAttach = { ...nextAttach, fullAccess: true }
       }
-      if (gone()) throw removedWhileStarting()
-      setup = await runtime.connection.newSession(cwd, attach)
+      try {
+        if (gone()) throw removedWhileStarting()
+        const nextSetup = await currentRuntime.connection.newSession(cwd, nextAttach)
+        return { setup: nextSetup, attach: nextAttach }
+      } catch (error) {
+        nextAttach.providerLaunch?.bridgeLease?.release()
+        throw error
+      }
+    }
+    let setup
+    let attach: SessionOptions
+    try {
+      const opened = await openPrepareOnce(runtime)
+      setup = opened.setup
+      attach = opened.attach
     } catch (error) {
-      attach?.providerLaunch?.bridgeLease?.release()
-      if (gone()) throw removedWhileStarting()
-      const mapped = normalizeAgyTransientAuthError(agentId, error, agentError(error))
-      // 第三方模型服务商会话鉴权失败仅影响本会话，严禁调用 agents.authRequired 锁死全局官方登录态。
-      if (mapped.code === 'auth_required' && !live.record.provider) {
-        this.deps.agents.authRequired(
-          agentId,
-          isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
-        )
-      }
-      throw mapped
+      throw mapPrepareError(error)
     }
     this.deps.prepared?.add({
       agentId,
@@ -534,6 +552,84 @@ export class PreparedSessions {
       await this.parts.create.removeUnlisted(live.id, runtime, setup.sessionId)
       this.deps.prepared?.remove(agentId, setup.sessionId)
       throw removedWhileStarting()
+    }
+    const cachedBeforePrepare = this.deps.options?.get(agentId)?.config ?? []
+    const rememberedBeforePrepare = this.deps.options?.rememberedOf(agentId) ?? {}
+    const expectsAgyModel =
+      !live.record.provider &&
+      harnessOf(agentId) === 'antigravity' &&
+      (agyModelOptionOf(cachedBeforePrepare) !== undefined ||
+        Object.keys(picks).some((id) => isAgyModelOptionId(id, cachedBeforePrepare)) ||
+        Object.keys(rememberedBeforePrepare).some((id) =>
+          isAgyModelOptionId(id, cachedBeforePrepare),
+        ))
+    const isPoisonedAgySetup = (
+      currentRuntime: AgentRuntime,
+      currentSetup: { sessionId: string; config: ConfigOption[] },
+    ): boolean =>
+      this.parts.create.isDegradedAgyConfig(agentId, currentSetup.config, {
+        provider: live.record.provider,
+        connection: currentRuntime.connection,
+        acpSessionId: currentSetup.sessionId,
+        requireModelOption: expectsAgyModel,
+      })
+    if (expectsAgyModel && isPoisonedAgySetup(runtime, setup) && !this.core.stopped) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Prepared session ${live.id} (${agentId}): session/new returned an empty or missing model table; retrying once with a fresh connection`,
+      )
+      this.deps.diagnostics.event(
+        agentId,
+        'agy poisoned process evicted',
+        `${live.id}: empty model table on prepare session/new`,
+      )
+      attach.providerLaunch?.bridgeLease?.release()
+      await this.parts.create.removeUnlisted(live.id, runtime, setup.sessionId)
+      this.deps.prepared?.remove(agentId, setup.sessionId)
+      if (!runtime.init.capabilities.closeSession) {
+        await this.deps.agents
+          .recycleUnhealthy?.(agentId, 'empty model table on session/new')
+          .catch(() => {})
+      }
+      if (gone()) throw removedWhileStarting()
+      try {
+        runtime = await this.deps.agents.ensureReady(agentId)
+        if (gone()) throw removedWhileStarting()
+        const retried = await openPrepareOnce(runtime)
+        setup = retried.setup
+        attach = retried.attach
+      } catch (error) {
+        throw mapPrepareError(error)
+      }
+      this.deps.prepared?.add({
+        agentId,
+        acpSessionId: setup.sessionId,
+        cwd,
+      })
+      if (gone()) {
+        attach.providerLaunch?.bridgeLease?.release()
+        await this.parts.create.removeUnlisted(live.id, runtime, setup.sessionId)
+        this.deps.prepared?.remove(agentId, setup.sessionId)
+        throw removedWhileStarting()
+      }
+    }
+    if (expectsAgyModel && isPoisonedAgySetup(runtime, setup)) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Prepared session ${live.id} (${agentId}): session/new still missing model table after retry; aborting prepare to preserve cached models`,
+      )
+      attach.providerLaunch?.bridgeLease?.release()
+      await this.parts.create.removeUnlisted(live.id, runtime, setup.sessionId)
+      this.deps.prepared?.remove(agentId, setup.sessionId)
+      if (!runtime.init.capabilities.closeSession) {
+        await this.deps.agents
+          .recycleUnhealthy?.(agentId, 'empty model table on session/new')
+          .catch(() => {})
+      }
+      throw new HostError(
+        'agent_error',
+        t('antigravity.model.notSpecified', { agent: this.deps.agents.name(agentId) }),
+      )
     }
     this.parts.providers.adoptBridgeLease(live, attach.providerLaunch)
     if (
@@ -559,13 +655,7 @@ export class PreparedSessions {
     const cacheConfig = attach.fullAccess
       ? this.parts.startOptions.defaultConfigForCache(agentId, own, cached)
       : own
-    const poisonedAgyNew =
-      !live.record.provider &&
-      harnessOf(agentId) === 'antigravity' &&
-      (hasEmptyAgyModelTable(setup.config, {
-        requireModelOption: agyModelOptionOf(cached) !== undefined,
-      }) ||
-        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+    const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
     const replaced = poisonedAgyNew
       ? []
       : (this.deps.options?.started(

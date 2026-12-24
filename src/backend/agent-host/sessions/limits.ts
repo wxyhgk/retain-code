@@ -76,11 +76,11 @@ export class SessionLimits {
   /** Scheduled wake-up timestamps (epoch ms) for active continuation timers, by session. */
   private readonly continueDue = new Map<string, number>()
   /** How many times a continuation re-armed because its window still read reached. */
-  private readonly continueRetries = new Map<string, number>()
+  readonly continueRetries = new Map<string, number>()
   /** 会话当前正在执行限额自动切号接力的并发防重入锁。 */
-  private readonly autoSwitchingLimit = new Set<string>()
+  readonly autoSwitchingLimit = new Set<string>()
   /** 当前连续限额接力链中已尝试过的账号集合（防 A -> B -> A 循环互切）。 */
-  private readonly limitRelayChain = new Map<string, Set<AgentId>>()
+  readonly limitRelayChain = new Map<string, Set<AgentId>>()
 
   constructor(
     private readonly deps: Pick<
@@ -90,6 +90,7 @@ export class SessionLimits {
     private readonly core: SessionCore,
     private readonly parts: Pick<
       SessionParts,
+      | 'activity'
       | 'botSessions'
       | 'checkpoints'
       | 'create'
@@ -107,22 +108,31 @@ export class SessionLimits {
   ) {}
 
   /**
-   * A used-up window was noticed just after a session's turn failed: the window stopped it. Only
-   * a failed ending changes, and only while no turn has started since.
+   * A used-up window was noticed just after a session's turn failed: the window stopped it.
+   * Upgrades a `failed` turn, or enriches an inferred `limit` turn that lacked a reset time,
+   * while no turn has started since.
    */
   turnLimited(sessionId: string, status: AgentStatus, limit: PlanLimit): void {
     const live = this.core.live.get(sessionId)
     const record = live?.record ?? this.core.records.get(sessionId)
+    const last = record?.lastTurn
+    const canUpgrade =
+      last?.reason === 'failed' ||
+      (last?.reason === 'limit' &&
+        last.limit?.resetsAt == null &&
+        last.continuesAt === undefined &&
+        limit.resetsAt !== null)
     if (
       !record ||
+      !last ||
       live?.thread.session.status === 'auth_required' ||
-      record.lastTurn?.reason !== 'failed' ||
-      isNonLimitTurnError(record.lastTurn.error) ||
+      !canUpgrade ||
+      isNonLimitTurnError(last.error) ||
       live?.turn
     ) {
       return
     }
-    record.lastTurn = { ...record.lastTurn, reason: 'limit', limit: lastTurnLimit(status, limit) }
+    record.lastTurn = { ...last, reason: 'limit', limit: lastTurnLimit(status, limit) }
     const backup = this.selectAutoSwitchBackup(
       record,
       live?.thread.session.config ?? this.deps.options?.get(record.agentId)?.config,
@@ -376,6 +386,7 @@ export class SessionLimits {
         ])
         this.planContinue(live.record)
         this.parts.queue.pauseQueue(live)
+        this.parts.activity.cancelInterSessionTimer(live)
         this.core.persist(live)
         this.core.touch(live.id)
         if (ctx.canReplayDirect) this.parts.turns.giveBack(live, ctx.turn)
@@ -694,7 +705,7 @@ export class SessionLimits {
     this.continueRetries.clear()
   }
 
-  private clearContinueTimer(sessionId: string): void {
+  clearContinueTimer(sessionId: string): void {
     const timer = this.continues.get(sessionId)
     if (timer !== undefined) {
       clearTimeout(timer)
