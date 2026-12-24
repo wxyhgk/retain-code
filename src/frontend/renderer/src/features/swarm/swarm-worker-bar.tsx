@@ -15,7 +15,7 @@ import {
   type SwarmMemberInfo,
 } from '@shared/swarm'
 import type { SessionView } from '@shared/thread'
-import { backTo } from '@renderer/app/history'
+import { backTo } from '@renderer/stores/history'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'

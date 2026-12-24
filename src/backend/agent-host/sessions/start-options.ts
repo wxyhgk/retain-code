@@ -982,6 +982,28 @@ export class SessionStartOptions {
   }
 
   /**
+   * Effective option values used to decide whether a prepared session opens or can be adopted
+   * in full access: remembered options, configured start mode, inherited parent mode, then picks.
+   */
+  async effectivePrepareOptions(
+    live: Live,
+    picks: Readonly<Record<string, string | boolean>>,
+    targetConfig?: readonly ConfigOption[],
+  ): Promise<Record<string, string | boolean>> {
+    const { agentId, parentId } = live.record
+    const inherited =
+      parentId !== null ? await this.inheritedParentModeOf(parentId, agentId, targetConfig) : {}
+    const knownOptions = targetConfig ?? this.knownOptionsOf(agentId)
+    return mergeStartValues(
+      knownOptions,
+      this.deps.options?.rememberedOf(agentId),
+      this.startModeOf(agentId),
+      inherited,
+      picks,
+    )
+  }
+
+  /**
    * Whether a session takes full access from `values` (or inherits/resolves Full access from a
    * same-scope parent session or task permission policy), so its agent can open it in full access
    * at once without an extra restart; routines, scoped Bot sessions, plugins, and cross-scope

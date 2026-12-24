@@ -38,7 +38,7 @@ function repoKey(value: string): string {
 }
 
 /** 计算多仓库容器内子仓库的可读前缀，便于区分未提交或冲突文件所属仓库。 */
-function repoLabel(containerPath: string, repoPath: string): string {
+export function repoLabel(containerPath: string, repoPath: string): string {
   if (repoKey(containerPath) === repoKey(repoPath)) return ''
   const rel = path.relative(containerPath, repoPath).replace(/\\/g, '/')
   if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel

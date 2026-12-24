@@ -31,7 +31,7 @@ import {
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { setWindowHidden } from './bootstrap'
 import { closeCurrent } from './close'
-import { navigateHistory, toggleHistory } from './history'
+import { navigateHistory, toggleHistory } from '@renderer/stores/history'
 import { layerOpen, popupOpen } from './shortcuts'
 
 /** Records where the window goes, for the log. */

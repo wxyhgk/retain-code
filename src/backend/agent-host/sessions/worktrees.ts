@@ -897,7 +897,10 @@ export class SessionWorktrees {
   /** The setup command's output in the session's worktree, whole or from an offset. */
   worktreeSetupLog(sessionId: string, from?: number): SetupLog {
     const { worktree } = this.core.recordOf(sessionId)
-    const log = worktree ? this.deps.worktrees?.setupLog(worktree.path, from) : undefined
+    const log =
+      worktree && worktree.path !== '' && worktree.removed === undefined
+        ? this.deps.worktrees?.setupLog(worktree.path, from)
+        : undefined
     return log ?? { log: '', start: 0, end: 0 }
   }
 

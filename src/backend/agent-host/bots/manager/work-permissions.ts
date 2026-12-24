@@ -193,6 +193,7 @@ export class BotWorkPermissions {
       | 'grants'
       | 'handoffState'
       | 'handoffs'
+      | 'levels'
       | 'lifecycle'
       | 'mainSession'
       | 'queries'
@@ -240,6 +241,40 @@ export class BotWorkPermissions {
       escalatedEntryId: null,
       waitingTitle: null,
       wakeDispatched: false,
+    }
+
+    // Auto-approve plain tool permission requests when the work session itself or its owning
+    // personal Bot chat is running in Full access mode (questions, plans, and elicitations stay interactive).
+    const isPlainToolPermission =
+      !snapshot.permission.elicitation &&
+      !snapshot.permission.questions &&
+      snapshot.permission.plan === undefined
+    const ownerChatId = tracked.chatSessionId ?? bot.mainSessionId
+    const ownerChatFullAccess =
+      ownerChatId !== null &&
+      !this.parts.levels.outsideChatOf(bot, ownerChatId) &&
+      !this.parts.queue.isRequestFromOutside(req) &&
+      this.parts.levels.safeStarterRank(ownerChatId) === 4
+    if (isPlainToolPermission && (req.level === 'full' || ownerChatFullAccess)) {
+      const allowOption =
+        snapshot.permission.options.find((o) => o.kind === 'allow_once') ??
+        snapshot.permission.options.find((o) => o.kind === 'allow_always')
+      if (allowOption) {
+        this.workPermissions.set(key, tracked)
+        try {
+          const result = await this.forwardWorkPermissionAnswer(tracked, {
+            optionId: allowOption.id,
+          })
+          await this.onWorkPermissionSettled(snapshot.workSessionId, snapshot.requestId, result)
+          return
+        } catch (error) {
+          this.workPermissions.delete(key)
+          this.deps.log(
+            'warn',
+            `Could not auto-approve Full access work permission ${snapshot.requestId} for Bot ${bot.id}: ${String(error)}`,
+          )
+        }
+      }
     }
 
     // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
@@ -382,7 +417,18 @@ export class BotWorkPermissions {
           )
         }
         const isRejection = option.kind === 'reject_once' || option.kind === 'reject_always'
-        if (!isRejection && tracked.snapshot.requiresUser) {
+        const bot = this.core.bots.get(params.botId)
+        const chatId = tracked.chatSessionId ?? bot?.mainSessionId ?? null
+        const botFullAccess =
+          bot !== undefined &&
+          chatId !== null &&
+          !this.parts.levels.outsideChatOf(bot, chatId) &&
+          this.parts.levels.safeStarterRank(chatId) === 4
+        if (
+          !isRejection &&
+          tracked.snapshot.requiresUser &&
+          !(botFullAccess && !permission.elicitation)
+        ) {
           throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
         }
       } else if ('values' in answer) {

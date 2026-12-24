@@ -131,6 +131,7 @@ export class HostMcpLibrary {
         })
       },
       directSwitch: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.core.sessions.isSessionFullAccess(sessionId),
       recorded: (sessionId, ask, restore) =>
         this.core.sessions.mcpRecorded(sessionId, ask, restore),
       ask: (sessionId, ask) => this.core.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
@@ -230,6 +231,7 @@ export class HostMcpLibrary {
       },
       agents: () => this.core.agents.statuses(),
       directAccess: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.core.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.core.sessions.isBotWork(sessionId),
       recorded: (sessionId, ask, outcome, restore) =>
         this.core.sessions.extensionRecorded(sessionId, ask, outcome, restore),

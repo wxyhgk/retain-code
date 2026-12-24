@@ -174,7 +174,7 @@ export function SyncMasterStatusRow() {
             size="sm"
             loading={isSyncing}
             icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={() => void syncNow()}
+            onClick={() => void syncNow().catch(() => {})}
           >
             {t('sync.status.syncNow')}
           </SetButton>
@@ -182,7 +182,7 @@ export function SyncMasterStatusRow() {
             label={t('sync.status.masterName')}
             checked={state.enabled}
             disabled={busy === 'set-enabled'}
-            onChange={(next) => void setEnabled(next)}
+            onChange={(next) => void setEnabled(next).catch(() => {})}
           />
         </span>
       </span>
@@ -401,7 +401,7 @@ export function SyncAutoTrustHandoffRow() {
           label={t('sync.crypto.autoTrustHandoffName')}
           checked={state.autoTrustPairedKeyHandoff}
           disabled={busy === 'auto-trust-handoff'}
-          onChange={(next) => void setAutoTrustKeyHandoff(next)}
+          onChange={(next) => void setAutoTrustKeyHandoff(next).catch(() => {})}
         />
       </span>
     </div>
@@ -427,7 +427,7 @@ export function SyncExecutableGateRow() {
           label={t('sync.crypto.executableGateName')}
           checked={state.requireExecutableGate}
           disabled={busy === 'require-executable-gate'}
-          onChange={(next) => void setRequireExecutableGate(next)}
+          onChange={(next) => void setRequireExecutableGate(next).catch(() => {})}
         />
       </span>
     </div>
@@ -531,7 +531,7 @@ export function SyncBackendRow() {
               placeholder={t('sync.free.selectPluginBackend')}
               disabled={busy === 'set-backend'}
               options={options}
-              onChange={(next) => void setBackend(next)}
+              onChange={(next) => void setBackend(next).catch(() => {})}
             />
             <SetButton variant="ghost" size="sm" onClick={() => openSettings('remote')}>
               {t('sync.backend.manageRelay')}
@@ -568,7 +568,7 @@ export function SyncRelayPushRow() {
           label={t('sync.backend.relayPushName')}
           checked={state.relayPushEnabled}
           disabled={busy === 'relay-push'}
-          onChange={(next) => void setRelayPushEnabled(next)}
+          onChange={(next) => void setRelayPushEnabled(next).catch(() => {})}
         />
       </span>
     </div>
@@ -680,6 +680,9 @@ export function SyncFreeHeroCard() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useConfigSyncStore((s) =>
+    s.actionErrorFor === 'set-backend:own-relay' ? s.actionError : null,
+  )
   const setBackend = useConfigSyncStore((s) => s.setBackend)
   const ownRelayBackends =
     state?.availableBackends.filter((item) => item.kind === 'own-relay') ?? []
@@ -711,9 +714,11 @@ export function SyncFreeHeroCard() {
             <SetButton
               variant="secondary"
               size="md"
-              disabled={ownRelayBackend.disabled}
-              loading={busy === 'set-backend'}
-              onClick={() => void setBackend(ownRelayBackend.id)}
+              disabled={
+                ownRelayBackend.disabled || busy === 'set-backend:plugin' || busy === 'set-backend'
+              }
+              loading={busy === 'set-backend:own-relay'}
+              onClick={() => void setBackend(ownRelayBackend.id, 'own-relay').catch(() => {})}
             >
               {ownRelayBackends.length > 1
                 ? t('sync.free.useOwnRelayNamed', { relay: ownRelayBackend.name })
@@ -732,6 +737,7 @@ export function SyncFreeHeroCard() {
         {ownRelayUnavailableReason && (
           <p className="ks-onboard__desc">{ownRelayUnavailableReason}</p>
         )}
+        <ControlError error={actionError} wrap />
       </div>
     </div>
   )
@@ -742,6 +748,9 @@ export function SyncFreeRelayRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useConfigSyncStore((s) =>
+    s.actionErrorFor === 'relay-push' ? s.actionError : null,
+  )
   const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
 
   return (
@@ -751,11 +760,12 @@ export function SyncFreeRelayRow() {
         <small>{t('sync.free.relaySyncDesc')}</small>
       </span>
       <span className="ui-sg-control">
+        <ControlError error={actionError} />
         <SettingSwitch
           label={t('sync.free.relaySyncName')}
           checked={state?.relayPushEnabled ?? true}
           disabled={busy === 'relay-push'}
-          onChange={(next) => void setRelayPushEnabled(next)}
+          onChange={(next) => void setRelayPushEnabled(next).catch(() => {})}
         />
       </span>
     </div>
@@ -767,7 +777,9 @@ export function SyncFreePluginBackendRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
+  const actionError = useConfigSyncStore((s) =>
+    s.actionErrorFor === 'set-backend:plugin' ? s.actionError : null,
+  )
   const setBackend = useConfigSyncStore((s) => s.setBackend)
 
   const { hasInstalledPlugins, pluginBackends, selectedBackendId } =
@@ -808,9 +820,13 @@ export function SyncFreePluginBackendRow() {
             label={t('sync.free.pluginBackendName')}
             value={selectedBackendId}
             placeholder={t('sync.free.selectPluginBackend')}
-            disabled={busy === 'set-backend'}
+            disabled={
+              busy === 'set-backend' ||
+              busy === 'set-backend:own-relay' ||
+              busy === 'set-backend:plugin'
+            }
             options={pluginOptions}
-            onChange={(next) => void setBackend(next)}
+            onChange={(next) => void setBackend(next, 'plugin').catch(() => {})}
           />
           <SetButton variant="ghost" size="sm" onClick={openSyncPluginsInMarketplace}>
             {t('sync.free.openMarketplace')}

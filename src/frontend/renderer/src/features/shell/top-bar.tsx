@@ -11,7 +11,7 @@ import {
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
-import { useHistoryDialog } from '@renderer/app/history'
+import { useHistoryDialog } from '@renderer/stores/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BackForward } from '@renderer/features/shell/back-forward'

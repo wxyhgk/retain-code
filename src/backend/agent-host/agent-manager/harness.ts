@@ -62,6 +62,8 @@ export class Harness {
   cliMethod: ProgramMethod | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
+  /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
+  cliBrewCask: string | null = null
   /**
    * True when the user's CLI lives inside an enclosing desktop app or store package (such as
    * Windows `WindowsApps` or a macOS `.app/Contents/` bundle) that owns its updates.

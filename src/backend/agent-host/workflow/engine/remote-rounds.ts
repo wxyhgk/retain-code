@@ -268,15 +268,18 @@ export class RemoteRounds {
     return latest ? { task: found.task, round: latest } : found
   }
 
-  /** 在目标远端主机上启动或复用该步骤的远端会话。 */
-  async launchRemote(task: TaskRecord, round: RoundRecord): Promise<void> {
+  /** Starts or reuses a remote step session while validating launch state under `this.core.locked()`. */
+  async launchRemote(taskId: string, roundId: string): Promise<void> {
     const remote = this.deps.remote
-    const hostId = round.hostId!
-    const hostName = round.hostName ?? hostId
-    const step = stepOf(task.workflow, round.stepId)!
-    if (!remote) {
-      await this.core.locked(() => {
-        if (round.state !== 'starting') return
+    const initial = await this.core.locked(() => {
+      const found = this.core.roundOf(taskId, roundId)
+      if (!found) return null
+      const { task, round } = found
+      if (!this.core.isStartingRound(taskId, roundId, task, round)) {
+        this.core.pauseStartingRoundOnBreaker(task, round)
+        return null
+      }
+      if (!remote) {
         this.parts.flow.stick(
           round,
           'start_failed',
@@ -285,19 +288,31 @@ export class RemoteRounds {
         this.core.save(task)
         this.parts.hosts.syncRemoteEvents()
         this.parts.flow.pump()
-      })
-      return
-    }
-    try {
+        return null
+      }
+      const hostId = round.hostId!
+      const hostName = round.hostName ?? hostId
       const coordinatorName = remote.selfHostName() || remote.selfHostId() || PRODUCT_NAME
-      const where = {
+      round.startedAt = this.core.now()
+      return {
+        task,
+        round,
+        hostId,
         hostName,
         coordinatorName,
-        folder: round.projectPath ?? null,
+        where: {
+          hostName,
+          coordinatorName,
+          folder: round.projectPath ?? null,
+        },
+        sessionId: round.sessionId,
       }
-      round.startedAt = this.core.now()
+    })
+    if (!initial || !remote) return
+    const { task, round, hostId, hostName, coordinatorName, where } = initial
 
-      let sessionId = round.sessionId
+    try {
+      let sessionId = initial.sessionId
       let baseLastTurnAt: number | null = null
       let sawActive = false
       let reused = false
@@ -314,14 +329,15 @@ export class RemoteRounds {
         if (inspect.ok && inspect.data) {
           const data = inspect.data as RemoteSessionInspect
           baseLastTurnAt = data.summary.lastTurn?.endedAt ?? null
-          const own = !task.rounds.some(
-            (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
-          )
-          const sendAns = await this.parts.hosts.callRemote(
-            {
-              kind: 'send_session',
-              hostId,
-              sessionId,
+          const sendPayload = await this.core.locked(() => {
+            if (!this.core.isStartingRound(taskId, roundId, task, round)) {
+              this.core.pauseStartingRoundOnBreaker(task, round)
+              return null
+            }
+            const own = !task.rounds.some(
+              (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
+            )
+            return {
               text: own
                 ? remoteStepPrompt(task, round, where)
                 : remoteAgainPrompt(task, round, where),
@@ -330,8 +346,18 @@ export class RemoteRounds {
                 title: task.title,
                 hostId: remote.selfHostId(),
                 hostName: coordinatorName,
-                report: false,
+                report: false as const,
               },
+            }
+          })
+          if (!sendPayload) return
+          const sendAns = await this.parts.hosts.callRemote(
+            {
+              kind: 'send_session',
+              hostId,
+              sessionId,
+              text: sendPayload.text,
+              from: sendPayload.from,
             },
             this.parts.hosts.remoteLaunchTimeoutMs(),
           )
@@ -357,39 +383,58 @@ export class RemoteRounds {
 
       let createdSummary: SessionSummary | null = null
       if (!reused) {
+        const agentIdForCatalog = await this.core.locked(() => {
+          if (!this.core.isStartingRound(taskId, roundId, task, round)) {
+            this.core.pauseStartingRoundOnBreaker(task, round)
+            return null
+          }
+          return round.by!.agentId
+        })
+        if (!agentIdForCatalog) return
+
         let catalog: RemoteAgentCatalog | null = null
         const catalogAns = await this.parts.hosts.callRemote(
           {
             kind: 'list_agents',
             hostId,
-            agentId: round.by!.agentId,
+            agentId: agentIdForCatalog,
           },
           this.parts.hosts.remoteTargetsTimeoutMs(),
         )
         if (catalogAns.ok && catalogAns.data) {
           catalog = catalogAns.data as RemoteAgentCatalog
         }
-        const stepPermission = this.parts.picks.stepPermissionOf(task, round.stepId)
-        const options = remoteSessionOptions(round.by!, stepPermission, catalog)
+        const createParams = await this.core.locked(() => {
+          if (!this.core.isStartingRound(taskId, roundId, task, round)) {
+            this.core.pauseStartingRoundOnBreaker(task, round)
+            return null
+          }
+          const step = stepOf(task.workflow, round.stepId)!
+          const stepPermission = this.parts.picks.stepPermissionOf(task, round.stepId)
+          const options = remoteSessionOptions(round.by!, stepPermission, catalog)
+          return {
+            agentId: round.by!.agentId,
+            projectPath: round.projectPath ?? null,
+            options,
+            ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
+            prompt: [{ type: 'text' as const, text: remoteStepPrompt(task, round, where) }],
+            title:
+              this.parts.reads.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
+            ...(step.role === undefined ? {} : { role: step.role }),
+            remoteStartedBy: {
+              hostId: remote.selfHostId(),
+              hostName: coordinatorName,
+              sessionId: task.from?.sessionId ?? task.id,
+            },
+          }
+        })
+        if (!createParams) return
+
         const createAns = await this.parts.hosts.callRemote(
           {
             kind: 'create_session',
             hostId,
-            params: {
-              agentId: round.by!.agentId,
-              projectPath: round.projectPath ?? null,
-              options,
-              ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
-              prompt: [{ type: 'text', text: remoteStepPrompt(task, round, where) }],
-              title:
-                this.parts.reads.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
-              ...(step.role === undefined ? {} : { role: step.role }),
-              remoteStartedBy: {
-                hostId: remote.selfHostId(),
-                hostName: coordinatorName,
-                sessionId: task.from?.sessionId ?? task.id,
-              },
-            },
+            params: createParams,
           },
           this.parts.hosts.remoteLaunchTimeoutMs(),
         )
@@ -408,14 +453,24 @@ export class RemoteRounds {
 
       let inspectImmediately = false
       await this.core.locked(() => {
-        if (
-          round.state !== 'starting' ||
-          task.circuitBreaker?.tripped ||
-          round.pausedByCircuitBreaker
-        ) {
+        const taskPresent = this.core.tasks.get(taskId) === task
+        const active = this.core.isStartingRound(taskId, roundId, task, round)
+        if (!active) {
           if (sessionId) void this.parts.hosts.stopRemoteSession(hostId, sessionId)
-          if (task.circuitBreaker?.tripped && round.state === 'starting') {
+          if (
+            taskPresent &&
+            !this.core.closed &&
+            task.status === 'running' &&
+            task.circuitBreaker?.tripped &&
+            round.state === 'starting'
+          ) {
             round.sessionId = sessionId
+            if (sessionId) {
+              this.byRemoteSession.set(remoteSessionKey(hostId, sessionId), {
+                taskId: task.id,
+                roundId: round.id,
+              })
+            }
             round.state = 'working'
             round.pausedByCircuitBreaker = true
             this.core.save(task)
@@ -452,7 +507,10 @@ export class RemoteRounds {
       }
     } catch (error) {
       await this.core.locked(() => {
-        if (round.state !== 'starting') return
+        if (!this.core.isStartingRound(taskId, roundId, task, round)) {
+          this.core.pauseStartingRoundOnBreaker(task, round)
+          return
+        }
         this.parts.flow.stick(round, 'start_failed', (error as Error).message)
         this.core.save(task)
         this.parts.hosts.syncRemoteEvents()
@@ -461,7 +519,7 @@ export class RemoteRounds {
     }
   }
 
-  /** 启动瞬间发现目标机离线时，将轮次安全放回等待队列以待重新上线后自动启动。 */
+  /** Requeues a remote round when its target host is offline at launch time. */
   private async requeueOfflineRemoteRound(
     task: TaskRecord,
     round: RoundRecord,
@@ -469,7 +527,10 @@ export class RemoteRounds {
     hostId: string,
   ): Promise<void> {
     await this.core.locked(() => {
-      if (round.state !== 'starting') return
+      if (!this.core.isStartingRound(task.id, round.id, task, round)) {
+        this.core.pauseStartingRoundOnBreaker(task, round)
+        return
+      }
       round.state = 'stopped'
       round.endedAt = this.core.now()
       const existing = this.parts.hosts.target(hostId)

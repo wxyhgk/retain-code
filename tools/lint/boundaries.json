@@ -227,7 +227,6 @@
   "renderer/features/bots": [
     "src/frontend/renderer/src/app/actions.ts",
     "src/frontend/renderer/src/app/events.ts",
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/app/shortcuts.ts",
     "src/frontend/renderer/src/features/agents/agent-model-picker.tsx",
     "src/frontend/renderer/src/features/browser/address.ts",
@@ -391,7 +390,6 @@
   "renderer/features/marketplace": [
     "src/frontend/renderer/src/app/actions.ts",
     "src/frontend/renderer/src/app/events.ts",
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/features/account/model.ts",
     "src/frontend/renderer/src/features/plugin-views/plugin-text.ts",
     "src/frontend/renderer/src/features/plugin-views/plugin-view.tsx",
@@ -471,7 +469,6 @@
     "src/frontend/renderer/src/features/split/layout.ts"
   ],
   "renderer/features/remote-desktop": [
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/features/marketplace/native-plugin-hooks.ts",
     "src/frontend/renderer/src/features/session/turn-dots.tsx",
     "src/frontend/renderer/src/features/settings/controls.tsx",
@@ -493,7 +490,6 @@
     "src/frontend/renderer/src/features/shell/panel-button.tsx"
   ],
   "renderer/features/routines": [
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/features/artifacts/keys.ts",
     "src/frontend/renderer/src/features/bots/bot-avatar.tsx",
     "src/frontend/renderer/src/features/session/markdown/index.tsx",
@@ -535,7 +531,6 @@
   "renderer/features/session": [
     "src/frontend/renderer/src/app/actions.ts",
     "src/frontend/renderer/src/app/events.ts",
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/app/shortcuts.ts",
     "src/frontend/renderer/src/features/account/model.ts",
     "src/frontend/renderer/src/features/agents/agent-model-picker.tsx",
@@ -750,7 +745,6 @@
     "src/frontend/renderer/src/app/always-on-top.ts",
     "src/frontend/renderer/src/app/bootstrap.ts",
     "src/frontend/renderer/src/app/events.ts",
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/features/apps/app-icon.tsx",
     "src/frontend/renderer/src/features/apps/app-page.tsx",
     "src/frontend/renderer/src/features/apps/app-pane.tsx",
@@ -963,7 +957,6 @@
   ],
   "renderer/features/swarm": [
     "src/frontend/renderer/src/app/events.ts",
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/features/account/model.ts",
     "src/frontend/renderer/src/features/bots/open-bot-chat.ts",
     "src/frontend/renderer/src/features/overview/inbox-model.ts",
@@ -978,7 +971,6 @@
     "src/frontend/renderer/src/features/shell/glyph.tsx"
   ],
   "renderer/features/tasks": [
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/features/artifacts/use-comments.ts",
     "src/frontend/renderer/src/features/files/file-refs.ts",
     "src/frontend/renderer/src/features/files/file-type-icon.tsx",
@@ -1056,7 +1048,6 @@
     "src/frontend/renderer/src/features/sidebar/plan-usage.ts"
   ],
   "renderer/features/workflows": [
-    "src/frontend/renderer/src/app/history.ts",
     "src/frontend/renderer/src/features/files/code-theme.ts",
     "src/frontend/renderer/src/features/session/markdown/code-themes.ts",
     "src/frontend/renderer/src/features/session/new-session/workflow-choice.ts",

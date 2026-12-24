@@ -7,7 +7,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { RoundView, TaskSummary, TaskView } from '@shared/workflow'
-import { backTo } from '@renderer/app/history'
+import { backTo } from '@renderer/stores/history'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'

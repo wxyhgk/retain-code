@@ -9,7 +9,7 @@ import type {
   SwarmSnapshot,
 } from '@shared/swarm'
 import { emitAppEvent } from '@renderer/app/events'
-import { backTo } from '@renderer/app/history'
+import { backTo } from '@renderer/stores/history'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
 import { writeDraft } from '@renderer/features/session/composer/drafts'

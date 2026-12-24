@@ -53,7 +53,9 @@ export class HostComputer {
           driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.core.settings.computerUse,
-          allowAppsDirectly: (sessionId) => this.core.sessions.relaxedSurfaceAccess(sessionId),
+          allowAppsDirectly: (sessionId) =>
+            this.core.sessions.isSessionFullAccess(sessionId) ||
+            this.core.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.core.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.core.sessions.title(sessionId) ?? 'Untitled',
           asked: (sessionId, requestId, app) =>

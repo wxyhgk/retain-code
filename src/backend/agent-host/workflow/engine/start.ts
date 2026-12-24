@@ -33,6 +33,7 @@ import type { TaskEngineDeps } from './deps'
 import { MAIN, firstLine } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import type { WorktreeRecord } from '../../storage'
 
 export class TaskStarts {
   constructor(
@@ -43,6 +44,7 @@ export class TaskStarts {
       | 'defaultStepAgent'
       | 'git'
       | 'library'
+      | 'log'
       | 'optionsOf'
       | 'pickOf'
       | 'remote'
@@ -322,6 +324,7 @@ export class TaskStarts {
       )
     })
     if (anyRemote) await this.parts.hosts.refreshRemoteTargets(true)
+    if (this.core.closed) throw new Error('Workflow engine is closed')
     const explicitTitle = params.title?.trim()
     const shouldGenerateDirectTitle = !explicitTitle && !from
     const worktrees = this.deps.worktrees
@@ -331,15 +334,17 @@ export class TaskStarts {
       requestedWorktree !== false &&
       (Boolean(requestedWorktree?.repositories?.length) ||
         (await this.deps.git.isRepo(projectPath)))
-    const [title, worktree] = await Promise.all([
-      explicitTitle ||
-        (from
-          ? this.deps
-              .titleTask(from.sessionId, params.text, params.language)
-              .then((title) => title ?? resolved.name)
-          : firstLine(params.text) || resolved.name),
-      hasWorktree
-        ? worktrees.create(
+    if (this.core.closed) throw new Error('Workflow engine is closed')
+    const titlePromise: Promise<string> = explicitTitle
+      ? Promise.resolve(explicitTitle)
+      : from
+        ? Promise.resolve()
+            .then(() => this.deps.titleTask(from.sessionId, params.text, params.language))
+            .then((title) => title ?? resolved.name)
+        : Promise.resolve(firstLine(params.text) || resolved.name)
+    const worktreePromise: Promise<WorktreeRecord | null> = hasWorktree
+      ? Promise.resolve().then(() =>
+          worktrees.create(
             projectPath,
             {
               base: (requestedWorktree && requestedWorktree.base) || 'HEAD',
@@ -352,9 +357,29 @@ export class TaskStarts {
               text: params.text,
             },
             { agentId: effectiveAgentId, options: startOptions },
-          )
-        : null,
-    ])
+          ),
+        )
+      : Promise.resolve(null)
+    const [titleResult, worktreeResult] = await Promise.allSettled([titlePromise, worktreePromise])
+    const createdWorktree = worktreeResult.status === 'fulfilled' ? worktreeResult.value : null
+    const cleanupCreatedWorktree = async (): Promise<void> => {
+      if (!createdWorktree || !worktrees) return
+      await worktrees.remove(projectPath, createdWorktree, 'delete').catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not remove orphaned task worktree: ${(error as Error).message}`,
+        )
+      })
+    }
+    if (worktreeResult.status === 'rejected') {
+      throw worktreeResult.reason
+    }
+    if (titleResult.status === 'rejected') {
+      await cleanupCreatedWorktree()
+      throw titleResult.reason
+    }
+    const title = titleResult.value
+    const worktree = createdWorktree
     const now = this.core.now()
     const effectiveMaxRounds =
       params.maxRounds !== undefined ? params.maxRounds : (resolved.workflow.maxRounds ?? null)
@@ -411,16 +436,25 @@ export class TaskStarts {
       updatedAt: now,
       endedAt: null,
     }
-    if (!TASK_ID.test(task.id)) throw new Error('Bad task id')
-    const view = await this.core.locked(() => {
-      this.core.tasks.set(task.id, task)
-      this.parts.flow.activate(task, first.id, MAIN, {})
-      this.parts.flow.advance(task)
-      this.core.save(task)
-      this.parts.breakers.armBreakerTimer()
-      this.parts.flow.pump()
-      return this.core.view(task)
-    })
+    let inserted = false
+    let view: TaskView
+    try {
+      if (!TASK_ID.test(task.id)) throw new Error('Bad task id')
+      view = await this.core.locked(() => {
+        if (this.core.closed) throw new Error('Workflow engine is closed')
+        this.core.tasks.set(task.id, task)
+        inserted = true
+        this.parts.flow.activate(task, first.id, MAIN, {})
+        this.parts.flow.advance(task)
+        this.core.save(task)
+        this.parts.breakers.armBreakerTimer()
+        this.parts.flow.pump()
+        return this.core.view(task)
+      })
+    } catch (error) {
+      if (!inserted) await cleanupCreatedWorktree()
+      throw error
+    }
     if (shouldGenerateDirectTitle) {
       const startPick = this.deps.pickOf(effectiveAgentId, startOptions)
       void this.parts.titles.generateTaskTitle(task.id, params.text, params.language, {

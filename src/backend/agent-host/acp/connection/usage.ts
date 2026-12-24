@@ -114,7 +114,11 @@ export class AgyLiveUsage {
           const now = Date.now()
           const parsed = parseAntigravityAcpUsage(text, now, existingLimits)
           if (!parsed) return null
+          if (parsed.usage.balances.length > 0) {
+            this.deps.hooks.balances?.(parsed.usage.balances)
+          }
           if (parsed.usage.limits.length === 0) {
+            if (parsed.usage.balances.length > 0) return []
             return parsed.hasQuotaSection ? null : []
           }
           return parsed.usage.limits

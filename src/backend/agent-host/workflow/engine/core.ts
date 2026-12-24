@@ -16,6 +16,12 @@ export class TaskCore {
   readonly bySession = new Map<string, { taskId: string; roundId: string }>()
   /** In-flight store.put writes per task id, drained before store.remove during deletion. */
   private readonly pendingSaves = new Map<string, Promise<void>>()
+  /** Per-worktree single-flight merge queue; never nests `this.locked()`. */
+  private readonly worktreeMergeLocks = new Map<string, Promise<void>>()
+  /** Tracks lanes currently being removed by `cleanLanes` to avoid duplicate removal calls. */
+  readonly cleaningLanes = new Set<string>()
+  /** Aborted when `close()` runs so in-flight git commands exit cleanly. */
+  readonly closeController = new AbortController()
   private chain: Promise<unknown> = Promise.resolve()
   closed = false
   readonly now: () => number
@@ -38,9 +44,12 @@ export class TaskCore {
     return this.pendingSaves.get(taskId)
   }
 
-  /** Marks the engine closed and forgets the writes still running. */
+  /** Marks the engine closed, ends what waits on that, and forgets the writes still running. */
   close(): void {
     this.closed = true
+    if (!this.closeController.signal.aborted) {
+      this.closeController.abort(new Error('Workflow engine closed'))
+    }
     this.pendingSaves.clear()
   }
 
@@ -49,6 +58,59 @@ export class TaskCore {
     const run = this.chain.then(fn, fn)
     this.chain = run.catch(() => {})
     return run
+  }
+
+  /** Serializes mutating git merges per worktree without acquiring `this.locked()` inside `fn`. */
+  async withWorktreeMergeLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.worktreeMergeLocks.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => current)
+    this.worktreeMergeLocks.set(key, tail)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.worktreeMergeLocks.get(key) === tail) {
+        this.worktreeMergeLocks.delete(key)
+      }
+    }
+  }
+
+  isStartingRound(taskId: string, roundId: string, task: TaskRecord, round: RoundRecord): boolean {
+    return (
+      !this.closed &&
+      this.tasks.get(taskId) === task &&
+      task.status === 'running' &&
+      !task.circuitBreaker?.tripped &&
+      !round.pausedByCircuitBreaker &&
+      round.state === 'starting' &&
+      this.roundOf(taskId, roundId)?.round === round
+    )
+  }
+
+  pauseStartingRoundOnBreaker(task: TaskRecord, round: RoundRecord): void {
+    if (
+      !this.closed &&
+      this.tasks.get(task.id) === task &&
+      task.status === 'running' &&
+      task.circuitBreaker?.tripped &&
+      round.state === 'starting'
+    ) {
+      round.state = 'working'
+      round.pausedByCircuitBreaker = true
+      this.save(task)
+    }
+  }
+
+  deleteBySessionIfMatch(sessionId: string, taskId: string, roundId: string): void {
+    const mapped = this.bySession.get(sessionId)
+    if (mapped && mapped.taskId === taskId && mapped.roundId === roundId) {
+      this.bySession.delete(sessionId)
+    }
   }
 
   /**

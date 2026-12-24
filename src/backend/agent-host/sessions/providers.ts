@@ -407,10 +407,13 @@ export class SessionProviders {
             if (modelId in cleanOptions) delete cleanOptions[modelId]
           }
         }
+        const fallbackModel =
+          bareModelFromOption ??
+          (decodedFromOption?.providerId === explicit.providerId ? decodedFromOption.model : null)
         return {
           provider: {
             ...explicit,
-            model: explicitModel || bareModelFromOption || '',
+            model: explicitModel || fallbackModel || '',
           },
           explicitOfficial: false,
           options: cleanOptions,

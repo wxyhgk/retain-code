@@ -295,11 +295,12 @@ export class HostLifecycle {
       this.parts.machine.load.stop()
       this.parts.machine.usage.stop()
       this.parts.artifacts.artifacts.stop()
-      this.core.execRunner.killAll()
+      const stopExec = this.core.execRunner.killAll()
       this.parts.mcpLibrary.mcpDiscovery.stop()
       this.parts.files.fileWatches.stop()
       this.parts.git.unsubscribe()
       await Promise.all([
+        stopExec.catch(() => {}),
         this.core.agents.stopAll(),
         this.parts.providers.protocolBridge.stop(),
         // Before the trees close, so the reaps of what its servers left are waited for.

@@ -205,6 +205,8 @@ export interface Prepared {
   scratch: boolean
   /** Whether `newSession` was launched with the harness full-access flag. */
   fullAccess: boolean
+  /** Whether an external config file change triggered a refresh right before this prepare opened. */
+  externalConfigChanged?: boolean
   /** Resolves once an in-flight `adopt` either claims this session or declines it. */
   adopting: Promise<void> | null
   unwatch: (() => void) | null
@@ -462,6 +464,10 @@ export interface Live extends TitleState {
   channelTurn: boolean
   /** The values New session chose, set once `session/new` answers, also after a sign-in. */
   startValues: Record<string, string | boolean>
+  /** Option ids explicitly provided by the caller on `sessions.create` (not from remembered defaults). */
+  explicitStartKeys?: Set<string>
+  /** Whether an external config file change was observed right before this session started. */
+  externalConfigChanged?: boolean
   /** Categories explicitly configured by a Bot so external folder default changes never strip them. */
   explicitStartCategories?: Set<ConfigOption['category']>
   /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */

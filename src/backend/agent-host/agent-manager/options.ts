@@ -386,6 +386,7 @@ export class AgentOptions {
       }
       const config = await this.readInHiddenSession(slot, runtime, log, folder, {
         retryDegradedAgy: slot.def.id === 'antigravity',
+        externalConfigChanged: Boolean(codexCheck?.stale),
       })
       if (slot.def.id === 'opencode' && config && config.length > 0) {
         this.parts.externalConfig.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
@@ -572,6 +573,7 @@ export class AgentOptions {
     try {
       read = await this.readInHiddenSession(slot, runtime, log, undefined, {
         retryDegradedAgy: slot.def.id === 'antigravity',
+        externalConfigChanged: Boolean(codexCheck?.stale),
       })
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
@@ -632,6 +634,7 @@ export class AgentOptions {
     options?: {
       allowAgyShrink?: boolean
       retryDegradedAgy?: boolean
+      externalConfigChanged?: boolean
       limitsSnapshot?: readonly PlanLimit[]
       limitsAuthoritative?: boolean
     },
@@ -752,13 +755,20 @@ export class AgentOptions {
               slot.agyStaleCatalogProbedSignature = null
             }
             if (setup.config.length > 0) {
+              const seenOptions =
+                allowShrink || options?.externalConfigChanged
+                  ? {
+                      ...(allowShrink ? { allowAgyShrink: true } : {}),
+                      ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
+                    }
+                  : undefined
               this.core.hooks.optionsSeen(
                 agentId,
                 setup.config,
                 dir,
                 setup.modelLevels,
                 setup.modelSpeeds,
-                allowShrink ? { allowAgyShrink: true } : undefined,
+                seenOptions,
               )
             }
           }

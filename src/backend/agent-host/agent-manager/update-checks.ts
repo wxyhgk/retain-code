@@ -160,8 +160,9 @@ export class UpdateChecks {
     const installs = h.def.installs
     const resolvedChannel = channel ?? h.cliChannel ?? undefined
     if (h.cliMethod === 'brew') {
-      const name = installs?.brewCask ?? installs?.brew
-      return name ? { kind: 'brew', name, cask: !!installs?.brewCask } : null
+      const caskName = h.cliBrewCask ?? installs?.brewCask
+      const name = caskName ?? installs?.brew
+      return name ? { kind: 'brew', name, cask: !!caskName } : null
     }
     // WinGet gets new versions after npm does, so npm's would offer an upgrade it cannot make.
     if (h.cliMethod === 'winget') return null

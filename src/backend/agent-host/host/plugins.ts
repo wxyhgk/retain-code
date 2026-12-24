@@ -544,6 +544,9 @@ export class HostPlugins {
 
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
   private async pluginRemoved(pluginId: string): Promise<void> {
+    // Wait for the script unload queued by `syncPluginsChanged()` so the runtime is stopped before
+    // `PluginsService` deletes the plugin's folder on disk.
+    await this.pluginScripts.whenReady()
     this.pluginStorage.forget(pluginId)
     this._pluginChannels.forget(pluginId)
     this.parts.web.pluginWebSockets.closeAll(pluginId)

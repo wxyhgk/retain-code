@@ -22,6 +22,11 @@ export class TaskTitles {
     this.stepTitleInFlight.clear()
   }
 
+  /** Forgets a round of a deleted task. */
+  forget(roundId: string): void {
+    this.stepTitleInFlight.delete(roundId)
+  }
+
   /** Collects unique local step session ids recorded across all rounds of `task`. */
   localSessionIdsOf(task: TaskRecord): string[] {
     const ids = new Set<string>()

@@ -120,6 +120,7 @@ export class HostSettingsAccess {
       },
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.core.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.core.sessions.isBotWork(sessionId),
       secretAccess: (sessionId) => this.core.sessions.secretAccess(sessionId),
       setSecret: (id, item, value) => this.setSecret(id, item, value),

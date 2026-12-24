@@ -737,6 +737,11 @@ export interface EarlierAgent {
   /** Its own session id; empty once it no longer resumes, as in a fork. */
   acpSessionId: string
   configDir?: string
+  /**
+   * Model API provider the native session ran under; `null` for the agent's official/native
+   * provider, and omitted on legacy records written before this field existed.
+   */
+  provider?: SessionProviderView | null
   /** The takeover entry that ended its turns, so it has seen every entry before it. */
   endedAt: string
 }
@@ -1471,6 +1476,11 @@ function botRefOf(value: unknown): { bot?: BotSessionRef } {
   }
 }
 
+function earlierProviderOf(value: unknown): { provider?: SessionProviderView | null } {
+  if (value === null) return { provider: null }
+  return sessionProviderOf(value)
+}
+
 /** The earlier agents a session lists; one that does not read is dropped, not the session. */
 function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
   if (!Array.isArray(value)) return {}
@@ -1487,6 +1497,7 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
             ...(isString(item.configDir) && item.configDir !== ''
               ? { configDir: item.configDir }
               : {}),
+            ...earlierProviderOf(item.provider),
             endedAt: item.endedAt,
           },
         ]

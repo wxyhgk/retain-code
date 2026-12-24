@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { goToPlace, historyPlaces, showHistory, useHistoryDialog } from '@renderer/app/history'
+import { goToPlace, historyPlaces, showHistory, useHistoryDialog } from '@renderer/stores/history'
 import {
   Combobox,
   ComboboxEmpty,

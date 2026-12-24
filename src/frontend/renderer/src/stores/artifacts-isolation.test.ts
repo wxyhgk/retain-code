@@ -12,7 +12,7 @@ vi.mock('@renderer/lib/platform', () => ({
   formatShortcut: (shortcut: string) => shortcut,
 }))
 
-import { canShow } from '@renderer/app/history'
+import { canShow } from '@renderer/stores/history'
 import {
   attachArtifactToDraft,
   draftArtifactAttachments,

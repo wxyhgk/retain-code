@@ -494,13 +494,13 @@ export class SessionEffects {
         this.deps.artifactWrite?.(live.record.id, effect)
         break
       case 'limit':
-        this.deps.agents.setLimit(agentId, effect.limit)
+        if (!live.record.provider) this.deps.agents.setLimit(agentId, effect.limit)
         break
       case 'limits-allowed':
-        this.deps.agents.allowLimits(agentId)
+        if (!live.record.provider) this.deps.agents.allowLimits(agentId)
         break
       case 'extra-usage':
-        this.deps.agents.setExtraUsage(agentId, effect.inUse)
+        if (!live.record.provider) this.deps.agents.setExtraUsage(agentId, effect.inUse)
         break
       case 'title': {
         if (

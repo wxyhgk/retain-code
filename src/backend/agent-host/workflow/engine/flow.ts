@@ -23,6 +23,7 @@ import type { TaskEngineDeps } from './deps'
 import { MAIN } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import { worktreeKey } from './worktree-paths'
 
 export class TaskFlow {
   constructor(
@@ -557,7 +558,9 @@ export class TaskFlow {
     if (end === 'done' && main.worktree) {
       const pendingLaneIds = this.parts.lanes.lanesToMergeOnEnd(round)
       if (pendingLaneIds.length > 0) {
-        const mergeState = await this.parts.lanes.worktreeMergeState(main.worktree)
+        const closeSignal = this.core.closeController.signal
+        const mergeState = await this.parts.lanes.worktreeMergeState(main.worktree, closeSignal)
+        if (closeSignal.aborted) return
         if (mergeState.merging || mergeState.conflicts.length > 0) {
           const activeLane =
             pendingLaneIds.find((id) => {
@@ -581,7 +584,10 @@ export class TaskFlow {
           }
           return
         }
+        const mainWorktree = main.worktree
+        const mainMergeKey = worktreeKey(mainWorktree)
         for (const laneId of pendingLaneIds) {
+          if (closeSignal.aborted) return
           const lane = task.lanes.find((l) => l.id === laneId)
           if (!lane || lane.id === MAIN || !lane.worktree) {
             if (round.merge) {
@@ -595,11 +601,16 @@ export class TaskFlow {
             }
             continue
           }
-          const result = await this.parts.lanes.mergeWorktreeBranch(
-            main.worktree,
-            lane.worktree,
-            `Merge ${lane.worktree.branch}`,
+          const sourceWorktree = lane.worktree
+          const result = await this.core.withWorktreeMergeLock(mainMergeKey, () =>
+            this.parts.lanes.mergeWorktreeBranch(
+              mainWorktree,
+              sourceWorktree,
+              `Merge ${sourceWorktree.branch}`,
+              closeSignal,
+            ),
           )
+          if (closeSignal.aborted) return
           if (!result.merged) {
             if (round.merge) {
               round.merge.conflicts = result.conflicts
@@ -618,13 +629,23 @@ export class TaskFlow {
           if (round.merge) {
             round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
           }
-          await this.parts.lanes.relocateMergedDeliverables(task, lane.worktree, main.worktree)
+          await this.parts.lanes.relocateMergedDeliverables(
+            task,
+            sourceWorktree,
+            mainWorktree,
+            closeSignal,
+          )
         }
         if (round.merge && round.merge.lanes.length === 0) {
           round.merge = null
         }
       }
-      await this.parts.lanes.relocateDescendantMergedDeliverables(task, MAIN, main.worktree)
+      await this.parts.lanes.relocateDescendantMergedDeliverables(
+        task,
+        MAIN,
+        main.worktree,
+        this.core.closeController.signal,
+      )
     }
     this.finish(task, end)
   }

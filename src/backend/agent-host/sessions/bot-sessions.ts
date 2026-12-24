@@ -1156,17 +1156,28 @@ export class BotSessions {
 
   /**
    * Whether `sessionId` is currently running a turn started by the user's own message in a
-   * top-level user session or a Bot main chat (never a work session, routine, subagent, task,
-   * report, Kettu internal prompt, or Bot-sent turn).
+   * user session (top-level, sub-session, or derived) or a personal Bot main chat (never a
+   * work session, routine, subagent, task, report, Kettu internal prompt, channel message,
+   * or agent-dispatched/inter-session turn).
    */
   isUserMessageTurn(sessionId: string): boolean {
     const live = this.core.live.get(sessionId)
-    if (!live || !live.userTurn) return false
-    const { origin, parentId, startedBy } = live.record
+    if (!live || !live.userTurn || live.channelTurn) return false
+    const { origin } = live.record
     // A group's chat holds someone else's text, however its turn started.
     if (origin === 'bot_main') return live.record.bot?.sourceKind !== 'channel'
-    if (origin === 'user' && !parentId && !startedBy) return true
+    if (origin === 'user') return true
     return false
+  }
+
+  /**
+   * Whether `sessionId` is a child sub-session (`parentId`) or an agent-derived session
+   * (`startedBy` / `remoteStartedBy`).
+   */
+  isSubOrDerivedSession(sessionId: string): boolean {
+    const record = this.core.live.get(sessionId)?.record ?? this.core.records.get(sessionId)
+    if (!record) return false
+    return record.parentId != null || record.startedBy != null || record.remoteStartedBy != null
   }
 
   /**

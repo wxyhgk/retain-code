@@ -9,7 +9,7 @@ import {
   HISTORY_SHORTCUTS,
   historyPlaces,
   showHistory,
-} from '@renderer/app/history'
+} from '@renderer/stores/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   DropdownMenu,

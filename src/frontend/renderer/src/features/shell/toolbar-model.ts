@@ -20,7 +20,7 @@ import type {
 import { resolveShortcut, type CustomShortcutOverrides } from '@shared/shortcuts'
 import { newSession } from '@renderer/app/actions'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
-import { HISTORY_SHORTCUTS, showHistory } from '@renderer/app/history'
+import { HISTORY_SHORTCUTS, showHistory } from '@renderer/stores/history'
 import { toast } from '@renderer/components/ui/toast'
 import { focusedPane } from '@renderer/features/split/layout'
 import type { ActivityBucket } from '@renderer/features/sidebar/activity-sessions'

@@ -41,6 +41,7 @@ import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import { isAgyModelOptionId } from '../acp/agy-model'
 import { wantedStartOptions } from '../agent-config/agent-options'
+import { mergeStartValues } from '../agent-config/agent-options'
 
 /** 预建会话缓存键：智能体、目录、父会话以及生效的服务商、模型与官方隔离标志。 */
 function preparedKey(params: PrepareParams): string {
@@ -283,17 +284,32 @@ export class PreparedSessions {
       params.projectPath === null
         ? undefined
         : await this.deps.projects.resolveDirectory(params.projectPath).catch(() => undefined)
-    if (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) {
+    const externalConfigChanged =
+      (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) === true
+    if (externalConfigChanged) {
       slot.stale = true
     }
     const held = slot.next ?? (slot.stale ? null : slot.current)
     if (!params.replace && held?.prepared?.key === key) {
       await held.prepared.opening
-      if (params.options && held.prepared && held.connection) {
-        const options = params.options
+      if (
+        params.options &&
+        Object.keys(resolved.options).length > 0 &&
+        held.prepared &&
+        held.connection
+      ) {
+        const options = resolved.options
         await this.parts.config.serializeConfig(held.id, async () => {
           if (!held.prepared || !held.connection || held.closing) return
-          await this.parts.startOptions.applyStartOptions(held, held.connection, options)
+          const skipRemember = held.record.provider
+            ? this.parts.providers.modelOptionIdsOf(held.record.agentId, held.thread.session.config)
+            : undefined
+          await this.parts.startOptions.applyStartOptions(
+            held,
+            held.connection,
+            options,
+            skipRemember ? { skipRemember } : undefined,
+          )
           const cleared = new Set<string>()
           for (const key of Object.keys(options)) {
             cleared.add(key)
@@ -306,7 +322,7 @@ export class PreparedSessions {
       }
       return this.parts.summaries.summary(held.id)
     }
-    const live = await this.openPrepared(params, portId, key)
+    const live = await this.openPrepared(params, portId, key, externalConfigChanged)
     if (slot.next && slot.next !== live) void this.dropPrepared(slot.next)
     slot.next = live
     try {
@@ -382,6 +398,7 @@ export class PreparedSessions {
     params: PrepareParams & { options?: Record<string, string | boolean> },
     portId: string,
     key: string,
+    externalConfigChanged = false,
   ): Promise<Live> {
     const { projects, scratch } = this.deps
     let projectPath: string
@@ -464,6 +481,7 @@ export class PreparedSessions {
       opening: Promise.resolve(),
       scratch: params.projectPath === null && params.parentId === undefined,
       fullAccess: false,
+      ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
       adopting: null,
       unwatch: null,
     }
@@ -516,16 +534,7 @@ export class PreparedSessions {
     if (gone()) throw removedWhileStarting()
     const openPrepareOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.parts.attach.attachOptions(live.id, live.record, currentRuntime)
-      const initialInherited =
-        live.record.parentId !== null
-          ? await this.parts.startOptions.inheritedParentModeOf(live.record.parentId, agentId)
-          : {}
-      const initialWanted = {
-        ...this.deps.options?.rememberedOf(agentId),
-        ...this.parts.startOptions.startModeOf(agentId),
-        ...initialInherited,
-        ...picks,
-      }
+      const initialWanted = await this.parts.startOptions.effectivePrepareOptions(live, picks)
       const startsFullAccess = this.parts.startOptions.startsInFullAccess(live, initialWanted)
       if (live.prepared) live.prepared.fullAccess = startsFullAccess
       if (startsFullAccess) {
@@ -671,6 +680,7 @@ export class PreparedSessions {
           pathKey(live.record.projectPath, this.deps.platform),
           setup.modelLevels,
           setup.modelSpeeds,
+          live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -689,12 +699,13 @@ export class PreparedSessions {
       live.record.parentId !== null
         ? await this.parts.startOptions.inheritedParentModeOf(live.record.parentId, agentId, own)
         : {}
-    const wanted: Record<string, string | boolean> = {
-      ...remembered,
-      ...startMode,
-      ...inherited,
-      ...picks,
-    }
+    const wanted: Record<string, string | boolean> = mergeStartValues(
+      own,
+      remembered,
+      startMode,
+      inherited,
+      picks,
+    )
     const modeIds = this.parts.startOptions.modeOptionIdsOf(agentId, own)
     const skipRemember = new Set<string>()
     if (live.record.provider) {
@@ -704,6 +715,7 @@ export class PreparedSessions {
     }
     for (const id of Object.keys(remembered)) {
       if (modeIds.has(id) && !(id in startMode) && !(id in inherited) && !(id in picks)) {
+        if (wanted[id] === undefined) continue
         const opt = own.find((o) => o.id === id)
         if (!opt || !isValueOf(opt, wanted[id]!)) {
           delete wanted[id]
@@ -888,7 +900,10 @@ export class PreparedSessions {
       bot?: BotSessionRef
     },
     portId?: string,
-  ): { preparedId: string; explicit: boolean } | null {
+  ):
+    | { preparedId: string; explicit: true }
+    | { preparedId: string; explicit: false; options?: Record<string, string | boolean> }
+    | null {
     if (params.worktree !== undefined || params.existingWorktree !== undefined) return null
     const resolved = this.parts.providers.resolveInitialProvider(
       params.agentId,
@@ -934,7 +949,11 @@ export class PreparedSessions {
     if (!candidate?.prepared || candidate.prepared.adopting || candidate.prepared.key !== key) {
       return null
     }
-    return { preparedId: candidate.id, explicit: false }
+    return {
+      preparedId: candidate.id,
+      explicit: false,
+      ...(params.options ? { options: resolved.options } : {}),
+    }
   }
 
   /**
@@ -983,12 +1002,26 @@ export class PreparedSessions {
       if (!live.prepared || this.core.live.get(live.id) !== live || !live.connection) return null
       if (live.thread.session.status !== 'ready') return null
       const requestedOptions = params.options ?? {}
-      if (
-        Object.keys(requestedOptions).length > 0 &&
-        this.parts.startOptions.startsInFullAccess(live, requestedOptions) !==
+      if (Object.keys(requestedOptions).length > 0) {
+        const effectiveOptions = await this.parts.startOptions.effectivePrepareOptions(
+          live,
+          requestedOptions,
+          live.thread.session.config,
+        )
+        if (
+          !live.prepared ||
+          this.core.live.get(live.id) !== live ||
+          !live.connection ||
+          live.thread.session.status !== 'ready'
+        ) {
+          return null
+        }
+        if (
+          this.parts.startOptions.startsInFullAccess(live, effectiveOptions) !==
           live.prepared.fullAccess
-      ) {
-        return null
+        ) {
+          return null
+        }
       }
       if (live.record.parentId !== null) {
         const parent =
@@ -1042,7 +1075,11 @@ export class PreparedSessions {
         ? (this.deps.options?.get(live.record.agentId)?.config ?? [])
         : []
     if (Object.keys(changedOptions).length > 0) {
+      const skipRemember = live.record.provider
+        ? this.parts.providers.modelOptionIdsOf(live.record.agentId, ownConfig)
+        : undefined
       await this.parts.startOptions.applyStartOptions(live, live.connection, changedOptions, {
+        ...(skipRemember ? { skipRemember } : {}),
         stop: () => live.closing || !live.connection || live.connection.isClosed,
       })
       if (live.closing || this.core.live.get(live.id) !== live) throw removedWhileStarting()

@@ -40,7 +40,7 @@ import {
   type RemoteDesktopSize,
 } from '@shared/remote-desktop'
 import { isLocalHost } from '@shared/remote/address'
-import { backTo } from '@renderer/app/history'
+import { backTo } from '@renderer/stores/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { LoadingDots, Segmented } from '@renderer/features/settings/controls'

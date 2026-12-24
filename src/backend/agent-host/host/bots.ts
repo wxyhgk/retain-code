@@ -119,6 +119,7 @@ export class HostBots {
       allowAgentHandoff: () => this.core.settings.bots?.allowAgentHandoff !== false,
       canCreateBot: (sessionId) =>
         this.core.sessions.isUserMessageTurn(sessionId) && !this._bots.isHandoffMainTurn(sessionId),
+      mustConfirmCreateBot: (sessionId) => this.core.sessions.isSubOrDerivedSession(sessionId),
       canOpenBotChat: (sessionId) =>
         this.core.sessions.isUserBotMainTurn(sessionId) && this._bots.canOpenSiblingChat(sessionId),
       openBotChat: (params) => this._bots.openSiblingChat(params),
@@ -138,6 +139,7 @@ export class HostBots {
       ask: (sessionId, ask, waitMs) => this.core.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.core.sessions.botSettled(sessionId, entryId, outcome),
+      fullAccess: (sessionId) => this.core.sessions.isSessionFullAccess(sessionId),
       canAutoApplyBotChange: (sessionId) => this.core.sessions.directConfigAccess(sessionId),
       canAutoApplySelfUpdate: (sessionId) =>
         this.core.settings.strictPermissions !== true &&

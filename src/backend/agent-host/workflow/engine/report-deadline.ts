@@ -40,6 +40,7 @@ export interface ReportMetrics {
 
 export interface ReportDeadline {
   readonly timeoutMs: number
+  readonly signal: AbortSignal
   readonly aborted: boolean
   readonly code: ReportAbortCode | null
   abortByClose(): void
@@ -50,6 +51,9 @@ export interface ReportDeadline {
 
 function reportAbortMessage(code: ReportAbortCode, stage: ReportStage, timeoutMs: number): string {
   if (code === 'cancelled') {
+    if (stage === 'commit') {
+      return 'report_step was cancelled while committing the step report. Check the step status before retrying.'
+    }
     return `report_step was cancelled during ${stage}; the report was not committed.`
   }
   switch (stage) {
@@ -98,6 +102,7 @@ export function createReportDeadline(options?: ReportOptions): ReportDeadline {
 
   return {
     timeoutMs,
+    signal: controller.signal,
     get aborted(): boolean {
       return controller.signal.aborted
     },

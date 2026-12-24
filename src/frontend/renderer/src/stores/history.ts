@@ -1,7 +1,9 @@
 import { create } from 'zustand'
+import { hostOfBotKey } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { useAppsStore } from '@renderer/stores/apps'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -54,6 +56,29 @@ export function canShow(view: HistoryView): boolean {
   if (view.kind === 'app') {
     const list = useAppsStore.getState().byHost[view.hostId ?? '']?.list
     return !list || list.some((app) => app.id === view.appId)
+  }
+  if (view.kind === 'bot' || view.kind === 'bot-edit') {
+    const botId = view.botId
+    if (botId === null) {
+      if (view.kind === 'bot-edit' && view.hostId) {
+        const state = useHostsStore.getState()
+        if (state.status !== null && !otherHosts(state).some((host) => host.id === view.hostId)) {
+          return false
+        }
+      }
+      return true
+    }
+    const { byId, loaded, syncedAt } = useBotsStore.getState()
+    if (botId in byId) return true
+    const home = hostOfBotKey(botId)
+    if (home !== null) {
+      const state = useHostsStore.getState()
+      if (state.status !== null && !otherHosts(state).some((host) => host.id === home)) {
+        return false
+      }
+      return !(home in syncedAt)
+    }
+    return !loaded
   }
   if (view.kind === 'artifact') {
     const { list, deleted, hidden } = useArtifactsStore.getState()

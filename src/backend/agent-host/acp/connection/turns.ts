@@ -477,6 +477,9 @@ export class AcpTurns {
       const observedAt = Date.now()
       const parsed = parseAntigravityAcpUsage(capturedUsageText, observedAt)
       if (parsed) {
+        if (parsed.usage.balances.length > 0) {
+          this.deps.hooks.balances?.(parsed.usage.balances)
+        }
         if (parsed.usage.limits.length > 0) {
           this.deps.hooks.limitsObserved?.(parsed.usage.limits, observedAt)
         }

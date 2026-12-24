@@ -379,6 +379,7 @@ export class SessionFork {
           ...sourceRecordSnapshot,
           ...(sourceRecordSnapshot.folders ? { folders: [...sourceRecordSnapshot.folders] } : {}),
           origin: 'user',
+          parentId: null,
           id: forkId,
           acpSessionId: setup.sessionId,
           title,
@@ -526,7 +527,7 @@ export class SessionFork {
     source: Live,
     runtime: AgentRuntime,
   ): Promise<SessionOptions> {
-    const forkRecord: SessionRecord = { ...source.record, origin: 'user' }
+    const forkRecord: SessionRecord = { ...source.record, origin: 'user', parentId: null }
     delete forkRecord.bot
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
@@ -666,6 +667,7 @@ export class SessionFork {
       ...source.record,
       ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
       origin: 'user',
+      parentId: null,
       id: forkId,
       acpSessionId: '',
       title,
@@ -780,6 +782,7 @@ export class SessionFork {
     const record: SessionRecord = {
       ...source.record,
       origin: 'user',
+      parentId: null,
       id: randomUUID(),
       agentId,
       acpSessionId: '',

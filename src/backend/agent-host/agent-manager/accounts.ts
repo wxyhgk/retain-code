@@ -119,7 +119,8 @@ export class AgentAccounts {
         if (
           !this.parts.limits.hasLimits(slot.id) ||
           antigravityLimitsRead(decided) !== 'read' ||
-          slot.limits.size > 0
+          slot.limits.size > 0 ||
+          slot.balances.length > 0
         ) {
           return
         }
@@ -187,7 +188,11 @@ export class AgentAccounts {
                   ...(models && models.length > 0 ? { models: [...models] } : {}),
                 }
               })
-              this.parts.limits.applyVendorUsage(slot, { limits: merged, balances: [] }, now)
+              this.parts.limits.applyVendorUsage(
+                slot,
+                { limits: merged, balances: slot.balances },
+                now,
+              )
               this.parts.limits.resetLimitsBackoff(slot)
               this.parts.limits.limitsReadEnded(slot, null)
             },

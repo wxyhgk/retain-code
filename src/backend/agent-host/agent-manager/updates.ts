@@ -413,6 +413,7 @@ export class AgentUpdates {
         program: mine.path,
         npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
         globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
+        brewCask: method === 'brew' ? h.cliBrewCask : null,
         ...(version ? { version } : {}),
       })
       if (plan) return plan

@@ -65,10 +65,18 @@ export class StepTurns {
   }
 
   sessionCreated(sessionId: string, ref: SessionTaskRef): void {
+    const found = this.core.roundOf(ref.taskId, ref.roundId)
+    if (
+      this.core.closed ||
+      !found ||
+      found.task.status !== 'running' ||
+      found.round.state !== 'starting'
+    ) {
+      return
+    }
     this.core.bySession.set(sessionId, { taskId: ref.taskId, roundId: ref.roundId })
     this.deps.events.sessionBound?.(sessionId)
-    const found = this.core.roundOf(ref.taskId, ref.roundId)
-    if (!found || found.round.sessionId !== null) return
+    if (found.round.sessionId !== null) return
     found.round.sessionId = sessionId
     // Kept at once, so a restart before the step starts goes on in this session.
     this.core.save(found.task)

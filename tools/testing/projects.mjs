@@ -112,4 +112,9 @@ export const ISOLATED_UNIT_TESTS = [
   'src/backend/main/notification-sound.test.ts',
   'src/backend/main/notifications.test.ts',
   'src/backend/main/updater.test.ts',
+  'src/backend/agent-host/routines/manager.test.ts',
+  'src/server/daemon/daemon.test.ts',
+  'src/server/daemon/package-download.test.ts',
+  'src/backend/main/host-bridge.test.ts',
+  'src/backend/main/media-actions.test.ts',
 ]

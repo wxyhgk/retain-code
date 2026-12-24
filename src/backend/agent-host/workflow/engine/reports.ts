@@ -81,6 +81,7 @@ export interface PrecheckedReport {
   uncommitted?: {
     key: string
     left: string[]
+    error: string | null
   }
 }
 
@@ -285,12 +286,16 @@ export class StepReports {
           if (snapWorktree && !snapRound.merge && (snapRound.lane !== MAIN || snapSplits)) {
             deadline.throwIfAborted('verify_deliverables')
             const gitStart = Date.now()
-            const left = await deadline.race(
-              this.parts.lanes.worktreeUncommitted(snapWorktree),
+            const checked = await deadline.race(
+              this.parts.lanes.worktreeUncommitted(snapWorktree, deadline.signal),
               'verify_deliverables',
             )
             metrics.gitVerifyMs += Date.now() - gitStart
-            prechecked.uncommitted = { key: worktreeKey(snapWorktree), left }
+            prechecked.uncommitted = {
+              key: worktreeKey(snapWorktree),
+              left: checked.left,
+              error: checked.error,
+            }
           }
         }
 
@@ -558,11 +563,15 @@ export class StepReports {
         `These files you hand over are not there: ${missing.join(', ')}. Pass paths that exist, absolute or from your folder.`,
       )
     }
+    const commitSignal = deadline?.signal ?? this.core.closeController.signal
     const hadMerge = Boolean(worktree && round.merge)
     if (worktree && round.merge) {
-      const { merging, conflicts } = await (deadline
-        ? deadline.race(this.parts.lanes.worktreeMergeState(worktree), 'commit')
-        : this.parts.lanes.worktreeMergeState(worktree))
+      deadline?.throwIfAborted('commit')
+      const { merging, conflicts } = await this.parts.lanes.worktreeMergeState(
+        worktree,
+        commitSignal,
+      )
+      deadline?.throwIfAborted('commit')
       if (merging || conflicts.length > 0) {
         line(
           'merged',
@@ -570,10 +579,9 @@ export class StepReports {
           `The merge is not committed yet${conflicts.length > 0 ? `; these files still conflict: ${conflicts.join(', ')}` : ''}. Resolve and commit it.`,
         )
       } else if (round.merge.lanes.length > 0) {
-        // The next branch merges now; a conflict there goes back to the agent too.
-        const ok = await (deadline
-          ? deadline.race(this.parts.lanes.mergeArrivals(task, round), 'commit')
-          : this.parts.lanes.mergeArrivals(task, round))
+        // The next branch merges now; keep the engine lock until git exits on timeout/cancel.
+        const ok = await this.parts.lanes.mergeArrivals(task, round, commitSignal)
+        deadline?.throwIfAborted('commit')
         const left = round.merge as RoundRecord['merge']
         if (!ok) return refused()
         if (left && left.conflicts.length > 0) {
@@ -589,40 +597,42 @@ export class StepReports {
     if (worktree && (round.lane !== MAIN || splits)) {
       const preUncommitted = mode.prechecked?.uncommitted
       const currentKey = worktreeKey(worktree)
-      const left =
+      const checked =
         !hadMerge && preUncommitted && preUncommitted.key === currentKey
-          ? preUncommitted.left
-          : await (deadline
-              ? deadline.race(this.parts.lanes.worktreeUncommitted(worktree), 'commit')
-              : this.parts.lanes.worktreeUncommitted(worktree))
-      line(
-        'committed',
-        left.length === 0,
-        `Commit your changes before reporting; not committed: ${left.slice(0, 10).join(', ')}.`,
-      )
+          ? preUncommitted
+          : await this.parts.lanes.worktreeUncommitted(worktree, commitSignal)
+      deadline?.throwIfAborted('commit')
+      if (checked.error !== null) {
+        line(
+          'committed',
+          false,
+          `Could not check uncommitted changes (${checked.error}). Resolve the git status error and retry reporting.`,
+        )
+      } else {
+        line(
+          'committed',
+          checked.left.length === 0,
+          `Commit your changes before reporting; not committed: ${checked.left.slice(0, 10).join(', ')}.`,
+        )
+      }
     }
     if (checks.some((c) => !c.ok) || !outcome) return refused()
 
-    // 原子提交前最后一次确认是否已超时或取消，防止迟到请求推进状态机。
+    // Final abort check before mutating task/round state.
     deadline?.throwIfAborted('commit')
 
     if (hadMerge && worktree) {
-      await (deadline
-        ? deadline.race(
-            this.parts.lanes.relocateDescendantMergedDeliverables(task, round.lane, worktree),
-            'commit',
-          )
-        : this.parts.lanes.relocateDescendantMergedDeliverables(task, round.lane, worktree))
+      await this.parts.lanes.relocateDescendantMergedDeliverables(
+        task,
+        round.lane,
+        worktree,
+        commitSignal,
+      )
       deadline?.throwIfAborted('commit')
     }
 
     const needed = this.parts.picks.picksNeeded(task, round, outcome)
-    const facts =
-      needed.length > 0
-        ? await (deadline
-            ? deadline.race(this.parts.picks.factsFor(task, needed), 'commit')
-            : this.parts.picks.factsFor(task, needed))
-        : null
+    const facts = needed.length > 0 ? await this.parts.picks.factsFor(task, needed) : null
     deadline?.throwIfAborted('commit')
 
     const wasUserResumed = this.parts.turns.dropResume(round.id)

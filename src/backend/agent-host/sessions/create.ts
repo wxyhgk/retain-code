@@ -73,6 +73,7 @@ import {
   isWorkflowStepSystemPromptTitle,
   workflowStepFallbackTitle,
 } from '@shared/workflow-step-title'
+import { peerSpeedOptionId } from '../codex/config'
 
 /** A routine run was cancelled, timed out, or discarded before its first prompt was sent. */
 function routineStartCancelled(): Error {
@@ -231,7 +232,9 @@ export class SessionCreate {
           params.from === undefined &&
           params.startedBy === undefined &&
           params.remoteStartedBy === undefined,
-        ...(preparedCandidate.explicit ? {} : { options: params.options }),
+        ...(preparedCandidate.explicit || preparedCandidate.options === undefined
+          ? {}
+          : { options: preparedCandidate.options }),
       })
       if (adopted) return adopted
     }
@@ -379,8 +382,13 @@ export class SessionCreate {
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
     const options = resolvedProvider.options
-    await agents.syncExternalConfig?.(params.agentId, projectPath)
+    const externalConfigChanged =
+      (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
     const live = this.parts.attach.makeLive(record, false, 'starting')
+    if (externalConfigChanged) live.externalConfigChanged = true
+    if (Object.keys(options).length > 0) {
+      live.explicitStartKeys = new Set(Object.keys(options))
+    }
     live.unread = false
     live.used = true
     this.parts.titles.setLanguage(live, params.language)
@@ -1295,6 +1303,7 @@ export class SessionCreate {
           pathKey(live.record.projectPath, this.deps.platform),
           setup.modelLevels,
           setup.modelSpeeds,
+          live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -1308,8 +1317,19 @@ export class SessionCreate {
       live.record.remoteStartedBy === undefined
     ) {
       const isBotSession = live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
-      for (const { option, wanted } of replaced) {
+      for (const { option, wanted, rememberedId } of replaced) {
         if (isBotSession && live.explicitStartCategories?.has(option.category)) continue
+        const keysToCheck =
+          rememberedId && rememberedId !== option.id ? [rememberedId, option.id] : [option.id]
+        const explicitlyPicked = keysToCheck.some((k) => {
+          if (live.explicitStartKeys?.has(k)) return true
+          const peer = peerSpeedOptionId(k)
+          return peer !== null && Boolean(live.explicitStartKeys?.has(peer))
+        })
+        if (explicitlyPicked) continue
+        if (rememberedId && rememberedId !== option.id && rememberedId in live.startValues) {
+          delete live.startValues[rememberedId]
+        }
         if (live.startValues[option.id] === wanted) delete live.startValues[option.id]
       }
     }
@@ -1460,8 +1480,9 @@ export class SessionCreate {
       return
     }
     if (this.parts.worktrees.waitsForWorktree(live)) {
-      // 工作树初始化已失败，清理待发首条消息占位并重新评估空闲释放，避免会话永久滞留。
+      // Worktree setup already failed; clear the pending first prompt and re-evaluate idle release.
       this.parts.release.refreshRelease(live)
+      this.core.touch(live.id)
       return
     }
     // The first message never goes out with a value the user did not choose. Per-model capability
@@ -1529,6 +1550,7 @@ export class SessionCreate {
     })
     this.core.persist(live)
     this.parts.release.refreshRelease(live)
+    if (live.record.bot) this.core.touch(live.id)
   }
 
   /** Whether `record` belongs to a headless background session with no interactive composer. */

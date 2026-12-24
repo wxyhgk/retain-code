@@ -31,6 +31,7 @@ import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
 import type { CliProbeOptions } from '../install/installed-cli'
 import { isAppManagedBinaryPath, packageGlobalInstallOf } from '../install/binary-install'
+import { brewCaskOf } from '../install/binary-install'
 
 /** Whether two effective per-agent proxy decisions produce the same runtime proxy env. */
 function sameEffectiveAgentProxy(a: EffectiveAgentProxy, b: EffectiveAgentProxy): boolean {
@@ -168,10 +169,12 @@ export class AgentDetection {
     let route: {
       method: ProgramMethod | null
       global: GlobalInstall | null
+      brewCask: string | null
       externallyManaged: boolean
     } = {
       method: null,
       global: null,
+      brewCask: null,
       externallyManaged: false,
     }
     if (uninstalled) {
@@ -237,6 +240,7 @@ export class AgentDetection {
     h.installPlans = plans
     h.cliMethod = route.method
     h.cliGlobal = route.global
+    h.cliBrewCask = route.brewCask
     h.cliExternallyManaged = route.externallyManaged
     // A binary agent's own version is asked in the background, so detection never waits for it.
     // A routed program's launch command is the runtime the router runs on, not the program.
@@ -307,9 +311,10 @@ export class AgentDetection {
   ): Promise<{
     method: ProgramMethod | null
     global: GlobalInstall | null
+    brewCask: string | null
     externallyManaged: boolean
   }> {
-    const none = { method: null, global: null, externallyManaged: false }
+    const none = { method: null, global: null, brewCask: null, externallyManaged: false }
     if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
@@ -329,9 +334,11 @@ export class AgentDetection {
       })
       if (!method) return null
       const global = packageGlobalInstallOf(installs, file, platform)
+      const brewCask = method === 'brew' ? brewCaskOf(installs, file, platform) : null
       return {
         method,
         global: global?.manager === method ? global : null,
+        brewCask,
         externallyManaged: false,
       }
     }
@@ -355,11 +362,11 @@ export class AgentDetection {
       if (fromRoot) return fromRoot
     }
     if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
-      return { method: 'npm', global: null, externallyManaged: false }
+      return { method: 'npm', global: null, brewCask: null, externallyManaged: false }
     }
     const externallyManaged =
       isAppManagedBinaryPath(found, platform) || isAppManagedBinaryPath(real, platform)
-    return { method: null, global: null, externallyManaged }
+    return { method: null, global: null, brewCask: null, externallyManaged }
   }
 
   /**

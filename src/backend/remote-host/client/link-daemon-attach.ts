@@ -48,6 +48,7 @@ export class LinkDaemonAttach {
         }
       }
     }, wait)
+    this.daemonAttachTimer.unref?.()
   }
 
   /** 对存量已配对的未登录 daemon 静默执行 existing 模式补登，失败按退避重试且不断连。 */
@@ -55,6 +56,7 @@ export class LinkDaemonAttach {
     if (this.link.closed || this.daemonAttaching || this.link.session !== session || !session.open)
       return
     this.daemonAttaching = true
+    let shouldReschedule = false
     try {
       const outcome = await this.link.client.attachDaemonWith(
         (method, params, timeoutMs) => this.link.call(method, params, timeoutMs),
@@ -103,9 +105,10 @@ export class LinkDaemonAttach {
         ]!
       this.daemonAttachFailures++
       this.daemonAttachNextAt = (this.link.client.options.now ?? Date.now)() + delay
-      this.scheduleDaemonAttach(session, welcome)
+      shouldReschedule = true
     } finally {
       this.daemonAttaching = false
+      if (shouldReschedule) this.scheduleDaemonAttach(session, welcome)
     }
   }
 }

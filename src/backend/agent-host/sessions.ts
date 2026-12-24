@@ -2729,4 +2729,12 @@ export class SessionManager {
   ): Promise<PageWindow> {
     return this.parts.pages.pageWindow(sessionId, before, options, images, digest)
   }
+
+  isSessionFullAccess(sessionId: string): boolean {
+    return this.parts.toolSessions.isSessionFullAccess(sessionId)
+  }
+
+  isSubOrDerivedSession(sessionId: string): boolean {
+    return this.parts.botSessions.isSubOrDerivedSession(sessionId)
+  }
 }

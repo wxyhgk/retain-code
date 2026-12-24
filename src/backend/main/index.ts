@@ -38,6 +38,7 @@ import {
   ARTIFACT_RECORDS,
   type DiagnosticsStatus,
   type HostAttention,
+  type HostUpdatesUnavailableReason,
 } from '@shared/remote/host-admin'
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
 import { deviceId } from '@shared/remote/device'
@@ -3151,37 +3152,47 @@ async function start(): Promise<void> {
     platform: process.platform,
     remote: remoteHost,
     remoteStatus,
-    info: async () => ({
-      ...(await appInfo()),
-      release: PRODUCT_RELEASE,
-      sharing: true,
-      updates: false,
-      remoteUpdateFlow: false,
-      remoteSwitch: true,
-      remotePair: false,
-      webRemoteAdmin: false,
-      remoteReset: true,
-      ownRelay: true,
-      dualRelay: true,
-      multiRelay: true,
-      relayMeasure: true,
-      thumbnails: true,
-      partThumbnails: true,
-      pinnedModels: true,
-      drives: true,
-      mkdir: true,
-      folderAttachments: true,
-      fileAttachments: true,
-      computerUse: true,
-      remoteDesktop: remoteDesktopSupported,
-      diagnostics: true,
-      artifactRecords: [...ARTIFACT_RECORDS],
-      sshVault: true,
-      avatars: true,
-      remoteDataControl: true,
-      configSync: true,
-      storage: true,
-    }),
+    info: async () => {
+      const updaterState = updater.getStatus().state
+      const updatesUnavailableReason: HostUpdatesUnavailableReason | undefined =
+        updaterState.kind === 'off'
+          ? updaterState.reason === 'development'
+            ? 'development'
+            : 'package_manager'
+          : undefined
+      return {
+        ...(await appInfo()),
+        release: PRODUCT_RELEASE,
+        sharing: true,
+        updates: false,
+        ...(updatesUnavailableReason ? { updatesUnavailableReason } : {}),
+        remoteUpdateFlow: false,
+        remoteSwitch: true,
+        remotePair: false,
+        webRemoteAdmin: false,
+        remoteReset: true,
+        ownRelay: true,
+        dualRelay: true,
+        multiRelay: true,
+        relayMeasure: true,
+        thumbnails: true,
+        partThumbnails: true,
+        pinnedModels: true,
+        drives: true,
+        mkdir: true,
+        folderAttachments: true,
+        fileAttachments: true,
+        computerUse: true,
+        remoteDesktop: remoteDesktopSupported,
+        diagnostics: true,
+        artifactRecords: [...ARTIFACT_RECORDS],
+        sshVault: true,
+        avatars: true,
+        remoteDataControl: true,
+        configSync: true,
+        storage: true,
+      }
+    },
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
     // Kettu's apps on other devices would take this app's release, named by its day, for a newer

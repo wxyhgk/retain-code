@@ -159,7 +159,7 @@ export class AntigravityAccounts {
           if (liveLimits.length > 0) {
             this.parts.limits.applyVendorUsage(
               slot,
-              { limits: liveLimits, balances: [] },
+              { limits: liveLimits, balances: slot.balances },
               Date.now(),
             )
             return
@@ -230,7 +230,7 @@ export class AntigravityAccounts {
           if (liveLimits.length > 0) {
             this.parts.limits.applyVendorUsage(
               slot,
-              { limits: liveLimits, balances: [] },
+              { limits: liveLimits, balances: slot.balances },
               Date.now(),
             )
             return
@@ -300,12 +300,13 @@ export class AntigravityAccounts {
         if (afterSync.accountSwitched || quotaShrank) slot.agyOptionsAllowShrink = true
         this.parts.options.scheduleOptionsRefresh(slot)
       }
-      // 若同邮箱套餐升级导致 setAccount 清空了旧配额，立即把刚才读出的新配额还原回去。
+      // Restore freshly read limits or balances if a plan change cleared them during the probe.
       if (
-        usage.limits.length > 0 &&
+        (usage.limits.length > 0 || usage.balances.length > 0) &&
         slot.signIn !== 'required' &&
         !throughGateway(slot) &&
-        (slot.agyStateEpoch !== epochBeforeProbe || slot.limits.size === 0)
+        (slot.agyStateEpoch !== epochBeforeProbe ||
+          (slot.limits.size === 0 && slot.balances.length === 0))
       ) {
         this.parts.limits.applyVendorUsage(slot, usage, now, { skipOptionsRefresh: true })
       }
@@ -479,6 +480,7 @@ export class AntigravityAccounts {
       return (
         slot.agyTokenPresent ||
         slot.limits.size > 0 ||
+        slot.balances.length > 0 ||
         slot.account?.kind === 'account' ||
         antigravityLimitsRead(slot.signInMethod) === 'read'
       )
@@ -530,6 +532,7 @@ export class AntigravityAccounts {
       slot.signInAnswered &&
       slot.answeredSignIn === null &&
       slot.limits.size === 0 &&
+      slot.balances.length === 0 &&
       slot.account?.kind !== 'account'
     ) {
       slot.limitsUnsupported = true

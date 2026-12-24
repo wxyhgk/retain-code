@@ -5,7 +5,7 @@
 import { ComputerIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
-import { canShow } from '@renderer/app/history'
+import { canShow } from '@renderer/stores/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { DropdownMenuItem } from '@renderer/components/ui/dropdown-menu'
 import { SetButton } from '@renderer/features/settings/controls'

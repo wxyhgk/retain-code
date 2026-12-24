@@ -1168,6 +1168,7 @@ export class BotManager {
     botId: string
     paths: readonly string[]
     reason: string
+    cleanupGrants?: boolean
   }): Promise<
     | { kind: 'denied'; reason: string }
     | { kind: 'not_registered'; missingPaths: string[] }

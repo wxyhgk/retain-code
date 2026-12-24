@@ -17,7 +17,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { specInputs, specRuns, type MarketServer, type McpSpec } from '@shared/marketplace'
-import { backTo } from '@renderer/app/history'
+import { backTo } from '@renderer/stores/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'

@@ -25,6 +25,7 @@ import type { AgentManagerDeps, LaunchedAgent } from './deps'
 import type { Slot } from './slot'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import { isNodeBinary, sameCommandPath, isNodeScriptArg } from './versions'
 
 /** How long signing agy in again with the Google sign-in it holds may take. */
 const SIGN_IN_CHECK_MS = 30_000
@@ -45,6 +46,7 @@ export class AgentSignIn {
       | 'launcher'
       | 'platform'
       | 'reportsDir'
+      | 'sessionRouterPath'
       | 'settings'
     >,
     private readonly core: AgentCore,
@@ -540,6 +542,38 @@ export class AgentSignIn {
     return shellKindForPath(configured, platform)
   }
 
+  /**
+   * Launch args with trailing ACP launch flags (and any per-session router prefix) removed,
+   * leaving only the runner/entry script arguments for invoking subcommands such as `login`.
+   */
+  private launchBaseArgs(slot: Slot, display: CommandWords): string[] {
+    const { launch } = slot.def
+    const launched =
+      launch.kind === 'package'
+        ? (launch.args ?? [])
+        : launch.kind === 'binary' || launch.kind === 'uvx'
+          ? launch.args
+          : []
+    let args = [...display.args]
+    if (
+      launched.length > 0 &&
+      args.length >= launched.length &&
+      launched.every((word, index) => args[args.length - launched.length + index] === word)
+    ) {
+      args = args.slice(0, args.length - launched.length)
+    }
+    if (
+      launch.kind === 'package' &&
+      launch.perSession &&
+      this.deps.sessionRouterPath &&
+      args[0] === this.deps.sessionRouterPath
+    ) {
+      // Router prefix is `[sessionRouterPath, ...sessionFlagArgs, node]` followed by the entry.
+      args = args.length > 1 ? [args[args.length - 1]!] : []
+    }
+    return args
+  }
+
   signInCommand(
     slot: Slot,
     display: CommandWords,
@@ -570,9 +604,37 @@ export class AgentSignIn {
       )
     }
     if (method.command) {
+      const { platform } = this.deps
+      const baseArgs = this.launchBaseArgs(slot, display)
+      const reportsBareNode =
+        isNodeBinary(method.command, platform) ||
+        (slot.def.launch.kind === 'package' &&
+          baseArgs.length > 0 &&
+          sameCommandPath(method.command, display.command, platform))
+      if (reportsBareNode) {
+        const firstArg = method.args[0]
+        const entry = baseArgs.at(-1)
+        const alreadyHasScript = Boolean(
+          firstArg &&
+          ((entry && sameCommandPath(firstArg, entry, platform)) ||
+            isNodeScriptArg(firstArg, platform)),
+        )
+        // Package harnesses launched via Node may report `process.execPath` (node) in
+        // `_meta["terminal-auth"]`, dropping their entry script; fall back to launch command + script.
+        if (
+          !alreadyHasScript &&
+          !(isNodeBinary(display.command, platform) && baseArgs.length === 0)
+        ) {
+          return formatCommand(
+            { command: display.command, args: [...baseArgs, ...method.args], env },
+            platform,
+            terminalShell,
+          )
+        }
+      }
       return formatCommand(
         { command: method.command, args: method.args, env },
-        this.deps.platform,
+        platform,
         terminalShell,
       )
     }

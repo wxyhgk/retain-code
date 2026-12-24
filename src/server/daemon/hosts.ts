@@ -390,6 +390,7 @@ export class Hosts {
   private readonly settings: () => SettingsFile
   private readonly statusListeners = new Set<() => void>()
   private readonly attentionListeners = new Set<(message: Attention) => void>()
+  private readonly busyListeners = new Set<() => void>()
   /** What waits for the user by session, which each remote host process starts with. */
   private waiting: Record<string, string[]> = {}
   private liveActivity: Extract<HostToMain, { type: 'host:live-activity' }>['activity'] | null =
@@ -1292,6 +1293,12 @@ export class Hosts {
   onAttention(listener: (message: Attention) => void): () => void {
     this.attentionListeners.add(listener)
     return () => this.attentionListeners.delete(listener)
+  }
+
+  /** Calls `listener` whenever the agent host reports a busy-session count change. */
+  onBusyChanged(listener: () => void): () => void {
+    this.busyListeners.add(listener)
+    return () => this.busyListeners.delete(listener)
   }
 
   /** Calls `listener` whenever active user forwards or switch state changes. */
@@ -2480,6 +2487,7 @@ export class Hosts {
       case 'remote-host:client-tunnels-list':
       case 'remote-host:client-ports-result':
       case 'remote-host:file-transfer-event':
+      case 'remote-host:file-transfer-probe-result':
         break
       case 'remote-host:admin-call':
         void this.answerAdmin(message)
@@ -2870,10 +2878,12 @@ export class Hosts {
         }
         break
       }
+      case 'host:busy-changed':
+        for (const listener of this.busyListeners) listener()
+        break
       // The app's badge, tray, power saving, media and artifacts; the answers to requests only
       // main sends.
       case 'host:badge':
-      case 'host:busy-changed':
       case 'host:routines-working':
       case 'host:bot-work-working':
       case 'host:media-grant':

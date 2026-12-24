@@ -112,9 +112,11 @@ export class HostBrowser {
       this.browserAskAnsweredPending.delete(page)
     }
     const strictOrigins =
-      this.core.settings.strictPermissions === true ||
-      isExternalStarter(page) ||
-      this.core.sessions.requiresStrictBrowserOrigins(page)
+      !isExternalStarter(page) && this.core.sessions.isSessionFullAccess(page)
+        ? false
+        : this.core.settings.strictPermissions === true ||
+          isExternalStarter(page) ||
+          this.core.sessions.requiresStrictBrowserOrigins(page)
     const enrichedRequest: BrowserCallRequest = { ...request, strictOrigins }
     if (asking) {
       this.browserAsksInFlight.set(page, (this.browserAsksInFlight.get(page) ?? 0) + 1)

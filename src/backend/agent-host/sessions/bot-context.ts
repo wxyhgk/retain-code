@@ -101,9 +101,9 @@ export class BotContext {
     isUserMessage: boolean,
   ): string[] | null {
     if (!this.deps.botMentionTargets || !isUserMessage) return null
-    const { origin, parentId, startedBy } = live.record
+    const { origin, parentId, startedBy, remoteStartedBy } = live.record
     // 仅针对普通顶层用户会话；bot_main/bot_work/routine/task/subagent 及派生子会话不注入。
-    if (origin !== 'user' || parentId || startedBy) return null
+    if (origin !== 'user' || parentId || startedBy || remoteStartedBy) return null
     const text = shown.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
     const handles = extractBotMentionHandles(text)
     return handles.length > 0 ? handles : null

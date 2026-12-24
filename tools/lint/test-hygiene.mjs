@@ -40,6 +40,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/frontend/renderer/src/stores/web-previews.test.ts',
   'src/backend/agent-host/harnesses/sign-in-refresh.test.ts',
   'src/backend/agent-host/vendor-usage/stored-sign-in.test.ts',
+  'src/backend/agent-host/model-requests/pages.test.ts',
 ])
 
 // Only `src/backend/agent-host/integration/**/*.test.ts` may use a wildcard in INTEGRATION_TESTS; other

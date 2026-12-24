@@ -41,9 +41,37 @@ import type { AgentManagerDeps } from './deps'
 import type { Harness, Move } from './harness'
 import type { AgentCore } from './core'
 import type { AgentParts } from './parts'
+import path from 'node:path'
+import type { Platform } from '@shared/platform'
 
 export const sameVersion = (a: string, b: string | null | undefined): boolean =>
   !!b && compareVersions(a, b) === 0
+
+/** Whether `command` names the Node.js binary itself (bare name or full path). */
+export function isNodeBinary(command: string, platform: Platform): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const normalized = p.basename(command.trim()).toLowerCase()
+  return normalized === 'node' || normalized === 'nodejs' || normalized === 'node.exe'
+}
+
+/** Whether two executable or script paths normalize to the same path on `platform`. */
+export function sameCommandPath(a: string, b: string, platform: Platform): boolean {
+  const trimmedA = a.trim()
+  const trimmedB = b.trim()
+  if (trimmedA === trimmedB) return true
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const normA = p.isAbsolute(trimmedA) ? p.resolve(trimmedA) : p.normalize(trimmedA)
+  const normB = p.isAbsolute(trimmedB) ? p.resolve(trimmedB) : p.normalize(trimmedB)
+  return platform === 'win32' ? normA.toLowerCase() === normB.toLowerCase() : normA === normB
+}
+
+/** Whether `arg` is already a script path or inline eval flag passed to Node.js. */
+export function isNodeScriptArg(arg: string, platform: Platform): boolean {
+  const trimmed = arg.trim()
+  if (trimmed === '-e' || trimmed === '--eval') return true
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return p.isAbsolute(trimmed) && /\.[cm]?js$/i.test(trimmed)
+}
 
 /** An archive the registry gives no SHA-256 for, which only the user's click installs. */
 export function unhashed(target: TargetRelease): boolean {

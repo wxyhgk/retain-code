@@ -212,6 +212,8 @@ export interface HostClientOptions {
   now?: () => number
   /** When a quiet host is pinged and given up, DEVICE_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
+  /** How long a dropped resumable session stays held before closing; RESUME_MS unless a test shortens it. */
+  resumeMs?: number
   /** A host's ranked relay regions changed: it said its regions, or this computer timed its own. */
   regionsChanged?(hostId: string): void
   /** How often the network interfaces are read for a change; null reads them never. */

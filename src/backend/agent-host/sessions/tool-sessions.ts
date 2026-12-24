@@ -43,6 +43,8 @@ import { isExternalBotSource } from './records'
 import type { SessionCore } from './core'
 import type { SessionParts } from './parts'
 import { effectiveRecordTitle } from './titles'
+import { isFullAccessMode } from '@shared/agents'
+import { FULL_ACCESS_RANK } from '../turns/started-mode'
 
 export class ToolSessions {
   constructor(
@@ -366,7 +368,10 @@ export class ToolSessions {
     const record = live?.record ?? this.core.records.get(sessionId)
     if (!record) return false
     const allowed =
-      (record.origin === 'user' && !record.startedBy) ||
+      (record.origin === 'user' &&
+        !record.parentId &&
+        !record.startedBy &&
+        !record.remoteStartedBy) ||
       this.parts.botSessions.isOwnerDirectBotMain(sessionId)
     if (!allowed) return false
     if (live?.channelTurn || live?.turn?.interSession) return false
@@ -430,7 +435,13 @@ export class ToolSessions {
     if (effective?.planning) return { mode: 'plan', unattended, agentName }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     const liveRank =
-      isRanked(harness) && effective !== null ? starterRank(harness, effective.value, false) : null
+      effective !== null
+        ? isRanked(harness)
+          ? starterRank(harness, effective.value, false)
+          : isFullAccessMode(effective.value)
+            ? FULL_ACCESS_RANK
+            : null
+        : null
     const rank: ModeRank | null =
       liveRank ?? (policy?.level ? workflowPermissionRank(policy.level) : null)
     const mode: SshSessionMode =
@@ -457,12 +468,23 @@ export class ToolSessions {
     const effective = effectiveModeOf(record.agentId, config)
     const planning = effective?.planning === true
     if (planning) return { fullAccess: false, planning: true }
-    if (isRanked(harness) && effective !== null) {
-      const rank = starterRank(harness, effective.value, false)
-      return { fullAccess: rank === 4, planning: false }
+    if (effective !== null) {
+      if (isRanked(harness)) {
+        const rank = starterRank(harness, effective.value, false)
+        return { fullAccess: rank === 4, planning: false }
+      }
+      if (isFullAccessMode(effective.value)) {
+        return { fullAccess: true, planning: false }
+      }
     }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     return { fullAccess: policy?.level === 'full-access', planning: false }
+  }
+
+  /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
+  isSessionFullAccess(sessionId: string): boolean {
+    if (!this.core.live.has(sessionId) && !this.core.records.has(sessionId)) return false
+    return this.surfaceAccessOf(sessionId).fullAccess
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */

@@ -6,7 +6,7 @@ import {
   type CustomizableShortcutId,
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
-import { HISTORY_SHORTCUTS } from '@renderer/app/history'
+import { HISTORY_SHORTCUTS } from '@renderer/stores/history'
 import { formatShortcut, shortcutKeys } from '@renderer/lib/platform'
 import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
 

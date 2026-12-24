@@ -56,7 +56,7 @@ import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
-import { back, forward, historyKey, navigateHistory, toggleHistory } from './history'
+import { back, forward, historyKey, navigateHistory, toggleHistory } from '@renderer/stores/history'
 import { usedPane } from './used-pane'
 
 /**

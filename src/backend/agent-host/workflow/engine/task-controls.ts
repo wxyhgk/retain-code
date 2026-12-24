@@ -30,6 +30,7 @@ import type { TaskEngineDeps } from './deps'
 import { isInteractiveStep, samePick } from './helpers'
 import type { TaskCore } from './core'
 import type { TaskParts } from './parts'
+import { MAIN } from './helpers'
 
 export class TaskControls {
   constructor(
@@ -40,7 +41,7 @@ export class TaskControls {
     private readonly core: TaskCore,
     private readonly parts: Pick<
       TaskParts,
-      'breakers' | 'flow' | 'hosts' | 'picks' | 'remote' | 'titles' | 'turns'
+      'breakers' | 'flow' | 'hosts' | 'lanes' | 'launch' | 'picks' | 'remote' | 'titles' | 'turns'
     >,
   ) {}
 
@@ -287,13 +288,20 @@ export class TaskControls {
     return this.core.locked(() => {
       const task = this.core.task(taskId)
       if (task.status !== 'running') return this.core.view(task)
-      for (const round of task.rounds) if (LIVE.has(round.state)) this.parts.flow.stopRound(round)
+      for (const round of task.rounds) {
+        delete round.pausedByCircuitBreaker
+        if (LIVE.has(round.state)) this.parts.flow.stopRound(round)
+      }
       task.waiting = []
       task.ending = null
       if (task.circuitBreaker) task.circuitBreaker.tripped = null
+      for (const lane of task.lanes) {
+        if (lane.id !== MAIN && lane.state === 'open') lane.state = 'abandoned'
+      }
       task.status = 'cancelled'
       task.endedAt = this.core.now()
       this.core.save(task)
+      void this.parts.lanes.cleanLanes(task)
       this.deps.agentInbox?.resolveOpenForTask(task.id, this.parts.titles.localSessionIdsOf(task), {
         label: 'Cancelled',
         outcome: 'Task cancelled',
@@ -315,6 +323,9 @@ export class TaskControls {
       const localSessions = new Set<string>()
       for (const round of task.rounds) {
         this.parts.remote.forgetDeleted(round)
+        this.parts.turns.forget(round.id)
+        this.parts.launch.forget(round.id)
+        this.parts.titles.forget(round.id)
         if (round.sessionId && !round.hostId) localSessions.add(round.sessionId)
       }
       for (const sessionId of localSessions) {

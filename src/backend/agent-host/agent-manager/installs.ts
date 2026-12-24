@@ -137,9 +137,10 @@ export class AgentInstalls {
     }
     if (!installs) return null
     if (method === 'brew') {
-      const name = installs.brewCask ?? installs.brew
+      const caskName = h.cliBrewCask ?? installs.brewCask
+      const name = caskName ?? installs.brew
       if (!name) return null
-      const args = installs.brewCask ? ['uninstall', '--cask', name] : ['uninstall', name]
+      const args = caskName ? ['uninstall', '--cask', name] : ['uninstall', name]
       return {
         command: formatCommand({ command: 'brew', args }, this.deps.platform),
         program: 'brew',

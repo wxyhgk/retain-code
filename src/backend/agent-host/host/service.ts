@@ -127,9 +127,13 @@ export class HostService {
           this.parts.bots.bots.botIdOfMainSession(caller.sessionId) ??
           this.parts.bots.bots.botIdOfChat(caller.sessionId) ??
           this.core.sessions.botIdOfSession(caller.sessionId),
-        requiresConfirmation: (caller) => this.core.sessions.isExternalBotSession(caller.sessionId),
+        requiresConfirmation: (caller) =>
+          !this.core.sessions.isSessionFullAccess(caller.sessionId) &&
+          this.core.sessions.isExternalBotSession(caller.sessionId),
         directGlobal: (caller) =>
-          !caller.external && this.core.sessions.directConfigAccess(caller.sessionId),
+          !caller.external &&
+          (this.core.sessions.isSessionFullAccess(caller.sessionId) ||
+            this.core.sessions.directConfigAccess(caller.sessionId)),
         written: (sessionId, write) => this.core.sessions.memoryWritten(sessionId, write),
         proposed: (sessionId, proposal) =>
           this.core.sessions.memoryProposed(sessionId, proposal, (entryId) => {
@@ -149,6 +153,8 @@ export class HostService {
             ? false
             : this.core.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.core.sessions.relaxedSurfaceAccess(sessionId),
+        isFullAccess: (sessionId) =>
+          !isExternalStarter(sessionId) && this.core.sessions.isSessionFullAccess(sessionId),
         ask: (sessionId, tab) =>
           this.core.sessions.surfaceAccessAsked(
             sessionId,
@@ -201,6 +207,8 @@ export class HostService {
             ? false
             : this.core.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.core.sessions.relaxedSurfaceAccess(sessionId),
+        isFullAccess: (sessionId) =>
+          !isExternalStarter(sessionId) && this.core.sessions.isSessionFullAccess(sessionId),
         used: (sessionId, name) => this.core.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => this.parts.surfaces.deviceSharedWith(deviceId, sessionId),
         allowAlways: (deviceId) => this.parts.stores.deviceAccess.add(deviceId),

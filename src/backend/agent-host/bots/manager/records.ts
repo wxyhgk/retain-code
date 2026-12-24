@@ -40,9 +40,11 @@ export class BotRecords {
     if (this.core.disposed) return prev.catch(() => {})
     const next = prev.then(write, write)
     this.botWrites.set(botId, next)
-    void next.finally(() => {
-      if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
-    })
+    void next
+      .finally(() => {
+        if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
+      })
+      .catch(() => {})
     return next
   }
 
